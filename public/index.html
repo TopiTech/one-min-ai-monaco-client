@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#030712" />
+    <meta name="theme-color" content="#07090e" />
     <meta
       name="description"
       content="1min.ai Monaco Client — Monaco Editor + custom UI + 1min.ai API を組み合わせた、ローカル専用AIクライアント。"
@@ -14,7 +14,7 @@
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%233b82f6'/%3E%3Cpath d='M7 8h10M7 12h7M7 16h4' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%232563eb'/%3E%3Cpath d='M7 8h10M7 12h7M7 16h4' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
     />
     <link
       rel="alternate icon"
@@ -30,9 +30,7 @@
     <meta name="twitter:title" content="1min.ai Monaco Client" />
     <meta name="twitter:description" content="Monaco Editorベースのローカル専用AIクライアント" />
     <title>1min.ai Monaco Client</title>
-    <!-- L-12: preconnect to Google Fonts to reduce FOUC and
-       shorten the waterfall when loading the Plus Jakarta Sans webfont.
-       Monaco is served locally so no CDN preconnect is needed. -->
+    <!-- Preconnect to Google Fonts to shorten waterfall for Plus Jakarta Sans & JetBrains Mono. -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="./css/base.css" />
@@ -45,15 +43,14 @@
 
   <body>
     <a href="#chatPrompt" class="skip-link" data-i18n="skip_to_content">メインコンテンツへスキップ</a>
-    <!-- Floating background liquid blobs -->
-    <div class="liquid-bg-container">
-      <div class="liquid-blob blob-1"></div>
-      <div class="liquid-blob blob-2"></div>
-      <div class="liquid-blob blob-3"></div>
-      <div class="liquid-blob blob-4"></div>
+    <!-- Architectural ambient backdrop for frosted glass refraction -->
+    <div class="liquid-bg-container" aria-hidden="true">
+      <div class="ambient-grid"></div>
+      <div class="ambient-field ambient-field--primary"></div>
+      <div class="ambient-field ambient-field--secondary"></div>
     </div>
 
-    <!-- Model Picker Dropdown (shared, absolutely positioned) -->
+    <!-- Model Picker Dropdown (shared, fixed positioned) -->
     <div
       id="modelPickerDropdown"
       class="model-picker-dropdown u-hidden"
@@ -140,125 +137,128 @@
           <div class="logo">1m</div>
           <div>
             <h1>1min.ai Client</h1>
-            <p>Monaco + Custom UI</p>
+            <p>Monaco AI Workbench</p>
           </div>
         </div>
 
-        <button
-          type="button"
-          class="nav active"
-          data-view="chat"
-          aria-label="通常チャット"
-          title="通常チャット"
-          data-i18n-aria="nav_chat"
-          data-i18n-title="nav_chat"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-          </svg>
-          <span data-i18n="nav_chat">通常チャット</span>
-        </button>
-        <button
-          type="button"
-          class="nav"
-          data-view="image"
-          aria-label="画像生成 / テキスト編集"
-          title="画像生成 / テキスト編集"
-          data-i18n-aria="nav_image"
-          data-i18n-title="nav_image"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-            <circle cx="8.5" cy="8.5" r="1.5"></circle>
-            <polyline points="21 15 16 10 5 21"></polyline>
-          </svg>
-          <span data-i18n="nav_image">画像生成 / テキスト編集</span>
-        </button>
-        <button
-          type="button"
-          class="nav"
-          data-view="coding"
-          aria-label="コーディング"
-          title="コーディング"
-          data-i18n-aria="nav_coding"
-          data-i18n-title="nav_coding"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-            <polyline points="16 18 22 12 16 6"></polyline>
-            <polyline points="8 6 2 12 8 18"></polyline>
-          </svg>
-          <span data-i18n="nav_coding">コーディング</span>
-        </button>
-
-        <button
-          type="button"
-          class="nav"
-          data-view="settings"
-          aria-label="設定"
-          title="設定"
-          data-i18n-aria="nav_settings"
-          data-i18n-title="nav_settings"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h.09a1.65 1.65 0 0 0-1.51 1z"
-            ></path>
-          </svg>
-          <span data-i18n="nav_settings">設定</span>
-        </button>
-
-        <div class="hint" data-i18n-html="api_key_hint">
-          APIキーはサーバー側の <code>.env</code> に保存します。
-        </div>
-
-        <button type="button" id="themeToggle" class="theme-toggle">
-          <svg
-            id="themeIconDark"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <button
+            type="button"
+            class="nav active"
+            data-view="chat"
+            aria-label="通常チャット"
+            title="通常チャット"
+            data-i18n-aria="nav_chat"
+            data-i18n-title="nav_chat"
           >
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-          <svg
-            id="themeIconLight"
-            class="theme-icon is-hidden"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span data-i18n="nav_chat">通常チャット</span>
+          </button>
+          <button
+            type="button"
+            class="nav"
+            data-view="image"
+            aria-label="画像生成 / テキスト編集"
+            title="画像生成 / テキスト編集"
+            data-i18n-aria="nav_image"
+            data-i18n-title="nav_image"
           >
-            <circle cx="12" cy="12" r="5"></circle>
-            <line x1="12" y1="1" x2="12" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="23"></line>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-            <line x1="1" y1="12" x2="3" y2="12"></line>
-            <line x1="21" y1="12" x2="23" y2="12"></line>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-          </svg>
-          <span id="themeLabel" data-i18n="theme_dark">ダークモード</span>
-        </button>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span data-i18n="nav_image">画像生成 / テキスト編集</span>
+          </button>
+          <button
+            type="button"
+            class="nav"
+            data-view="coding"
+            aria-label="コーディング"
+            title="コーディング"
+            data-i18n-aria="nav_coding"
+            data-i18n-title="nav_coding"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+            <span data-i18n="nav_coding">コーディング</span>
+          </button>
+          <button
+            type="button"
+            class="nav"
+            data-view="settings"
+            aria-label="設定"
+            title="設定"
+            data-i18n-aria="nav_settings"
+            data-i18n-title="nav_settings"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h.09a1.65 1.65 0 0 0-1.51 1z"
+              ></path>
+            </svg>
+            <span data-i18n="nav_settings">設定</span>
+          </button>
+        </nav>
 
-        <div class="credit-save-box">
-          <label class="check check--boxed">
-            <input type="checkbox" id="creditSavingToggle" />
-            <span class="credit-save-label" data-i18n="credit_save_mode">クレジット節約モード</span>
-          </label>
-        </div>
-
-        <div class="perf-mode-box">
-          <label class="check check--boxed">
-            <input type="checkbox" id="perfModeToggle" />
-            <span class="perf-mode-label" data-i18n="perf_mode"
-              >パフォーマンスモード (アニメーションOFF)</span
+        <div class="sidebar-footer">
+          <button type="button" id="themeToggle" class="theme-toggle">
+            <svg
+              id="themeIconDark"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
             >
-          </label>
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <svg
+              id="themeIconLight"
+              class="theme-icon is-hidden"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <span id="themeLabel" data-i18n="theme_dark">ダークモード</span>
+          </button>
+
+          <div class="credit-save-box">
+            <label class="check check--boxed">
+              <input type="checkbox" id="creditSavingToggle" />
+              <span class="credit-save-label" data-i18n="credit_save_mode">クレジット節約モード</span>
+            </label>
+          </div>
+
+          <div class="perf-mode-box">
+            <label class="check check--boxed">
+              <input type="checkbox" id="perfModeToggle" />
+              <span class="perf-mode-label" data-i18n="perf_mode"
+                >パフォーマンスモード (アニメーションOFF)</span
+              >
+            </label>
+          </div>
+
+          <div class="hint" data-i18n-html="api_key_hint">
+            APIキーはサーバー側の <code>.env</code> に保存します。
+          </div>
         </div>
 
         <div
@@ -269,14 +269,14 @@
           data-i18n-aria="sidebar_resize"
           aria-valuemin="200"
           aria-valuemax="320"
-          aria-valuenow="280"
+          aria-valuenow="260"
           tabindex="0"
         ></div>
       </aside>
 
       <main class="main">
         <header class="topbar">
-          <div>
+          <div class="topbar-title-group">
             <strong id="viewTitle" data-i18n="nav_chat">通常チャット</strong>
             <span id="status" class="status" aria-live="polite" data-i18n="status_ready">準備完了</span>
           </div>
@@ -293,7 +293,7 @@
                 <option value="1forall">1forall.ai</option>
               </select>
             </div>
-            <button type="button" id="healthBtn" class="ghost" data-i18n="health_check">
+            <button type="button" id="healthBtn" class="ghost small" data-i18n="health_check">
               ヘルスチェック
             </button>
           </div>
@@ -302,7 +302,9 @@
         <section id="chat" class="view active">
           <div class="panel two">
             <div class="card grow">
-              <h2>Chat</h2>
+              <div class="card-header">
+                <h2 data-i18n="nav_chat">通常チャット</h2>
+              </div>
               <div
                 id="chatLog"
                 class="log"
@@ -312,136 +314,150 @@
                 data-i18n-aria="chat_messages"
               ></div>
 
-              <!-- Image attachments area -->
-              <div id="chatAttachments" class="chat-attachments u-hidden">
-                <div id="attachmentPreviews" class="attachment-previews"></div>
-              </div>
+              <div class="chat-composer">
+                <!-- Image attachments area -->
+                <div id="chatAttachments" class="chat-attachments u-hidden">
+                  <div id="attachmentPreviews" class="attachment-previews"></div>
+                </div>
 
-              <div class="chat-input-wrap">
-                <textarea
-                  id="chatPrompt"
-                  placeholder="メッセージを入力... (Ctrl+Enter で送信、動画/音声の解析、YouTube URLも対応)"
-                  rows="5"
-                  aria-label="チャットメッセージ入力"
-                  maxlength="50000"
-                  data-i18n-placeholder="chat_placeholder"
-                  data-i18n-aria="chat_input_label"
-                ></textarea>
-                <div class="char-counter" id="chatCharCounter" aria-live="polite"></div>
-              </div>
-              <div class="chat-input-row">
-                <button
-                  type="button"
-                  id="attachImageBtn"
-                  class="ghost small"
-                  title="ファイルを添付"
-                  data-i18n-title="attach_file"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <path
-                      d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                    ></path>
-                  </svg>
-                </button>
-                <input
-                  type="file"
-                  id="chatImageInput"
-                  accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv,.json,.xml,.md"
-                  multiple
-                  aria-label="ファイルを添付"
-                  data-i18n-aria="attach_file"
-                  class="u-hidden"
-                />
-              </div>
+                <div class="chat-input-wrap">
+                  <textarea
+                    id="chatPrompt"
+                    placeholder="メッセージを入力... (Ctrl+Enter で送信、動画/音声の解析、YouTube URLも対応)"
+                    rows="3"
+                    aria-label="チャットメッセージ入力"
+                    maxlength="50000"
+                    data-i18n-placeholder="chat_placeholder"
+                    data-i18n-aria="chat_input_label"
+                  ></textarea>
+                </div>
 
-              <div class="row">
-                <!-- Model Picker for Chat -->
-                <button
-                  id="chatModelBtn"
-                  class="model-picker-btn"
-                  data-model-type="chat"
-                  data-target-input="chatModel"
-                  aria-haspopup="listbox"
-                  aria-controls="modelPickerDropdown"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <circle cx="12" cy="12" r="3"></circle>
-                    <path
-                      d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
-                    ></path>
-                  </svg>
-                  <span id="chatModelLabel">GPT-4o mini</span>
-                  <svg
-                    class="chevron"
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <polyline points="6 9 12 15 18 9"></polyline>
-                  </svg>
-                </button>
-                <input id="chatModel" value="gpt-4o-mini" type="hidden" />
-                <button type="button" id="sendChat" aria-label="メッセージを送信" data-i18n-aria="btn_send">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <line x1="22" y1="2" x2="11" y2="13"></line>
-                    <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-                  </svg>
-                  <span data-i18n="btn_send">送信</span>
-                </button>
-                <button
-                  type="button"
-                  id="abortChat"
-                  class="ghost is-abort"
-                  title="生成を中止 (Escape)"
-                  data-i18n-title="abort_generation"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                  </svg>
-                  <span data-i18n="btn_stop">停止</span>
-                </button>
+                <div class="chat-composer-bar">
+                  <div class="chat-composer-left">
+                    <button
+                      type="button"
+                      id="attachImageBtn"
+                      class="ghost small chat-attach-btn"
+                      title="ファイルを添付"
+                      aria-label="ファイルを添付"
+                      data-i18n-title="attach_file"
+                      data-i18n-aria="attach_file"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <path
+                          d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                        ></path>
+                      </svg>
+                    </button>
+                    <input
+                      type="file"
+                      id="chatImageInput"
+                      accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv,.json,.xml,.md"
+                      multiple
+                      aria-label="ファイルを添付"
+                      data-i18n-aria="attach_file"
+                      class="u-hidden"
+                    />
+                    <div class="char-counter" id="chatCharCounter" aria-live="polite"></div>
+                  </div>
+
+                  <div class="chat-composer-right">
+                    <button
+                      id="chatModelBtn"
+                      type="button"
+                      class="model-picker-btn"
+                      data-model-type="chat"
+                      data-target-input="chatModel"
+                      aria-haspopup="listbox"
+                      aria-controls="modelPickerDropdown"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path
+                          d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+                        ></path>
+                      </svg>
+                      <span id="chatModelLabel">GPT-4o mini</span>
+                      <svg
+                        class="chevron"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <polyline points="6 9 12 15 18 9"></polyline>
+                      </svg>
+                    </button>
+                    <input id="chatModel" value="gpt-4o-mini" type="hidden" />
+                    <button
+                      type="button"
+                      id="sendChat"
+                      class="btn-primary"
+                      aria-label="メッセージを送信"
+                      data-i18n-aria="btn_send"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <line x1="22" y1="2" x2="11" y2="13"></line>
+                        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                      </svg>
+                      <span data-i18n="btn_send">送信</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="abortChat"
+                      class="ghost is-abort"
+                      title="生成を中止 (Escape)"
+                      data-i18n-title="abort_generation"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                      </svg>
+                      <span data-i18n="btn_stop">停止</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
+
             <div class="card side">
               <h2 data-i18n="conversation">Conversation</h2>
               <div class="u-mb-12">
@@ -453,60 +469,63 @@
               <button
                 type="button"
                 id="createConversation"
-                class="btn-block-mb-18"
+                class="btn-primary btn-block-mb-18"
                 data-i18n="create_conversation"
               >
                 会話を新規作成
               </button>
 
-              <div class="u-mb-12">
+              <div>
                 <label class="label-muted" for="conversationId" data-i18n="conversation_id_hint"
                   >conversationId (再開用)</label
                 >
                 <input id="conversationId" placeholder="uuid (任意)" />
               </div>
 
-              <label class="check">
-                <input type="checkbox" id="webSearch" />
-                <span data-i18n="web_search_enable">Web Search を有効化</span>
-              </label>
-              <div id="chatWebSearchSettings" class="chat-web-search-settings">
-                <div class="row row--gap-8">
-                  <div class="u-flex-1">
-                    <label for="chatNumOfSite" class="label-muted-sm" data-i18n="num_sites_label">
-                      サイト数 (1-10)
-                    </label>
-                    <input id="chatNumOfSite" type="number" min="1" max="10" value="3" class="input-sm" />
-                  </div>
-                  <div class="u-flex-1">
-                    <label for="chatMaxWord" class="label-muted-sm" data-i18n="max_words_label">
-                      最大単語数
-                    </label>
-                    <input
-                      id="chatMaxWord"
-                      type="number"
-                      min="100"
-                      max="10000"
-                      step="100"
-                      value="1000"
-                      class="input-sm"
-                    />
+              <div class="sidebar-section-group">
+                <h3 class="sub-h3" data-i18n="chat_options_title">チャット設定</h3>
+                <label class="check">
+                  <input type="checkbox" id="webSearch" />
+                  <span data-i18n="web_search_enable">Web Search を有効化</span>
+                </label>
+                <div id="chatWebSearchSettings" class="chat-web-search-settings">
+                  <div class="row row--gap-8">
+                    <div class="u-flex-1">
+                      <label for="chatNumOfSite" class="label-muted-sm" data-i18n="num_sites_label">
+                        サイト数 (1-10)
+                      </label>
+                      <input id="chatNumOfSite" type="number" min="1" max="10" value="3" class="input-sm" />
+                    </div>
+                    <div class="u-flex-1">
+                      <label for="chatMaxWord" class="label-muted-sm" data-i18n="max_words_label">
+                        最大単語数
+                      </label>
+                      <input
+                        id="chatMaxWord"
+                        type="number"
+                        min="100"
+                        max="10000"
+                        step="100"
+                        value="1000"
+                        class="input-sm"
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-              <label class="check">
-                <input type="checkbox" id="withMemories" />
-                <span data-i18n="ai_memory_enable">AI Memory を有効化</span>
-              </label>
-              <label class="check">
-                <input type="checkbox" id="isMixed" />
-                <span data-i18n="mixed_model_enable">モデル混在履歴を有効化</span>
-              </label>
-              <div class="u-mt-12">
-                <label class="label-muted" for="brandVoiceId" data-i18n="brand_voice_id"
-                  >Brand Voice ID (任意)</label
-                >
-                <input id="brandVoiceId" placeholder="ブランドボイスID" />
+                <label class="check">
+                  <input type="checkbox" id="withMemories" />
+                  <span data-i18n="ai_memory_enable">AI Memory を有効化</span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" id="isMixed" />
+                  <span data-i18n="mixed_model_enable">モデル混在履歴を有効化</span>
+                </label>
+                <div class="u-mt-12">
+                  <label class="label-muted" for="brandVoiceId" data-i18n="brand_voice_id"
+                    >Brand Voice ID (任意)</label
+                  >
+                  <input id="brandVoiceId" placeholder="ブランドボイスID" />
+                </div>
               </div>
             </div>
           </div>
@@ -514,7 +533,7 @@
 
         <section id="image" class="view">
           <div class="panel two">
-            <div class="card grow">
+            <div class="card grow studio-controls-card">
               <div class="media-header-row">
                 <h2 data-i18n="image_gen_title">画像生成 / 編集</h2>
                 <div id="mediaModeTabs" class="media-mode-tabs" role="tablist">
@@ -565,7 +584,7 @@
                     aria-label="画像ファイルを選択してください"
                     data-i18n-aria="select_image_file"
                   />
-                  <button type="button" id="uploadAsset" class="u-flex-1" data-i18n="btn_upload">
+                  <button type="button" id="uploadAsset" class="btn-primary u-flex-1" data-i18n="btn_upload">
                     アップロード
                   </button>
                 </div>
@@ -590,11 +609,11 @@
                 />
               </div>
 
-              <div class="row u-mb-16">
+              <div class="row u-mb-12">
                 <div id="imageModelPickerWrap" class="u-flex-2">
-                  <!-- Model Picker for Image Generation / Edit -->
                   <button
                     id="imageModelBtn"
+                    type="button"
                     class="model-picker-btn"
                     data-model-type="image"
                     data-target-input="imageModel"
@@ -633,6 +652,7 @@
                 <div id="videoModelPickerWrap" class="u-flex-2 u-hidden">
                   <button
                     id="videoModelBtn"
+                    type="button"
                     class="model-picker-btn"
                     data-model-type="video"
                     data-target-input="videoModel"
@@ -671,7 +691,6 @@
 
               <!-- Parameters section -->
               <div id="imageParamsSection" class="image-parameters-box">
-                <!-- Feature selector (1min.ai exposes several image features) -->
                 <div id="imageFeatureWrap" class="param-group">
                   <label for="imageFeature" class="label-muted-sm" data-i18n="img_feature_label"
                     >画像機能</label
@@ -860,11 +879,11 @@
                 </div>
               </div>
 
-              <button type="button" id="generateImage" class="btn-block-pad-12">
+              <button type="button" id="generateImage" class="btn-primary btn-block-pad-12">
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
-                  width="16"
-                  height="16"
+                  width="15"
+                  height="15"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -880,10 +899,15 @@
               </button>
             </div>
 
-            <div class="card side">
-              <h2 data-i18n="gen_edit_results">生成・編集結果</h2>
+            <div class="card side studio-results-card">
+              <div class="card-header">
+                <h2 data-i18n="gen_edit_results">生成・編集結果</h2>
+              </div>
               <div id="imageGallery" class="gallery"></div>
-              <pre id="assetResult" class="json json-preview-sm"></pre>
+              <details class="asset-result-details">
+                <summary data-i18n="raw_response_json">API レスポンス (JSON)</summary>
+                <pre id="assetResult" class="json json-preview-sm"></pre>
+              </details>
             </div>
           </div>
         </section>
@@ -908,7 +932,7 @@
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      stroke-width="2.5"
+                      stroke-width="2.2"
                     >
                       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                       <polyline points="14 2 14 8 20 8"></polyline>
@@ -930,7 +954,7 @@
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      stroke-width="2.5"
+                      stroke-width="2.2"
                     >
                       <path
                         d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
@@ -951,8 +975,8 @@
                 >
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    width="14"
-                    height="14"
+                    width="13"
+                    height="13"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -991,8 +1015,8 @@
                 >
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    width="14"
-                    height="14"
+                    width="13"
+                    height="13"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -1012,7 +1036,7 @@
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="2.5"
+                  stroke-width="2.2"
                   class="file-search-icon"
                 >
                   <circle cx="11" cy="11" r="8"></circle>
@@ -1074,8 +1098,8 @@
                 >
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    width="12"
-                    height="12"
+                    width="11"
+                    height="11"
                     viewBox="0 0 24 24"
                     fill="currentColor"
                   >
@@ -1272,13 +1296,14 @@
 
               <!-- Collapsible Settings -->
               <details class="agent-settings-details">
-                <summary data-i18n="agent_model_search_settings">🤖 モデル・検索設定</summary>
+                <summary data-i18n="agent_model_search_settings">モデル・検索設定</summary>
                 <div class="agent-settings-body">
                   <div class="row">
                     <div class="u-flex-1">
-                      <label class="label-muted-sm" data-i18n="coding_model"> コーディングモデル </label>
+                      <label class="label-muted-sm" data-i18n="coding_model">コーディングモデル</label>
                       <button
                         id="codeModelBtn"
+                        type="button"
                         class="model-picker-btn is-small"
                         data-model-type="code"
                         data-target-input="codeModel"
@@ -1392,13 +1417,15 @@
 
         <section id="settings" class="view">
           <div class="card settings">
-            <h2 data-i18n="settings_title">サーバー設定とAPI情報</h2>
-            <p data-i18n="settings_description">
-              このアプリケーションはブラウザからローカルの中継Expressサーバーにアクセスし、ローカルサーバーが安全に
-              1min.ai / 1forall.ai API と通信を行います。APIキーがフロントエンドに露出することはありません。
-            </p>
+            <div class="settings-header">
+              <h2 data-i18n="settings_title">サーバー設定とAPI情報</h2>
+              <p data-i18n="settings_description">
+                このアプリケーションはブラウザからローカルの中継Expressサーバーにアクセスし、ローカルサーバーが安全に
+                1min.ai / 1forall.ai API と通信を行います。APIキーがフロントエンドに露出することはありません。
+              </p>
+            </div>
 
-            <div id="apiKeySettingsBox" class="env-defaults-box api-key-settings-box">
+            <div id="apiKeySettingsBox" class="settings-section-box api-key-settings-box">
               <div class="api-key-header-row">
                 <h3 class="h3-white" data-i18n="api_key_management_title">プロバイダ ＆ APIキー管理</h3>
                 <label class="check api-key-verify-check">
@@ -1411,7 +1438,7 @@
                 に保存され、ブラウザへ再送信されません。
               </p>
 
-              <div class="api-key-provider-row u-mb-12">
+              <div class="api-key-provider-row">
                 <label for="defaultProviderSelect" class="label-muted-sm" data-i18n="active_provider_label"
                   >アクティブプロバイダ</label
                 >
@@ -1442,7 +1469,12 @@
                       data-i18n-placeholder="key_input_placeholder_1min"
                       class="u-flex-1"
                     />
-                    <button type="button" id="saveOneMinKeyBtn" class="small" data-i18n="btn_save_key">
+                    <button
+                      type="button"
+                      id="saveOneMinKeyBtn"
+                      class="btn-primary small"
+                      data-i18n="btn_save_key"
+                    >
                       保存
                     </button>
                     <button
@@ -1479,7 +1511,12 @@
                       data-i18n-placeholder="key_input_placeholder_1forall"
                       class="u-flex-1"
                     />
-                    <button type="button" id="saveOneForAllKeyBtn" class="small" data-i18n="btn_save_key">
+                    <button
+                      type="button"
+                      id="saveOneForAllKeyBtn"
+                      class="btn-primary small"
+                      data-i18n="btn_save_key"
+                    >
                       保存
                     </button>
                     <button
@@ -1494,31 +1531,20 @@
                 </div>
               </div>
             </div>
-            <ol>
-              <li data-i18n-html="settings_step1">
-                プロジェクトルートの <code>.env.example</code> をコピーして <code>.env</code> を作成します。
-              </li>
-              <li data-i18n-html="settings_step2">
-                <code>ONE_MIN_AI_API_KEY</code> にあなたの 1min.ai API キーを設定します。
-              </li>
-              <li data-i18n-html="settings_step3">
-                ターミナルで <code>npm install</code> を実行して依存関係をインストールします。
-              </li>
-              <li data-i18n-html="settings_step4"><code>npm start</code> を実行してサーバーを起動します。</li>
-            </ol>
-            <div class="env-defaults-box">
-              <h3 class="h3-white" data-i18n="env_defaults_title">環境変数デフォルト値</h3>
-              <p class="env-defaults-text">
-                DEFAULT_CHAT_MODEL: <code>gpt-4o-mini</code><br />
-                DEFAULT_CODE_MODEL: <code>qwen3-coder-plus</code><br />
-                DEFAULT_IMAGE_MODEL: <code>gpt-image-2</code><br />
-                DEFAULT_IMAGE_EDITOR_MODEL: <code>gpt-image-2</code><br />
-                ASSET_PROXY_TIMEOUT_MS: <code>30000</code><br />
-                ASSET_PROXY_MAX_SIZE: <code>50mb</code>
-              </p>
+
+            <div class="settings-section-box">
+              <h3 class="h3-white" data-i18n="settings_prefs_title">表示・言語設定</h3>
+              <div class="u-mt-12">
+                <label for="langSelector" class="label-muted-sm" data-i18n="lang_label">言語</label>
+                <select id="langSelector" class="u-w-full">
+                  <option value="ja">日本語</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
             </div>
+
             <!-- Mobile settings replicas (visible only on mobile/tablet viewports) -->
-            <div class="env-defaults-box mobile-only-settings-box">
+            <div class="settings-section-box mobile-only-settings-box">
               <h3 class="h3-white" data-i18n="mobile_settings_title">クイック設定 (モバイル用)</h3>
               <div class="mobile-settings-grid">
                 <button type="button" id="mobileThemeToggle" class="theme-toggle u-w-full">
@@ -1571,6 +1597,39 @@
                 </div>
               </div>
             </div>
+
+            <div class="settings-setup-grid">
+              <div class="settings-section-box settings-setup-box">
+                <h3 class="h3-white" data-i18n="settings_setup_title">ローカルセットアップ手順</h3>
+                <ol>
+                  <li data-i18n-html="settings_step1">
+                    プロジェクトルートの <code>.env.example</code> をコピーして
+                    <code>.env</code> を作成します。
+                  </li>
+                  <li data-i18n-html="settings_step2">
+                    <code>ONE_MIN_AI_API_KEY</code> にあなたの 1min.ai API キーを設定します。
+                  </li>
+                  <li data-i18n-html="settings_step3">
+                    ターミナルで <code>npm install</code> を実行して依存関係をインストールします。
+                  </li>
+                  <li data-i18n-html="settings_step4">
+                    <code>npm start</code> を実行してサーバーを起動します。
+                  </li>
+                </ol>
+              </div>
+              <div class="env-defaults-box">
+                <h3 class="h3-white" data-i18n="env_defaults_title">環境変数デフォルト値</h3>
+                <p class="env-defaults-text">
+                  DEFAULT_CHAT_MODEL: <code>gpt-4o-mini</code><br />
+                  DEFAULT_CODE_MODEL: <code>qwen3-coder-plus</code><br />
+                  DEFAULT_IMAGE_MODEL: <code>gpt-image-2</code><br />
+                  DEFAULT_IMAGE_EDITOR_MODEL: <code>gpt-image-2</code><br />
+                  ASSET_PROXY_TIMEOUT_MS: <code>30000</code><br />
+                  ASSET_PROXY_MAX_SIZE: <code>50mb</code>
+                </p>
+              </div>
+            </div>
+
             <div class="settings-danger-zone" aria-labelledby="localDataHeading">
               <h3 id="localDataHeading" class="h3-white" data-i18n="local_data_title">ローカル保存データ</h3>
               <p class="env-defaults-text" data-i18n="local_data_description">
@@ -1585,14 +1644,6 @@
               >
                 ローカル保存データを削除
               </button>
-              <!-- Language Selector -->
-              <div class="env-defaults-box">
-                <h3 class="h3-white" data-i18n="lang_label">言語</h3>
-                <select id="langSelector" class="u-w-full">
-                  <option value="ja">日本語</option>
-                  <option value="en">English</option>
-                </select>
-              </div>
             </div>
           </div>
         </section>
@@ -1646,7 +1697,7 @@
           <button id="folderPickerCancel" type="button" class="ghost" data-i18n="btn_cancel">
             キャンセル
           </button>
-          <button id="folderPickerOpen" type="button" data-i18n="btn_open">開く</button>
+          <button id="folderPickerOpen" type="button" class="btn-primary" data-i18n="btn_open">開く</button>
         </div>
       </div>
     </div>
@@ -1669,7 +1720,9 @@
         <div id="diffEditorContainer" class="diff-editor-container"></div>
         <div class="folder-picker-actions diff-actions">
           <button id="diffCancel" type="button" class="ghost" data-i18n="btn_discard">破棄</button>
-          <button id="diffApply" type="button" data-i18n="btn_apply_changes">変更を適用</button>
+          <button id="diffApply" type="button" class="btn-primary" data-i18n="btn_apply_changes">
+            変更を適用
+          </button>
         </div>
       </div>
     </div>

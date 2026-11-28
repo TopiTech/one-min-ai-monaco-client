@@ -353,5 +353,9 @@
   "key_saved_success": "Saved API key for {provider}",
   "key_save_failed": "Failed to save API key: {error}",
   "key_deleted_success": "Removed UI-stored API key for {provider}",
-  "key_delete_failed": "Failed to delete API key: {error}"
+  "key_delete_failed": "Failed to delete API key: {error}",
+  "raw_response_json": "API Response (JSON)",
+  "settings_setup_title": "Local Setup Steps",
+  "settings_prefs_title": "Appearance & Language",
+  "chat_options_title": "Chat Options"
 }

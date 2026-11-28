@@ -80,7 +80,7 @@
   "agent_recommend_text": "エージェント機能は複雑なツール操作を伴うため、Tool Calling に強いモデル（GPT-4o, Claude 4.6 Sonnet, Gemini 2.5 Pro 等）を選択することを強く推奨します。",
   "agent_chat_log_label": "エージェントチャットログ",
   "agent_placeholder": "指示を入力して、エージェントとのチャットを開始してください。",
-  "agent_model_search_settings": "🤖 モデル・検索設定",
+  "agent_model_search_settings": "モデル・検索設定",
   "coding_model": "コーディングモデル",
   "search_site_count": "検索サイト数",
   "max_words_per_site": "最大単語数/サイト",
@@ -353,5 +353,9 @@
   "key_saved_success": "{provider} の APIキーを保存しました",
   "key_save_failed": "APIキーの保存に失敗しました: {error}",
   "key_deleted_success": "{provider} の UI 保存キーを削除しました",
-  "key_delete_failed": "APIキーの削除に失敗しました: {error}"
+  "key_delete_failed": "APIキーの削除に失敗しました: {error}",
+  "raw_response_json": "API レスポンス (JSON)",
+  "settings_setup_title": "ローカルセットアップ手順",
+  "settings_prefs_title": "表示・言語設定",
+  "chat_options_title": "チャット設定"
 }

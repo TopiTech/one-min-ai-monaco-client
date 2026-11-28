@@ -256,8 +256,12 @@ function translateUiKey(key, params = {}) {
   return t(key, params);
 }
 
-const getMonacoThemeName = () =>
-  document.documentElement.getAttribute('data-theme') === 'light' ? 'vs' : 'vs-dark';
+const getMonacoThemeName = () => {
+  if (typeof editorManager?.getTheme === 'function') {
+    return editorManager.getTheme();
+  }
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'vs' : 'vs-dark';
+};
 
 const diffDialog = createDiffDialog({
   t: translateUiKey,

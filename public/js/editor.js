@@ -46,11 +46,53 @@ export function createEditorManager(state) {
   let _resizeObserver = null;
   let _lastAutocompleteKey = '';
   let _lastAutocompleteAt = 0;
+  let _themesRegistered = false;
+
+  function ensureStudioThemes() {
+    if (_themesRegistered || typeof monaco?.editor?.defineTheme !== 'function') return;
+    _themesRegistered = true;
+    monaco.editor.defineTheme('studio-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [],
+      colors: {
+        'editor.background': '#0a0e16',
+        'editorGutter.background': '#0a0e16',
+        'editorLineNumber.foreground': '#475569',
+        'editorLineNumber.activeForeground': '#94a3b8',
+        'editor.lineHighlightBackground': '#ffffff08',
+        'editor.selectionBackground': '#4f8cff38',
+        'editorWidget.background': '#111723',
+        'editorWidget.border': '#ffffff1a',
+        'minimap.background': '#090d14',
+      },
+    });
+    monaco.editor.defineTheme('studio-light', {
+      base: 'vs',
+      inherit: true,
+      rules: [],
+      colors: {
+        'editor.background': '#fbfcfe',
+        'editorGutter.background': '#fbfcfe',
+        'editorLineNumber.foreground': '#94a3b8',
+        'editorLineNumber.activeForeground': '#334155',
+        'editor.lineHighlightBackground': '#0f172a08',
+        'editor.selectionBackground': '#2563eb26',
+        'editorWidget.background': '#ffffff',
+        'editorWidget.border': '#0f172a1a',
+        'minimap.background': '#f4f7fb',
+      },
+    });
+  }
 
   function getTheme() {
     // UI-9: Respect OS high-contrast preference
     if (window.matchMedia?.('(prefers-contrast: more)')?.matches) {
       return isDarkTheme() ? 'hc-black' : 'hc-light';
+    }
+    ensureStudioThemes();
+    if (typeof monaco?.editor?.defineTheme === 'function') {
+      return isDarkTheme() ? 'studio-dark' : 'studio-light';
     }
     return isDarkTheme() ? 'vs-dark' : 'vs';
   }
@@ -277,6 +319,7 @@ export function createEditorManager(state) {
   return {
     init,
     dispose,
+    getTheme,
     getOrCreateModel,
     disposeUnusedModels,
     updateTheme,

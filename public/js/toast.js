@@ -26,38 +26,40 @@ const TOAST_CSS = `
   .toast {
     min-width: 280px;
     max-width: 420px;
-    padding: 14px 18px;
-    border-radius: 14px;
-    background: rgba(15, 23, 42, 0.95);
-    backdrop-filter: blur(20px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.05);
-    color: #fff;
-    font-size: 0.875rem;
+    padding: 12px 16px;
+    border-radius: var(--radius-lg, 10px);
+    background: var(--surface-elevated, rgba(18, 24, 36, 0.92));
+    backdrop-filter: var(--glass-blur-float, blur(28px) saturate(150%));
+    -webkit-backdrop-filter: var(--glass-blur-float, blur(28px) saturate(150%));
+    border: 1px solid var(--glass-border-strong, rgba(255, 255, 255, 0.16));
+    box-shadow: var(--glass-shadow-float, 0 24px 60px -12px rgba(0, 0, 0, 0.65)),
+      inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.08));
+    color: var(--text, #edf2f7);
+    font-size: 0.85rem;
     font-weight: 500;
     line-height: 1.5;
     display: flex;
     align-items: flex-start;
     gap: 12px;
     pointer-events: auto;
-    animation: toast-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    animation: toast-in 0.25s cubic-bezier(0.22, 1, 0.36, 1);
     cursor: default;
-    transition: all 0.2s ease;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
   }
 
   .toast:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    border-color: var(--glass-border-hover, rgba(255, 255, 255, 0.2));
   }
 
   .toast.removing {
-    animation: toast-out 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: toast-out 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 
   .toast-icon {
     flex-shrink: 0;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
+    margin-top: 2px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -75,40 +77,40 @@ const TOAST_CSS = `
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(255, 255, 255, 0.05);
-    border: none;
-    border-radius: 6px;
-    color: rgba(255, 255, 255, 0.5);
+    background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    color: var(--text-muted, #94a3b8);
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.15s ease, color 0.15s ease;
     padding: 0;
   }
 
   .toast-close:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
+    background: var(--surface-subtle-hover, rgba(255, 255, 255, 0.08));
+    color: var(--text, #edf2f7);
   }
 
   /* Toast types */
   .toast-success {
-    border-left: 3px solid #10b981;
+    border-left: 3px solid var(--ok, #22c55e);
   }
-  .toast-success .toast-icon { color: #10b981; }
+  .toast-success .toast-icon { color: var(--ok, #22c55e); }
 
   .toast-error {
-    border-left: 3px solid #ef4444;
+    border-left: 3px solid var(--danger, #ef4444);
   }
-  .toast-error .toast-icon { color: #ef4444; }
+  .toast-error .toast-icon { color: var(--danger, #ef4444); }
 
   .toast-warning {
-    border-left: 3px solid #f59e0b;
+    border-left: 3px solid var(--warn, #f59e0b);
   }
-  .toast-warning .toast-icon { color: #f59e0b; }
+  .toast-warning .toast-icon { color: var(--warn, #f59e0b); }
 
   .toast-info {
-    border-left: 3px solid #3b82f6;
+    border-left: 3px solid var(--accent, #4f8cff);
   }
-  .toast-info .toast-icon { color: #3b82f6; }
+  .toast-info .toast-icon { color: var(--accent, #4f8cff); }
 
   @keyframes toast-in {
     from {
@@ -313,30 +315,19 @@ function toastPrompt(message, defaultValue = '', options = {}) {
     content.className = 'toast-content';
 
     const msgEl = document.createElement('div');
+    msgEl.className = 'toast-prompt-message';
     msgEl.textContent = message;
-    msgEl.style.marginBottom = '8px';
 
     const inputEl = document.createElement('input');
     inputEl.type = 'text';
     inputEl.value = defaultValue;
     inputEl.className = 'toast-input';
-    inputEl.style.width = '100%';
-    inputEl.style.padding = '6px 8px';
-    inputEl.style.borderRadius = '4px';
-    inputEl.style.border = '1px solid rgba(255, 255, 255, 0.2)';
-    inputEl.style.background = 'rgba(0, 0, 0, 0.2)';
-    inputEl.style.color = '#fff';
-    // ensure text doesn't flow out of toast
-    inputEl.style.boxSizing = 'border-box';
 
     content.appendChild(msgEl);
     content.appendChild(inputEl);
 
     const actions = document.createElement('div');
     actions.className = 'toast-actions';
-    actions.style.display = 'flex';
-    actions.style.gap = '8px';
-    actions.style.marginTop = '12px';
 
     let settled = false;
     let onKey;
@@ -352,24 +343,12 @@ function toastPrompt(message, defaultValue = '', options = {}) {
     cancelBtn.type = 'button';
     cancelBtn.className = 'toast-btn toast-btn--cancel';
     cancelBtn.textContent = cancelText;
-    cancelBtn.style.padding = '4px 8px';
-    cancelBtn.style.borderRadius = '4px';
-    cancelBtn.style.border = '1px solid rgba(255,255,255,0.2)';
-    cancelBtn.style.background = 'transparent';
-    cancelBtn.style.color = '#fff';
-    cancelBtn.style.cursor = 'pointer';
     cancelBtn.onclick = () => finish(null);
 
     const confirmBtn = document.createElement('button');
     confirmBtn.type = 'button';
     confirmBtn.className = 'toast-btn toast-btn--confirm';
     confirmBtn.textContent = confirmText;
-    confirmBtn.style.padding = '4px 8px';
-    confirmBtn.style.borderRadius = '4px';
-    confirmBtn.style.border = 'none';
-    confirmBtn.style.background = 'rgba(255,255,255,0.1)';
-    confirmBtn.style.color = '#fff';
-    confirmBtn.style.cursor = 'pointer';
     confirmBtn.onclick = () => finish(inputEl.value);
 
     actions.appendChild(cancelBtn);
@@ -377,7 +356,6 @@ function toastPrompt(message, defaultValue = '', options = {}) {
 
     toast.appendChild(content);
     toast.appendChild(actions);
-    toast.style.flexDirection = 'column';
 
     toastContainer.appendChild(toast);
 
