@@ -982,6 +982,9 @@ export function createImageManager(dom) {
     }
 
     cardUrls.forEach((urls, card) => {
+      // Cards without any discovered image/link URL (progress card, JSON
+      // fallback, externally seeded cards) are not ours to evict.
+      if (urls.size === 0) return;
       const stillPresent = [...urls].some((url) => newUrls.has(url));
       if (stillPresent) return;
       removeCardCriticalStyles(card);
