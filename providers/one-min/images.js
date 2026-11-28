@@ -12,6 +12,7 @@ import { extractAssetKey } from '../../utils/asset-utils.js';
 import {
   describeOneMinParams,
   describeOneMinFeature,
+  mapReferenceImages,
   validateGptImageSize,
   validateParamValues,
 } from '../../services/image-schema.js';
@@ -21,6 +22,7 @@ const IMAGE_ARRAY_KEYS = new Set([
   'style_reference_images',
   'character_reference_images',
   'leonardo_image_prompts',
+  'reference_images',
 ]);
 
 /** Canonical request field -> promptObject keys, in preference order. */
@@ -119,6 +121,18 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
 
   for (const [canonicalKey, rawValue] of Object.entries(params)) {
     if (!isProvided(rawValue)) continue;
+    if (canonicalKey === 'referenceImages' || canonicalKey === 'reference_images') {
+      const mapped = mapReferenceImages(descriptors, rawValue);
+      if (mapped.issue) {
+        throw invalidParams(`model "${model}" ${mapped.issue}`, {
+          model,
+          max: mapped.targets.max,
+          supported: supportedParamList(descriptors),
+        });
+      }
+      Object.assign(values, mapped.values);
+      continue;
+    }
     const targets = CANONICAL_TARGETS[canonicalKey];
     if (!targets) continue;
     const targetKey = targets.find((key) => byKey.has(key));

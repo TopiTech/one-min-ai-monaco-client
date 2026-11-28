@@ -12,6 +12,7 @@ import { isTrustedAssetUrl } from '../../services/asset-proxy.js';
 import {
   describeOneForAllParams,
   getCatalogImageFields,
+  mapReferenceImages,
   validateParamValues,
 } from '../../services/image-schema.js';
 import { isS3BucketUrl, unwrapAssetProxyUrl } from '../../utils/asset-utils.js';
@@ -339,6 +340,20 @@ export function pickOneForAllSize(entry, { size, aspectRatio } = {}) {
   return String(aspectRatio || size || '1:1');
 }
 
+/**
+ * Keeps any documented image-count field within the 1..4 bound the UI and the
+ * OpenAI-compatible endpoint enforce.
+ */
+function clampAdditionalFieldCounts(additionalFields) {
+  for (const key of ['num_outputs', 'n', 'num_images']) {
+    if (additionalFields[key] === undefined) continue;
+    const value = Number(additionalFields[key]);
+    if (!Number.isFinite(value)) continue;
+    additionalFields[key] = Math.min(Math.max(Math.round(value), 1), ONE_FOR_ALL_SYNC_MAX_IMAGES);
+  }
+  return additionalFields;
+}
+
 /** Converts a catalog ratio/size code into a pixel size for the sync endpoint. */
 export function toOpenAiPixelSize(sizeOrRatio) {
   const value = String(sizeOrRatio || '').trim();
@@ -367,6 +382,18 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
     if (rawValue === undefined || rawValue === null || rawValue === '') continue;
     if (passthrough.has(canonicalKey)) continue;
     if (['prompt', 'imageUrl', 'size', 'aspect_ratio', 'async', 'n'].includes(canonicalKey)) continue;
+    if (canonicalKey === 'referenceImages' || canonicalKey === 'reference_images') {
+      const mapped = mapReferenceImages(descriptors, rawValue);
+      if (mapped.issue) {
+        throw invalidRequestError(`1forall.ai model "${model}" ${mapped.issue}`, 'INVALID_IMAGE_PARAMS', {
+          model,
+          parameter: 'referenceImages',
+          max: mapped.targets.max,
+        });
+      }
+      Object.assign(nested, mapped.values);
+      continue;
+    }
     const targets = CANONICAL_TARGETS[canonicalKey];
     if (!targets) continue;
     const targetKey = targets.find((key) => byKey.has(key));
@@ -435,7 +462,9 @@ export function buildOneForAllTextToImageBody({ entry, model, prompt, params = {
     size: params.size,
     aspectRatio: params.aspect_ratio,
   });
-  const additionalFields = buildOneForAllAdditionalFields(entry, model, params, extra);
+  const additionalFields = clampAdditionalFieldCounts(
+    buildOneForAllAdditionalFields(entry, model, params, extra),
+  );
   const body = {
     title: buildOneForAllTitle(prompt, 'Generated Image'),
     model,
@@ -477,7 +506,9 @@ export function buildOneForAllImageToImageBody({
   if (!fileReference) {
     throw new HttpError(400, 'imageUrl is required', 'INVALID_IMAGE_PARAMS');
   }
-  const additionalFields = buildOneForAllAdditionalFields(entry, model, params, extra);
+  const additionalFields = clampAdditionalFieldCounts(
+    buildOneForAllAdditionalFields(entry, model, params, extra),
+  );
   const body = {
     title: buildOneForAllTitle(prompt, 'Edited Image'),
     model,

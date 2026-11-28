@@ -332,6 +332,98 @@ button.small {
   text-decoration: underline;
 }
 
+/* Multi-image result: one card, a grid of thumbnails. */
+.image-result-group {
+  grid-column: 1 / -1;
+}
+
+.image-result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.imageCard a.image-result-cell {
+  position: relative;
+  display: block;
+  margin: 0;
+  text-align: initial;
+}
+
+.image-result-cell:hover {
+  text-decoration: none;
+}
+
+.image-result-index {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+/* Reference image chips */
+.reference-images-section {
+  margin-bottom: 12px;
+}
+
+.reference-image-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.reference-image-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+}
+
+.reference-image-chip img {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.reference-image-label {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reference-image-remove {
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.reference-image-remove:hover {
+  color: var(--text);
+}
+
 .image-preview {
   display: none;
   width: 100%;

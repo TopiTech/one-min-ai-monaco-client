@@ -10,6 +10,7 @@ import { t } from './i18n.js';
 import { toast } from './toast.js';
 
 const MAX_CARDS = 50;
+const MAX_REFERENCE_IMAGES = 4;
 const JOB_POLL_INTERVAL_MS = 3000;
 const JOB_POLL_MAX_MS = 10 * 60 * 1000;
 const PENDING_JOB_STATUSES = new Set(['PROCESSING', 'PENDING', 'QUEUED', 'IN_PROGRESS']);
@@ -117,6 +118,10 @@ export function createImageState() {
 export function createImageManager(dom) {
   let _mediaMode = 'image';
   let _isGenerating = false;
+  /** @type {string[]} Asset keys or URLs attached as reference images. */
+  let _referenceImages = [];
+  /** @type {{ supported: boolean, max: number }} */
+  let _referenceSupport = { supported: false, max: MAX_REFERENCE_IMAGES };
   /** @type {Record<string, any>|null} */
   let _capabilities = null;
   /** @type {Map<string, { at: number, data: Record<string, any> }>} */
@@ -349,6 +354,143 @@ export function createImageManager(dom) {
     }
   }
 
+  function uploadedAssetValue(data) {
+    const key = data?.key || data?.asset?.key || data?.fileContent?.path || data?.asset?.location || '';
+    return data?.url || (key ? assetUrl(key) : '');
+  }
+
+  function referenceSupportOf(capabilities) {
+    const info = capabilities?.referenceImages;
+    if (!info || typeof info !== 'object') return { supported: false, max: 0 };
+    const max = Math.min(Math.max(Number(info.max) || 0, 0), MAX_REFERENCE_IMAGES);
+    return { supported: Boolean(info.supported) && max > 0, max };
+  }
+
+  function renderReferenceImages() {
+    if (typeof document === 'undefined') return;
+    const list = document.getElementById('referenceImageList');
+    if (!list) return;
+    list.textContent = '';
+    for (const value of _referenceImages) {
+      const chip = document.createElement('div');
+      chip.className = 'reference-image-chip';
+
+      const thumb = document.createElement('img');
+      thumb.src = assetUrl(value);
+      thumb.alt = '';
+      thumb.loading = 'lazy';
+      chip.appendChild(thumb);
+
+      const label = document.createElement('span');
+      label.className = 'reference-image-label';
+      label.textContent = value.length > 28 ? `${value.slice(0, 25)}...` : value;
+      label.title = value;
+      chip.appendChild(label);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'reference-image-remove';
+      removeBtn.setAttribute('aria-label', t('img_reference_remove'));
+      removeBtn.textContent = '×';
+      removeBtn.onclick = () => removeReferenceImage(value);
+      chip.appendChild(removeBtn);
+
+      list.appendChild(chip);
+    }
+  }
+
+  function syncReferenceUi(capabilities = _capabilities) {
+    if (typeof document === 'undefined') return;
+    const section = document.getElementById('referenceImagesSection');
+    const hint = document.getElementById('referenceImageHint');
+    if (!section) return;
+
+    _referenceSupport = referenceSupportOf(capabilities);
+    if (_referenceImages.length > _referenceSupport.max) {
+      _referenceImages = _referenceImages.slice(0, _referenceSupport.max);
+    }
+    renderReferenceImages();
+    if (hint) {
+      hint.textContent = _referenceSupport.supported
+        ? t('img_reference_hint', { max: _referenceSupport.max })
+        : '';
+      hint.classList.toggle('u-hidden', !_referenceSupport.supported);
+    }
+    section.classList.toggle('u-hidden', _mediaMode === 'video' || !_referenceSupport.supported);
+  }
+
+  function addReferenceImage(rawValue) {
+    const value = String(rawValue || '').trim();
+    if (!value) return false;
+    if (!_referenceSupport.supported) {
+      toast.warning(t('img_reference_unsupported'));
+      return false;
+    }
+    if (_referenceImages.includes(value)) return false;
+    if (_referenceImages.length >= _referenceSupport.max) {
+      toast.warning(t('img_reference_limit', { max: _referenceSupport.max }));
+      return false;
+    }
+    _referenceImages.push(value);
+    renderReferenceImages();
+    return true;
+  }
+
+  function removeReferenceImage(value) {
+    const index = _referenceImages.indexOf(value);
+    if (index === -1) return;
+    _referenceImages.splice(index, 1);
+    renderReferenceImages();
+  }
+
+  async function uploadReferenceFiles(files) {
+    const provider = getActiveProvider();
+    for (const file of Array.from(files || [])) {
+      if (_referenceImages.length >= _referenceSupport.max) {
+        toast.warning(t('img_reference_limit', { max: _referenceSupport.max }));
+        break;
+      }
+      try {
+        const formData = new FormData();
+        formData.append('asset', file);
+        const data = await api(`/api/assets/upload?provider=${encodeURIComponent(provider)}`, {
+          method: 'POST',
+          body: formData,
+        });
+        const value = uploadedAssetValue(data);
+        if (!value) throw new Error(t('img_upload_failed', { error: 'no asset key returned' }));
+        addReferenceImage(value);
+      } catch (err) {
+        toast.error(t('img_upload_failed', { error: err?.message || err }));
+      }
+    }
+    const input = document.getElementById('referenceImageInput');
+    if (input) input.value = '';
+  }
+
+  function currentReferenceImages() {
+    return _referenceImages.slice(0, _referenceSupport.max || 0);
+  }
+
+  function initReferenceImageControls() {
+    if (typeof document === 'undefined') return;
+    const input = document.getElementById('referenceImageInput');
+    input?.addEventListener('change', () => uploadReferenceFiles(input.files));
+
+    const urlInput = document.getElementById('referenceImageUrl');
+    const addBtn = document.getElementById('addReferenceImageBtn');
+    const addFromUrlInput = () => {
+      if (urlInput && addReferenceImage(urlInput.value)) urlInput.value = '';
+    };
+    addBtn?.addEventListener('click', addFromUrlInput);
+    urlInput?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      addFromUrlInput();
+    });
+    renderReferenceImages();
+  }
+
   function syncModelInputSelection(modelId) {
     if (!modelId) return;
     if (dom.imageModel) dom.imageModel.value = modelId;
@@ -360,6 +502,7 @@ export function createImageManager(dom) {
 
   function applyCapabilities(capabilities) {
     _capabilities = capabilities;
+    syncReferenceUi(capabilities);
     const models = Array.isArray(capabilities?.models) ? capabilities.models : [];
     const currentModel = dom.imageModel?.value;
     if (models.length > 0 && currentModel && !models.includes(currentModel)) {
@@ -524,6 +667,7 @@ export function createImageManager(dom) {
         btnText.textContent = hasSource ? t('img_edit_btn') : t('img_generate_btn');
       }
     }
+    syncReferenceUi(_capabilities);
     if (_mediaMode === 'image') {
       loadCapabilities();
     }
@@ -568,6 +712,7 @@ export function createImageManager(dom) {
 
   initMediaModeTabs();
   initCapabilityListeners();
+  initReferenceImageControls();
 
   function renderVideos(data) {
     const urls = extractImages(data);
@@ -616,6 +761,61 @@ export function createImageManager(dom) {
     pruneImageGallery();
   }
 
+  /**
+   * One card holding every image of a multi-image response, instead of N
+   * separate cards that push each other out of the gallery. Each cell links to
+   * the full asset and keeps the lazy loading of single results.
+   */
+  function buildResultGroup(pending) {
+    const card = document.createElement('div');
+    card.className = 'imageCard image-result-group';
+
+    const grid = document.createElement('div');
+    grid.className = 'image-result-grid';
+    pending.forEach(({ url, label }, index) => {
+      const cell = document.createElement('a');
+      cell.className = 'image-result-cell';
+      cell.href = url;
+      cell.target = '_blank';
+      cell.rel = 'noopener noreferrer';
+      cell.title = label;
+
+      const imgEl = document.createElement('img');
+      imgEl.dataset.src = url;
+      imgEl.alt = t('img_result_index', { index: index + 1 });
+      imgEl.loading = 'lazy';
+      imgEl.decoding = 'async';
+      imgEl.classList.add('lazy-image');
+      imgEl.onerror = function () {
+        this.classList.add('is-error-hidden');
+        const errorSpan = document.createElement('span');
+        errorSpan.className = 'img-error-placeholder';
+        errorSpan.textContent = t('img_load_failed');
+        this.after(errorSpan);
+      };
+      lazyImageObserver.observe(imgEl);
+      cell.appendChild(imgEl);
+
+      const badge = document.createElement('span');
+      badge.className = 'image-result-index';
+      badge.textContent = String(index + 1);
+      cell.appendChild(badge);
+
+      grid.appendChild(cell);
+    });
+    card.appendChild(grid);
+
+    const infoRow = document.createElement('div');
+    infoRow.className = 'image-card-info';
+    const count = document.createElement('span');
+    count.className = 'image-card-model';
+    count.textContent = t('img_result_count', { count: pending.length });
+    infoRow.appendChild(count);
+    card.appendChild(infoRow);
+
+    return card;
+  }
+
   function renderImages(data, sourceImageUrl = null) {
     const images = extractImages(data);
     const gallery = dom.imageGallery;
@@ -626,154 +826,166 @@ export function createImageManager(dom) {
       return;
     }
 
+    // Compare the authored (relative/proxied) URLs. The .src/.href DOM
+    // properties resolve to absolute URLs, while assetUrl() returns a
+    // relative /api/assets/proxy URL — using the properties never matched
+    // and recreated (or leaked comparison styles from) every card render.
     const existingCards = new Map();
+    const cardUrls = new Map();
     gallery.querySelectorAll('.imageCard').forEach((card) => {
-      const imgEl = card.querySelector('img:not(.image-before)');
-      const link = card.querySelector('a');
-      // Compare the authored (relative/proxied) URLs. The .src/.href DOM
-      // properties resolve to absolute URLs, while assetUrl() returns a
-      // relative /api/assets/proxy URL — using the properties never matched
-      // and recreated (or leaked comparison styles from) every card render.
-      const key =
-        (imgEl && (imgEl.getAttribute?.('src') || imgEl.dataset?.src)) ||
-        (link && (link.getAttribute?.('href') || link.href)) ||
-        '';
-      if (key) existingCards.set(key, card);
+      const urls = new Set();
+      card.querySelectorAll('img:not(.image-before)').forEach((imgEl) => {
+        const key = imgEl.getAttribute?.('src') || imgEl.dataset?.src;
+        if (key) urls.add(key);
+      });
+      card.querySelectorAll('a').forEach((link) => {
+        const href = link.getAttribute?.('href') || link.href;
+        if (href) urls.add(href);
+      });
+      cardUrls.set(card, urls);
+      urls.forEach((url) => existingCards.set(url, card));
     });
 
     const newUrls = new Set();
+    const pending = [];
     for (const img of images) {
       const url = assetUrl(img);
       newUrls.add(url);
-
       if (existingCards.has(url)) continue;
-
-      const card = document.createElement('div');
-      card.className = 'imageCard';
-
-      if (sourceImageUrl) {
-        const sourceUrl = assetUrl(sourceImageUrl);
-        const cmpId = `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const slider = document.createElement('div');
-        slider.className = `image-comparison-slider ${cmpId}`;
-
-        const afterImg = document.createElement('img');
-        afterImg.src = url;
-        afterImg.alt = 'After';
-        afterImg.className = 'image-after';
-        slider.appendChild(afterImg);
-
-        const beforeImg = document.createElement('img');
-        beforeImg.src = sourceUrl;
-        beforeImg.alt = 'Before';
-        beforeImg.className = 'image-before';
-        slider.appendChild(beforeImg);
-
-        const range = document.createElement('input');
-        range.type = 'range';
-        range.min = '0';
-        range.max = '100';
-        range.value = '50';
-        range.className = 'slider-range';
-        range.setAttribute('aria-label', t('img_compare_slider'));
-        range.setAttribute('role', 'slider');
-        range.setAttribute('tabindex', '0');
-        range.addEventListener('keydown', (e) => {
-          const step = e.shiftKey ? 10 : 5;
-          let val = parseInt(range.value, 10);
-          if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            val = Math.max(0, val - step);
-          } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-            e.preventDefault();
-            val = Math.min(100, val + step);
-          } else {
-            return;
-          }
-          range.value = val;
-          range.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-        slider.appendChild(range);
-
-        const divider = document.createElement('div');
-        divider.className = 'slider-divider';
-        const handle = document.createElement('div');
-        handle.className = 'slider-handle';
-        divider.appendChild(handle);
-        slider.appendChild(divider);
-
-        setCriticalStyle(
-          `.${cmpId} .image-before { clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); } ` +
-            `.${cmpId} .slider-divider { left: 50%; }`,
-        );
-
-        let _sliderRaf = null;
-        const applySlider = (val) => {
-          setCriticalStyle(
-            `.${cmpId} .image-before { clip-path: polygon(0 0, ${val}% 0, ${val}% 100%, 0 100%); } ` +
-              `.${cmpId} .slider-divider { left: ${val}%; }`,
-          );
-        };
-        range.addEventListener('input', (e) => {
-          const val = e.target.value;
-          if (_sliderRaf) cancelAnimationFrame(_sliderRaf);
-          _sliderRaf = requestAnimationFrame(() => applySlider(val));
-        });
-        range.addEventListener('change', (e) => {
-          if (_sliderRaf) {
-            cancelAnimationFrame(_sliderRaf);
-            _sliderRaf = null;
-          }
-          applySlider(e.target.value);
-        });
-        card.appendChild(slider);
-      } else {
-        const imgEl = document.createElement('img');
-        imgEl.dataset.src = url;
-        imgEl.alt = t('img_generated');
-        imgEl.loading = 'lazy';
-        imgEl.decoding = 'async';
-        imgEl.classList.add('lazy-image');
-        imgEl.onerror = function () {
-          this.classList.add('is-error-hidden');
-          const errorSpan = document.createElement('span');
-          errorSpan.className = 'img-error-placeholder';
-          errorSpan.textContent = t('img_load_failed');
-          this.after(errorSpan);
-        };
-        lazyImageObserver.observe(imgEl);
-        card.appendChild(imgEl);
-      }
-
-      const infoRow = document.createElement('div');
-      infoRow.className = 'image-card-info';
-
-      const link = document.createElement('a');
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = img.length > 30 ? img.slice(0, 27) + '...' : img;
-      link.title = img;
-      link.className = 'image-card-link';
-      infoRow.appendChild(link);
-
-      if (sourceImageUrl) {
-        const modelName = document.getElementById('imageModelLabel')?.textContent?.trim() || 'AI Model';
-        const modelLabel = document.createElement('span');
-        modelLabel.textContent = t('img_edit_model', { model: modelName });
-        modelLabel.className = 'image-card-model';
-        infoRow.appendChild(modelLabel);
-      }
-
-      card.appendChild(infoRow);
-      gallery.prepend(card);
+      pending.push({ url, label: img });
     }
 
-    existingCards.forEach((card, url) => {
-      if (!newUrls.has(url)) {
-        removeCardCriticalStyles(card);
-        card.remove();
+    if (pending.length > 1) {
+      gallery.prepend(buildResultGroup(pending));
+    } else {
+      for (const { url, label: img } of pending) {
+        const card = document.createElement('div');
+        card.className = 'imageCard';
+
+        if (sourceImageUrl) {
+          const sourceUrl = assetUrl(sourceImageUrl);
+          const cmpId = `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const slider = document.createElement('div');
+          slider.className = `image-comparison-slider ${cmpId}`;
+
+          const afterImg = document.createElement('img');
+          afterImg.src = url;
+          afterImg.alt = 'After';
+          afterImg.className = 'image-after';
+          slider.appendChild(afterImg);
+
+          const beforeImg = document.createElement('img');
+          beforeImg.src = sourceUrl;
+          beforeImg.alt = 'Before';
+          beforeImg.className = 'image-before';
+          slider.appendChild(beforeImg);
+
+          const range = document.createElement('input');
+          range.type = 'range';
+          range.min = '0';
+          range.max = '100';
+          range.value = '50';
+          range.className = 'slider-range';
+          range.setAttribute('aria-label', t('img_compare_slider'));
+          range.setAttribute('role', 'slider');
+          range.setAttribute('tabindex', '0');
+          range.addEventListener('keydown', (e) => {
+            const step = e.shiftKey ? 10 : 5;
+            let val = parseInt(range.value, 10);
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              val = Math.max(0, val - step);
+            } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              val = Math.min(100, val + step);
+            } else {
+              return;
+            }
+            range.value = val;
+            range.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          slider.appendChild(range);
+
+          const divider = document.createElement('div');
+          divider.className = 'slider-divider';
+          const handle = document.createElement('div');
+          handle.className = 'slider-handle';
+          divider.appendChild(handle);
+          slider.appendChild(divider);
+
+          setCriticalStyle(
+            `.${cmpId} .image-before { clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); } ` +
+              `.${cmpId} .slider-divider { left: 50%; }`,
+          );
+
+          let _sliderRaf = null;
+          const applySlider = (val) => {
+            setCriticalStyle(
+              `.${cmpId} .image-before { clip-path: polygon(0 0, ${val}% 0, ${val}% 100%, 0 100%); } ` +
+                `.${cmpId} .slider-divider { left: ${val}%; }`,
+            );
+          };
+          range.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (_sliderRaf) cancelAnimationFrame(_sliderRaf);
+            _sliderRaf = requestAnimationFrame(() => applySlider(val));
+          });
+          range.addEventListener('change', (e) => {
+            if (_sliderRaf) {
+              cancelAnimationFrame(_sliderRaf);
+              _sliderRaf = null;
+            }
+            applySlider(e.target.value);
+          });
+          card.appendChild(slider);
+        } else {
+          const imgEl = document.createElement('img');
+          imgEl.dataset.src = url;
+          imgEl.alt = t('img_generated');
+          imgEl.loading = 'lazy';
+          imgEl.decoding = 'async';
+          imgEl.classList.add('lazy-image');
+          imgEl.onerror = function () {
+            this.classList.add('is-error-hidden');
+            const errorSpan = document.createElement('span');
+            errorSpan.className = 'img-error-placeholder';
+            errorSpan.textContent = t('img_load_failed');
+            this.after(errorSpan);
+          };
+          lazyImageObserver.observe(imgEl);
+          card.appendChild(imgEl);
+        }
+
+        const infoRow = document.createElement('div');
+        infoRow.className = 'image-card-info';
+
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = img.length > 30 ? img.slice(0, 27) + '...' : img;
+        link.title = img;
+        link.className = 'image-card-link';
+        infoRow.appendChild(link);
+
+        if (sourceImageUrl) {
+          const modelName = document.getElementById('imageModelLabel')?.textContent?.trim() || 'AI Model';
+          const modelLabel = document.createElement('span');
+          modelLabel.textContent = t('img_edit_model', { model: modelName });
+          modelLabel.className = 'image-card-model';
+          infoRow.appendChild(modelLabel);
+        }
+
+        card.appendChild(infoRow);
+        gallery.prepend(card);
       }
+    }
+
+    cardUrls.forEach((urls, card) => {
+      const stillPresent = [...urls].some((url) => newUrls.has(url));
+      if (stillPresent) return;
+      removeCardCriticalStyles(card);
+      card.remove();
     });
 
     pruneImageGallery();
@@ -959,6 +1171,7 @@ export function createImageManager(dom) {
 
     try {
       const modelParams = collectModelParams();
+      const referenceImages = currentReferenceImages();
       let data;
       if (isFeatureMode) {
         data = await api('/api/images/feature', {
@@ -970,6 +1183,7 @@ export function createImageManager(dom) {
             model,
             prompt: prompt || undefined,
             imageUrl: imageUrl || undefined,
+            referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
             params: modelParams,
           }),
         });
@@ -982,6 +1196,7 @@ export function createImageManager(dom) {
           imageUrl,
           prompt,
           model,
+          referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
           params: modelParams,
         };
         if (quickEditMap?.size || isGptImageFallback) {
@@ -1018,15 +1233,17 @@ export function createImageManager(dom) {
             model,
             num_outputs: document.getElementById('numOutputs')?.value || '1',
             aspect_ratio: document.getElementById('aspectRatio')?.value || '1:1',
+            referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
             params: modelParams,
           }),
         });
       }
 
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
-      const isPending =
-        hasPendingJobStatus(data) ||
-        Boolean(jobId && extractImages(data).length === 0 && provider === '1forall' && isEditMode);
+      // Both providers can answer with an async job id for generate as well as
+      // edit (1forall forces the native route when reference images are used),
+      // so poll whenever the response carries no finished images.
+      const isPending = hasPendingJobStatus(data) || Boolean(jobId && extractImages(data).length === 0);
 
       if (isPending && jobId) {
         data = await pollJobUntilComplete({ provider, kind: 'image', jobId });

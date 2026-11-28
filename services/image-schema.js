@@ -183,10 +183,151 @@ export function describeOneMinParams(feature, model) {
   );
 }
 
+/**
+ * Maximum number of reference images a single request may carry.
+ * The generation cap is 4 images per request, and reference inputs use the
+ * same bound so a form can never exceed what the UI enforces.
+ */
+export const MAX_REFERENCE_IMAGES = 4;
+
+/** Maximum generated images per request (UI and API share this bound). */
+export const MAX_IMAGE_OUTPUTS = 4;
+
+const OUTPUT_COUNT_KEYS = new Set(['num_outputs', 'n', 'num_images', 'samples']);
+
+/**
+ * Keys that are the primary source image (or mask) of a feature, never a
+ * reference input.
+ */
+const PRIMARY_IMAGE_KEYS = new Set([
+  'imageUrl',
+  'image_url',
+  'image',
+  'maskUrl',
+  'mask',
+  'swapImageUrl',
+  'targetImageUrl',
+  'file_reference',
+  'fileReference',
+  'source_image_path',
+]);
+
+/** Documented image-array parameters, in the order the UI prefers them. */
+const REFERENCE_ARRAY_PRIORITY = [
+  'additional_images',
+  'style_reference_images',
+  'character_reference_images',
+  'leonardo_image_prompts',
+  'reference_images',
+  'referenceImages',
+];
+
+/**
+ * True when a documented parameter accepts an additional reference image.
+ * The 1min docs mark these as `referenceImage1/2`, `*_reference(_images)`,
+ * `additional_images`, `leonardo_image_prompts` or `image_prompt`; the 1forall
+ * catalog marks them as `IMAGE` / `ARRAY` (items_type `IMAGE`) fields.
+ */
+export function isReferenceImageKey(key) {
+  const value = String(key || '').trim();
+  if (!value || PRIMARY_IMAGE_KEYS.has(value)) return false;
+  if (/mask|source|weight|strength|init_image|file_reference|imageSize/i.test(value)) return false;
+  if (value === 'additional_images') return true;
+  return /reference/i.test(value) || /image_prompt/i.test(value);
+}
+
+function describeReferenceTargets(descriptors) {
+  const arrays = [];
+  const singles = [];
+  for (const descriptor of descriptors) {
+    const isImageArray =
+      descriptor.type === 'array' &&
+      (descriptor.itemType === 'image' ||
+        REFERENCE_ARRAY_PRIORITY.includes(descriptor.key) ||
+        isReferenceImageKey(descriptor.key));
+    const isImageSingle = descriptor.type === 'image' && isReferenceImageKey(descriptor.key);
+    if (isImageArray) arrays.push(descriptor.key);
+    else if (isImageSingle) singles.push(descriptor.key);
+  }
+  arrays.sort((a, b) => {
+    const ai = REFERENCE_ARRAY_PRIORITY.indexOf(a);
+    const bi = REFERENCE_ARRAY_PRIORITY.indexOf(b);
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+  });
+  singles.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const arrayKey = arrays[0] || null;
+  const singleKeys = singles.slice(0, MAX_REFERENCE_IMAGES);
+  const max = arrayKey ? MAX_REFERENCE_IMAGES : singleKeys.length;
+  return { supported: max > 0, max, arrayKey, singleKeys };
+}
+
+/** UI-facing reference-image support for a model's parameter list. */
+export function describeReferenceSupport(descriptors) {
+  const { supported, max, arrayKey, singleKeys } = describeReferenceTargets(descriptors);
+  return {
+    supported,
+    max,
+    target: arrayKey || singleKeys[0] || null,
+    keys: arrayKey ? [arrayKey] : singleKeys,
+  };
+}
+
+/**
+ * Splits a reference-image input into a clean list. Accepts an array or the
+ * comma/newline separated text a textarea would submit.
+ */
+export function normalizeReferenceImages(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(/[\n,]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Validates a reference-image list against what the model documents and maps
+ * it onto that model's own parameter names.
+ *
+ * @param {Array<{key: string}>} descriptors
+ * @param {unknown} raw
+ * @returns {{ values?: Record<string, unknown>, issue?: string, targets: ReturnType<typeof describeReferenceTargets> }}
+ */
+export function mapReferenceImages(descriptors, raw) {
+  const list = normalizeReferenceImages(raw);
+  const targets = describeReferenceTargets(descriptors);
+  if (list.length === 0) return { targets };
+  if (!targets.supported) {
+    return { issue: 'does not support reference images', targets };
+  }
+  if (list.length > targets.max) {
+    return { issue: `supports at most ${targets.max} reference images`, targets };
+  }
+  if (list.some((item) => item.length > DEFAULT_REF_MAX_LENGTH)) {
+    return {
+      issue: `reference images exceed ${DEFAULT_REF_MAX_LENGTH} characters`,
+      targets,
+    };
+  }
+  if (targets.arrayKey) {
+    return { values: { [targets.arrayKey]: list }, targets };
+  }
+  const values = {};
+  targets.singleKeys.forEach((key, index) => {
+    if (list[index] !== undefined) values[key] = list[index];
+  });
+  return { values, targets };
+}
+
 export function describeOneMinFeature(feature, model) {
   const normalizedFeature = String(feature || '').toUpperCase();
   const meta = ONE_MIN_OVERRIDES.featureMeta?.[normalizedFeature] || {};
   const models = listOneMinImageModels(normalizedFeature);
+  const params = describeOneMinParams(normalizedFeature, model);
   return {
     provider: '1min',
     feature: normalizedFeature,
@@ -195,7 +336,8 @@ export function describeOneMinFeature(feature, model) {
     promptParam: meta.promptParam || null,
     model,
     models,
-    params: describeOneMinParams(normalizedFeature, model),
+    params,
+    referenceImages: describeReferenceSupport(params),
   };
 }
 
@@ -310,6 +452,7 @@ export function describeOneForAllSizes(entry) {
 
 export function describeOneForAllImage(entry, model) {
   const { mode } = getCatalogImageFields(entry);
+  const params = describeOneForAllParams(entry);
   return {
     provider: '1forall',
     feature: mode === 'IMAGE_TO_IMAGE' ? 'IMAGE_EDITOR' : 'IMAGE_GENERATOR',
@@ -319,7 +462,8 @@ export function describeOneForAllImage(entry, model) {
     model,
     mode,
     sizes: describeOneForAllSizes(entry),
-    params: describeOneForAllParams(entry),
+    params,
+    referenceImages: describeReferenceSupport(params),
   };
 }
 
@@ -371,6 +515,9 @@ function coerceSingleValue(descriptor, raw) {
     }
     if (descriptor.max !== undefined && num > descriptor.max) {
       return { issue: `${key} must be <= ${descriptor.max}` };
+    }
+    if (OUTPUT_COUNT_KEYS.has(key) && num > MAX_IMAGE_OUTPUTS) {
+      return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
     }
     return { value: num };
   }

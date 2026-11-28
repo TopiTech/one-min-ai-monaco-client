@@ -1,6 +1,6 @@
 import { serverConfig } from '../../config/server.js';
 import { hasApiKey } from '../../services/key-store.js';
-import { HttpError } from '../../utils/errors.js';
+import { HttpError, invalidRequestError } from '../../utils/errors.js';
 import { translateErrorMessage, parseResponsePayload } from '../../utils/http-client.js';
 import logger from '../../utils/logger.js';
 import { buildSyntheticSseBody } from '../../utils/sse.js';
@@ -17,6 +17,11 @@ import {
   uploadImageToLibrary,
 } from './images.js';
 import { registerOneForAllModelLimits, resolveOneForAllMaxTokens } from './models.js';
+import {
+  describeOneForAllParams,
+  mapReferenceImages,
+  normalizeReferenceImages,
+} from '../../services/image-schema.js';
 
 export { buildOneForAllTitle, registerOneForAllModelLimits, resolveOneForAllMaxTokens };
 
@@ -84,6 +89,40 @@ function isNonStreamingModelError(status, payload) {
   const param = String(payload?.error?.param || '').toLowerCase();
   const msg = String(payload?.error?.message || payload?.detail || '').toLowerCase();
   return param === 'stream' || msg.includes('stream');
+}
+
+/**
+ * Uploads every reference image to the 1forall library so the model receives
+ * `additional_fields` values that `file_reference`-style inputs accept.
+ * Returns null when the request carries no references.
+ */
+/**
+ * @param {Record<string, any>|null} entry
+ * @param {unknown} rawRefs
+ * @param {{ prompt?: string, model?: string, signal?: AbortSignal }} [options]
+ */
+async function resolveOneForAllReferenceImages(entry, rawRefs, options) {
+  const { prompt, model, signal } = options || {};
+  const list = normalizeReferenceImages(rawRefs);
+  if (list.length === 0) return null;
+  const mapped = mapReferenceImages(describeOneForAllParams(entry), list);
+  if (mapped.issue) {
+    throw invalidRequestError(`1forall.ai model "${model}" ${mapped.issue}`, 'INVALID_IMAGE_PARAMS', {
+      model,
+      parameter: 'referenceImages',
+      max: mapped.targets.max,
+    });
+  }
+  const resolved = [];
+  for (const reference of list) {
+    resolved.push(
+      await ensureOneForAllFileReference(reference, {
+        title: buildOneForAllTitle(prompt, 'Reference Image'),
+        signal,
+      }),
+    );
+  }
+  return resolved;
 }
 
 function buildOneForAllSubmitResponse(data, selectedModel, kind) {
@@ -424,7 +463,15 @@ export const oneForAllProvider = {
   }) {
     const selectedModel = model || serverConfig.defaultImageModel1ForAll;
     const effectiveParams = mergeDefined({ num_outputs, aspect_ratio, size, output_format }, params);
-    if (useAsync) {
+    const referenceImages = await resolveOneForAllReferenceImages(entry, effectiveParams.referenceImages, {
+      prompt,
+      model: selectedModel,
+      signal,
+    });
+    if (referenceImages) effectiveParams.referenceImages = referenceImages;
+    // The OpenAI-compatible endpoint has no reference inputs, so a request with
+    // references always uses the native asynchronous image-to-image route.
+    if (useAsync || referenceImages) {
       const body = buildOneForAllTextToImageBody({
         entry,
         model: selectedModel,
@@ -523,12 +570,19 @@ export const oneForAllProvider = {
       title: buildOneForAllTitle(prompt, 'Edited Image'),
       signal,
     });
+    const effectiveParams = { ...params };
+    const referenceImages = await resolveOneForAllReferenceImages(entry, params.referenceImages, {
+      prompt,
+      model: selectedModel,
+      signal,
+    });
+    if (referenceImages) effectiveParams.referenceImages = referenceImages;
     const body = buildOneForAllImageToImageBody({
       entry,
       model: selectedModel,
       prompt,
       fileReference,
-      params,
+      params: effectiveParams,
       extra: mergeDefined(extra, additionalFields),
     });
     const data = await callOneForAll('/v1/external/image/image-to-image/', {

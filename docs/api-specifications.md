@@ -175,7 +175,8 @@ BFF の画像エンドポイント (`/api/images/generate`、`/api/images/text-e
 | :--- | :--- |
 | `prompt` | 最大 50,000 文字 |
 | `imageUrl` / `maskUrl` | 最大 4,096 文字 |
-| `num_outputs` / `n` | 1〜10 の整数 |
+| `num_outputs` / `n` | 1〜4 の整数（UI・API 共通の上限） |
+| `referenceImages` | 最大 4 件。`string[]` またはカンマ/改行区切り。モデルが宣言した参照画像パラメータにマッピング（4.9） |
 | `size` | 最大 32 文字。gpt-image 系は 4.3 の解像度制約も適用 |
 | モデル別パラメータ | そのモデルのドキュメントに記載されたキーのみ受理（未知キーは 400 `INVALID_IMAGE_PARAMS`） |
 | 未対応モデル | 機能とモデルの組み合わせが未記載なら 400 `UNSUPPORTED_IMAGE_MODEL` |
@@ -335,6 +336,34 @@ BFF はモデルが宣言していないパラメータを送信しません。�
 
 `params[]` の `type` は `select` / `number` / `boolean` / `text` / `image` / `array` の 6 種類で、
 1forall.ai の `additional_fields` も同じ形に正規化されます。
+
+### 4.9 参照画像 (Reference Images)
+
+BFF は 1 リクエストにつき最大 **4 枚** の参照画像を `referenceImages: string[]` で受理し、
+選択モデルがドキュメント上で宣言している参照画像パラメータだけにマッピングします。
+`imageUrl`（編集対象）と `maskUrl` は参照画像として扱いません。
+
+| プロバイダ / 系統 | モデル例 | マッピング先 | 上限 |
+| :--- | :--- | :--- | :---: |
+| 1min / ideogram | `ideogram-3`（`IMAGE_GENERATOR` / `IMAGE_INPAINTER` / `BACKGROUND_REPLACER` / `IMAGE_EXTENDER`） | `style_reference_images[]`（優先） / `character_reference_images[]` | 4 |
+| 1min / qwen・muse | `qwen-image-2.1-pro/turbo`, `qwen-image-3.0(-pro)`, `meta/muse-image`（`IMAGE_EDITOR`） | `additional_images[]` | 4 |
+| 1min / gemini | `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`, `gemini-3.1-flash-image-preview` | `referenceImage1`, `referenceImage2` | 2 |
+| 1min / magic-art | `magic-art`, `magic-art_6_1`（`character_reference` + `style_reference`）、`magic-art_7_0`（`omni_reference` + `style_reference`） | 単数キーを順に割当 | 2 |
+| 1min / leonardo | `leonardo-*`（API 上は UUID） | `leonardo_image_prompts[]` | 4 |
+| 1min / flux-1.x | `flux-dev`, `flux-1.1-pro(-ultra)` など | `image_prompt` | 1 |
+| 1forall | カタログの `additional_fields` に `IMAGE` / `ARRAY`（`items_type: IMAGE`）を持つモデル | `additional_fields` の該当キー | 4 |
+
+- 参照画像を持たないモデルに `referenceImages` を送ると 400 `INVALID_IMAGE_PARAMS`（
+  `max` と `supported` を返却）になります。
+- 上限を超える枚数も同じ 400 で拒否します。
+- 1forall の参照画像は `file_reference` 同様アカウント所有 URL が必要なため、BFF が
+  SSRF 許可リスト経由で取得 → `/v1/external/image/upload/` へ再アップロードします。
+  そのため参照画像付きの生成は OpenAI 互換の同期経路ではなく、ネイティブの非同期
+  `text-to-image` / `image-to-image` 経路を使用します（8 章のポーリング）。
+- `GET /api/images/capabilities` は `referenceImages: { supported, max, target, keys }` を返し、
+  UI はこれに従って参照画像入力を表示・件数制限します。
+- 生成結果が複数枚の場合は 1 枚ずつ別カードにせず、1 カード内のサムネイルグリッド
+  （`image-result-grid`）にまとめて表示します。
 
 ---
 

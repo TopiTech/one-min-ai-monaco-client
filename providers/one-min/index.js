@@ -26,7 +26,7 @@ export const ONE_MIN_CAPABILITIES = Object.freeze({
   videoGeneration: true,
   imageToVideo: true,
   asyncJobs: true,
-  maxImagesPerRequest: 10,
+  maxImagesPerRequest: 4,
 });
 
 const CODE_GENERATOR_FEATURE_ENDPOINT = '/api/features?isStreaming=true';
@@ -81,7 +81,19 @@ export function normalizeOneMinJobStatus(data, jobId, kind = 'image') {
   const temporaryUrl = aiRecord?.temporaryUrl || data?.temporaryUrl || null;
   const resultObj = aiRecord?.aiRecordDetail?.resultObject ?? aiRecord?.output ?? aiRecord?.resultObject;
   const resultList = Array.isArray(resultObj) ? resultObj : resultObj ? [resultObj] : [];
-  const urls = temporaryUrl ? [temporaryUrl] : resultList.filter((u) => typeof u === 'string');
+  // resultObject holds every generated asset, while temporaryUrl is a single
+  // signed URL. Prefer the full list so a multi-image job is not truncated to
+  // one image, and fall back to the signed URL only when it is all there is.
+  const resultUrls = [];
+  const pushResult = (value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (trimmed && !resultUrls.includes(trimmed)) resultUrls.push(trimmed);
+  };
+  resultList.forEach(pushResult);
+  // A single asset keeps using its signed temporaryUrl; a multi-image job uses
+  // the full resultObject list so no generated image is dropped.
+  const urls = resultUrls.length > 1 ? resultUrls : temporaryUrl ? [temporaryUrl] : resultUrls;
 
   return {
     status: 'completed',

@@ -156,6 +156,21 @@ BFF の `POST /api/images/generate`（`provider: "1forall"`）は、正規化し
 `size` はカタログの `sizes[]` から選択し（明示値 → アスペクト比 → 既定値の順）、
 同期経路ではピクセル値へ変換されます。
 
+`num_outputs` はカタログ上 `num_outputs` / `n` / `num_images` のいずれかが宣言されている場合のみ
+送信され、BFF が **1〜4** にクランプします（同期 `/v1/images/generations` の `n` も同じ上限）。
+
+#### 参照画像 (`referenceImages`)
+
+カタログの `additional_fields` に `type: IMAGE` または `type: ARRAY`（`items_type: IMAGE`）を持つ
+モデルだけが参照画像を受け付けます。BFF は `referenceImages`（最大 4 枚）をそのキーへ割り当て、
+`file_reference` と同じくアカウント所有 URL が必要なため SSRF 許可リスト経由で取得して
+`/v1/external/image/upload/` へ再アップロードします。
+
+参照画像を含む生成は OpenAI 互換の同期経路（`/v1/images/generations` は参照入力を持たない）ではなく、
+必ずネイティブの非同期 `text-to-image` / `image-to-image` を使い、`code_ref` を
+`GET /api/jobs/1forall/image/:jobId` でポーリングします。
+`GET /api/images/capabilities` の `referenceImages` が対応可否と上限を返します。
+
 ### 動画 API（Text-to-Video / Image-to-Video）
 
 | Method | Path | 主なパラメータ | レスポンス概要 |

@@ -609,6 +609,36 @@
                 />
               </div>
 
+              <div id="referenceImagesSection" class="reference-images-section u-hidden">
+                <h3 class="sub-h3" data-i18n="reference_images_title">参照画像</h3>
+                <div class="row u-mb-10">
+                  <input
+                    id="referenceImageInput"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    class="u-flex-2"
+                    aria-label="参照画像を選択"
+                    data-i18n-aria="reference_images_select"
+                  />
+                </div>
+                <div class="row u-mb-10">
+                  <input
+                    id="referenceImageUrl"
+                    class="u-flex-1"
+                    placeholder="参照画像の asset key または URL を追加..."
+                    data-i18n-placeholder="reference_image_url_placeholder"
+                    aria-label="参照画像の asset key または URL"
+                    data-i18n-aria="reference_image_url_placeholder"
+                  />
+                  <button type="button" id="addReferenceImageBtn" class="ghost small u-flex-1">
+                    <span data-i18n="btn_add_reference">追加</span>
+                  </button>
+                </div>
+                <div id="referenceImageList" class="reference-image-list" role="list"></div>
+                <p id="referenceImageHint" class="label-muted-sm u-hidden"></p>
+              </div>
+
               <div class="row u-mb-12">
                 <div id="imageModelPickerWrap" class="u-flex-2">
                   <button
@@ -776,7 +806,7 @@
                   <div class="row u-mb-10">
                     <div class="u-flex-1">
                       <label for="editorN" class="label-muted-sm" data-i18n="num_outputs">生成枚数</label>
-                      <input id="editorN" type="number" min="1" max="10" value="1" class="u-w-full" />
+                      <input id="editorN" type="number" min="1" max="4" value="1" class="u-w-full" />
                     </div>
                     <div class="u-flex-2">
                       <label for="editorBackground" class="label-muted-sm" data-i18n="background_processing"

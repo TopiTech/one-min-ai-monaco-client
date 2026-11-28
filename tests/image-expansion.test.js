@@ -423,7 +423,7 @@ describe('Image generation expansion', () => {
         provider: '1forall',
         model: 'black-forest-labs/flux-2-pro',
         prompt: 'a lighthouse',
-        num_outputs: 9,
+        num_outputs: 4,
         aspect_ratio: '16:9',
       });
 
@@ -470,6 +470,120 @@ describe('Image generation expansion', () => {
         'https://voicegen-storage.s3.amazonaws.com/third.png',
       ]);
       expect(res.body.aiRecord.aiRecordDetail.resultObject).toHaveLength(3);
+    });
+  });
+
+  describe('reference images and output bounds', () => {
+    test('capabilities report which models accept reference images and their limit', async () => {
+      const ideogram = await request(app).get(
+        '/api/images/capabilities?provider=1min&feature=IMAGE_GENERATOR&model=ideogram-3',
+      );
+      expect(ideogram.status).toBe(200);
+      expect(ideogram.body.referenceImages).toMatchObject({ supported: true, max: 4 });
+      expect(ideogram.body.referenceImages.keys).toEqual(['style_reference_images']);
+
+      const gemini = await request(app).get(
+        '/api/images/capabilities?provider=1min&feature=IMAGE_EDITOR&model=gemini-2.5-flash-image',
+      );
+      expect(gemini.body.referenceImages).toMatchObject({ supported: true, max: 2 });
+
+      const flux2 = await request(app).get(
+        '/api/images/capabilities?provider=1min&feature=IMAGE_GENERATOR&model=black-forest-labs/flux-2-pro',
+      );
+      expect(flux2.body.referenceImages.supported).toBe(false);
+    });
+
+    test('maps reference images onto the documented array parameter and unwraps proxy URLs', async () => {
+      const captured = [];
+      globalThis.fetch = mockOneMinFeature(captured);
+
+      const res = await request(app)
+        .post('/api/images/generate')
+        .send({
+          provider: '1min',
+          model: 'ideogram-3',
+          prompt: 'a lighthouse in the same style',
+          referenceImages: ['images/ref1.png', '/api/assets/proxy?key=images%2Fref2.png'],
+        });
+
+      expect(res.status).toBe(200);
+      expect(captured[0].promptObject.style_reference_images).toEqual(['images/ref1.png', 'images/ref2.png']);
+    });
+
+    test('rejects reference images on unsupported models and over the documented limit', async () => {
+      const captured = [];
+      globalThis.fetch = mockOneMinFeature(captured);
+
+      const unsupported = await request(app)
+        .post('/api/images/generate')
+        .send({
+          provider: '1min',
+          model: 'black-forest-labs/flux-2-pro',
+          prompt: 'a cat',
+          referenceImages: ['images/ref1.png'],
+        });
+      expect(unsupported.status).toBe(400);
+      expect(unsupported.body.code).toBe('INVALID_IMAGE_PARAMS');
+
+      const tooMany = await request(app)
+        .post('/api/images/generate')
+        .send({
+          provider: '1min',
+          model: 'ideogram-3',
+          prompt: 'a cat',
+          referenceImages: ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'],
+        });
+      expect(tooMany.status).toBe(400);
+      expect(captured).toHaveLength(0);
+    });
+
+    test('caps the requested output count at 4', async () => {
+      const captured = [];
+      globalThis.fetch = mockOneMinFeature(captured);
+      const res = await request(app)
+        .post('/api/images/generate')
+        .send({ provider: '1min', model: 'gpt-image-2', prompt: 'a cat', num_outputs: 5 });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('1 and 4');
+
+      // Model-specific count parameters (num_images / samples) share the bound.
+      const modelParam = await request(app)
+        .post('/api/images/feature')
+        .send({
+          provider: '1min',
+          feature: 'IMAGE_VARIATOR',
+          model: 'black-forest-labs/flux-redux-dev',
+          imageUrl: 'images/source.png',
+          params: { num_outputs: 5 },
+        });
+      expect(modelParam.status).toBe(400);
+      expect(modelParam.body.error).toContain('must be <= 4');
+      expect(captured).toHaveLength(0);
+    });
+
+    test('keeps every asset of a multi-image async job instead of only temporaryUrl', async () => {
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              aiRecord: {
+                uuid: 'multi-1',
+                status: 'SUCCESS',
+                temporaryUrl: 'https://asset.1min.ai.s3.amazonaws.com/images/a.png',
+                aiRecordDetail: {
+                  resultObject: ['images/a.png', 'images/b.png', 'images/c.png', 'images/d.png'],
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      );
+
+      const res = await request(app).get('/api/jobs/1min/image/multi-1');
+
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('completed');
+      expect(res.body.urls).toEqual(['images/a.png', 'images/b.png', 'images/c.png', 'images/d.png']);
     });
   });
 

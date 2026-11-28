@@ -9,6 +9,7 @@ import { serverConfig } from '../../config/server.js';
 import { getOneForAllImageModel } from '../../config/models.js';
 import {
   IMAGE_FEATURE_TYPES,
+  MAX_IMAGE_OUTPUTS,
   describeOneForAllImage,
   getCatalogImageFields,
   listOneMinImageFeatures,
@@ -40,11 +41,14 @@ const optionalPromptSchema = z.preprocess(
   imagePromptSchema.optional(),
 );
 
+const IMAGE_MAX_OUTPUTS = MAX_IMAGE_OUTPUTS;
+const IMAGE_MAX_REFERENCE_IMAGES = 4;
+
 const imageCountSchema = z
   .number()
   .int('image count must be an integer')
-  .min(1, 'image count must be between 1 and 10')
-  .max(10, 'image count must be between 1 and 10');
+  .min(1, `image count must be between 1 and ${IMAGE_MAX_OUTPUTS}`)
+  .max(IMAGE_MAX_OUTPUTS, `image count must be between 1 and ${IMAGE_MAX_OUTPUTS}`);
 
 const imageReferenceSchema = z
   .string({ message: 'imageUrl or asset key is required' })
@@ -54,6 +58,28 @@ const imageReferenceSchema = z
 const optionalReferenceSchema = z.preprocess(
   (val) => (val === undefined || val === null ? undefined : String(val)),
   imageReferenceSchema.optional(),
+);
+
+/**
+ * Reference inputs of a request: an array, or the comma/newline separated text
+ * a single textarea submits. Bounded because every supported model documents
+ * only a handful of slots.
+ */
+const referenceImagesSchema = z.preprocess(
+  (val) => {
+    if (val === undefined || val === null || val === '') return undefined;
+    if (typeof val === 'string') {
+      return val
+        .split(/[\n,]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    }
+    return val;
+  },
+  z
+    .array(imageReferenceSchema)
+    .max(IMAGE_MAX_REFERENCE_IMAGES, `referenceImages exceeds ${IMAGE_MAX_REFERENCE_IMAGES} items`)
+    .optional(),
 );
 
 const outputFormatSchema = z
@@ -85,6 +111,8 @@ const imageEnvelope = {
   output_format: outputFormatSchema.optional(),
   output_compression: outputCompressionSchema,
   negative_prompt: z.string().max(IMAGE_REFERENCE_MAX_LENGTH).optional(),
+  referenceImages: referenceImagesSchema,
+  reference_images: referenceImagesSchema,
   seed: finiteNumberInput,
   steps: finiteNumberInput,
   guidance: finiteNumberInput,
@@ -136,6 +164,7 @@ function canonicalParams(data, extra = {}) {
     output_format: data.output_format,
     output_compression: data.output_compression,
     negative_prompt: data.negative_prompt,
+    referenceImages: data.referenceImages ?? data.reference_images,
     seed: data.seed,
     steps: data.steps,
     guidance: data.guidance,
