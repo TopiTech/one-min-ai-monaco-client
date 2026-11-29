@@ -12,6 +12,8 @@
  * - editor-diff.js referenced `monaco` unguarded on Android (Monaco omitted)
  *   from the theme toggle path.
  * - agent-core.js treated a non-OK raw command response as a command result.
+ * - image.js kept every evicted gallery card registered with the lazy-image
+ *   IntersectionObserver, retaining detached <img> nodes for the page lifetime.
  */
 import fs from 'fs/promises';
 import { jest } from '@jest/globals';
@@ -50,6 +52,12 @@ function makeElement(tag = 'div', id = '') {
     disabled: false,
     value: '',
     checked: false,
+    get firstChild() {
+      return children[0] || null;
+    },
+    get lastChild() {
+      return children[children.length - 1] || null;
+    },
     get textContent() {
       return text;
     },
@@ -376,6 +384,7 @@ describe('Frontend review fixes', () => {
       expect(pollingCard).toBeTruthy();
       const cancelButton = pollingCard.children.find((child) => child.tagName === 'BUTTON');
       expect(cancelButton).toBeTruthy();
+      const elementCountBeforeCancel = createdElements.length;
       cancelButton.onclick();
 
       resolveJob();
@@ -384,11 +393,80 @@ describe('Frontend review fixes', () => {
 
       // The cancelled migration must not render the completed job's image.
       expect(dom.imageGallery.querySelectorAll('.imageCard')).toHaveLength(0);
+      // A user-initiated cancel is a normal outcome: it must not surface as a
+      // failure toast (which would build toast elements).
+      expect(createdElements.length).toBe(elementCountBeforeCancel);
     } finally {
       global.fetch = prevFetch;
       global.DOMParser = prevDOMParser;
       jest.useRealTimers();
     }
+  });
+
+  test('releaseLazyImages unobserves every lazy image inside a card', async () => {
+    const { releaseLazyImages } = await import('../public/js/image.js');
+
+    const card = makeElement('div');
+    const first = makeElement('img');
+    first.className = 'lazy-image';
+    first.dataset.src = '/api/assets/proxy?key=a';
+    const second = makeElement('img');
+    second.className = 'lazy-image';
+    second.dataset.src = '/api/assets/proxy?key=b';
+    const notLazy = makeElement('img');
+    card.appendChild(first);
+    card.appendChild(second);
+    card.appendChild(notLazy);
+
+    const released = [];
+    const observer = { observe: () => {}, unobserve: (el) => released.push(el) };
+
+    expect(releaseLazyImages(card, observer)).toBe(2);
+    expect(released).toEqual([first, second]);
+    expect(releaseLazyImages(null, observer)).toBe(0);
+    expect(releaseLazyImages(makeElement('pre'), observer)).toBe(0);
+  });
+
+  test('pruning the gallery releases the lazy-image observer registration', async () => {
+    const { createImageManager } = await import('../public/js/image.js');
+    const dom = createImageDom();
+    const gallery = dom.imageGallery;
+    const observed = new Set();
+    const released = [];
+    const lazyObserver = {
+      observe: (el) => observed.add(el),
+      unobserve: (el) => {
+        observed.delete(el);
+        released.push(el);
+      },
+    };
+
+    const existingKeys = [];
+    for (let i = 0; i < 50; i += 1) {
+      const key = `old-${i}`;
+      const card = makeElement('div');
+      card.className = 'imageCard';
+      const img = makeElement('img');
+      img.className = 'lazy-image';
+      img.setAttribute('src', `/api/assets/proxy?key=${key}`);
+      card.appendChild(img);
+      gallery.appendChild(card);
+      observed.add(img);
+      existingKeys.push(key);
+    }
+    expect(observed.size).toBe(50);
+
+    const manager = createImageManager(dom, { lazyObserver });
+    // The 50 known keys keep their cards (deduplicated), the new key adds the
+    // 51st, and the gallery cap then prunes one card.
+    manager.renderImages({ images: [...existingKeys, 'new-key'] });
+
+    // One card was pruned (unobserved, dropped) and one was added (observed),
+    // so the observer no longer retains the detached image.
+    expect(released).toHaveLength(1);
+    expect(observed.size).toBe(50);
+    expect(gallery.children).toHaveLength(50);
+    expect(gallery.contains(released[0])).toBe(false);
   });
 
   test('diff dialog theme sync is a no-op when Monaco is not loaded', async () => {

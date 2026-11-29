@@ -3,6 +3,7 @@ import fsp from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { SessionLock } from '../utils/async-lock.js';
+import { quarantineCorruptFileSync } from '../utils/fs-utils.js';
 import { HttpError } from '../utils/errors.js';
 import logger from '../utils/logger.js';
 import { registerSecretProvider } from '../utils/sanitize.js';
@@ -179,8 +180,13 @@ function loadStoredKeysSync() {
     memoryKeysCache = clean;
     return memoryKeysCache;
   } catch (err) {
+    // A truncated or hand-edited store parses as nothing, and because the cache
+    // is now empty the next save would replace the file outright. Move the
+    // unreadable bytes aside first so they can still be inspected/repaired.
+    const preservedAs = err instanceof SyntaxError ? quarantineCorruptFileSync(filePath) : null;
     logger.warn('Failed to read stored API keys file; starting with empty UI key store', {
       error: err.message,
+      preservedAs,
     });
     memoryKeysCache = {};
     return memoryKeysCache;

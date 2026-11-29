@@ -37,6 +37,23 @@ function normalizeLogLevel(level) {
 const DEFAULT_LOG_DIR = path.join(__dirname, '..', 'logs');
 const MAX_LOG_PATH_LENGTH = 240;
 
+// Static assets are requested in bulk (Monaco alone emits >100 chunks per page
+// load). Logging every one of them drowns the API lines that matter and, with
+// LOG_TO_FILE, appends a line per chunk — so the request logger skips them.
+const STATIC_ASSET_EXTENSION_PATTERN =
+  /\.(?:js|mjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|wasm)$/i;
+
+/**
+ * True when `urlLike` addresses a static asset rather than an application
+ * route. `/api/` paths are never treated as static, whatever their extension.
+ */
+export function isStaticAssetRequest(urlLike) {
+  const pathname = sanitizeUrlForLogging(urlLike);
+  if (pathname.startsWith('/api/')) return false;
+  if (pathname.startsWith('/vs/') || pathname.startsWith('/vendor/')) return true;
+  return STATIC_ASSET_EXTENSION_PATTERN.test(pathname);
+}
+
 function sanitizeUrlForLogging(urlLike) {
   if (!urlLike) return '/';
   const raw = String(urlLike);
@@ -204,6 +221,10 @@ class Logger {
   // Express middleware for request logging
   requestLogger() {
     return (req, res, next) => {
+      if (isStaticAssetRequest(req.originalUrl)) {
+        return next();
+      }
+
       const start = Date.now();
 
       res.on('finish', () => {

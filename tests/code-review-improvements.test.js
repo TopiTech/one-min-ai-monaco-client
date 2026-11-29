@@ -1872,8 +1872,14 @@ describe('Code Review Improvements', () => {
         cancelBtn.click();
 
         await runPromise;
+        // The run must end cleanly (button usable again, polling card gone) and
+        // a user-initiated cancel must not be reported as a generation failure.
         expect(generateImageBtn.disabled).toBe(false);
-        expect(errorSpy).toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
+        const lingeringPollingCards = Array.from(imageGallery.children || []).filter((el) =>
+          el.classList?.contains?.('job-polling-card'),
+        );
+        expect(lingeringPollingCards).toHaveLength(0);
       } finally {
         infoSpy.mockRestore();
         errorSpy.mockRestore();

@@ -89,6 +89,7 @@ function getLazyImageObserver() {
           delete el.dataset.src;
         }
       },
+      unobserve: () => {},
     };
   }
   _lazyImageObserver = new IntersectionObserver(
@@ -109,13 +110,39 @@ function getLazyImageObserver() {
 }
 const lazyImageObserver = getLazyImageObserver();
 
+/**
+ * Releases the lazy-loading registration of every image inside `root` (or of
+ * `root` itself when it is a lazy image).
+ *
+ * An IntersectionObserver keeps a strong reference to each observed target, so
+ * gallery cards that are evicted or pruned must be unobserved explicitly or
+ * their detached <img> nodes (and the blob-backed sources they hold) stay
+ * reachable for the lifetime of the page.
+ *
+ * @param {Element | null} root
+ * @param {{ unobserve?: (el: Element) => void }} [observer]
+ * @returns {number} number of released images
+ */
+export function releaseLazyImages(root, observer = lazyImageObserver) {
+  if (!root || typeof root.querySelectorAll !== 'function') return 0;
+  const images = [];
+  if (root.classList?.contains?.('lazy-image')) images.push(root);
+  for (const img of root.querySelectorAll('img.lazy-image') || []) images.push(img);
+  if (images.length === 0 || typeof observer?.unobserve !== 'function') return 0;
+  for (const img of images) observer.unobserve(img);
+  return images.length;
+}
+
 export function createImageState() {
   return {
     mediaMode: 'image',
   };
 }
 
-export function createImageManager(dom) {
+export function createImageManager(dom, options = {}) {
+  // Injectable so tests can observe registration/release without a real
+  // IntersectionObserver; production always uses the module-level observer.
+  const lazyObserver = options.lazyObserver || lazyImageObserver;
   let _mediaMode = 'image';
   let _isGenerating = false;
   /** @type {string[]} Asset keys or URLs attached as reference images. */
@@ -615,12 +642,22 @@ export function createImageManager(dom) {
     }
   }
 
+  /**
+   * Releases everything a gallery card owns before it leaves the DOM: the
+   * generated comparison-slider rules and the lazy-image observer registration.
+   */
+  function disposeImageCard(card) {
+    if (!card) return;
+    removeCardCriticalStyles(card);
+    releaseLazyImages(card, lazyObserver);
+  }
+
   function pruneImageGallery() {
     const gallery = dom.imageGallery;
     if (!gallery) return;
     while (gallery.children.length > MAX_CARDS) {
       const removed = gallery.lastChild;
-      removeCardCriticalStyles(removed);
+      disposeImageCard(removed);
       gallery.removeChild(removed);
     }
   }
@@ -798,7 +835,7 @@ export function createImageManager(dom) {
         errorSpan.textContent = t('img_load_failed');
         this.after(errorSpan);
       };
-      lazyImageObserver.observe(imgEl);
+      lazyObserver.observe(imgEl);
       cell.appendChild(imgEl);
 
       const badge = document.createElement('span');
@@ -957,7 +994,7 @@ export function createImageManager(dom) {
             errorSpan.textContent = t('img_load_failed');
             this.after(errorSpan);
           };
-          lazyImageObserver.observe(imgEl);
+          lazyObserver.observe(imgEl);
           card.appendChild(imgEl);
         }
 
@@ -992,7 +1029,7 @@ export function createImageManager(dom) {
       if (urls.size === 0) return;
       const stillPresent = [...urls].some((url) => newUrls.has(url));
       if (stillPresent) return;
-      removeCardCriticalStyles(card);
+      disposeImageCard(card);
       card.remove();
     });
 
@@ -1085,7 +1122,11 @@ export function createImageManager(dom) {
           throw new Error(job.error || t('job_failed_generic'));
         }
       }
-      throw new Error(t('job_cancelled'));
+      // Flagged so callers can tell a user-initiated cancel (normal outcome)
+      // apart from a failed job that deserves an error toast.
+      const cancelledError = new Error(t('job_cancelled'));
+      cancelledError.cancelled = true;
+      throw cancelledError;
     } catch (err) {
       progressCard.remove();
       throw err;
@@ -1138,7 +1179,7 @@ export function createImageManager(dom) {
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
       renderVideos(data);
     } catch (e) {
-      toast.error(t('video_process_failed', { error: e.message }));
+      if (!e?.cancelled) toast.error(t('video_process_failed', { error: e.message }));
     } finally {
       _isGenerating = false;
       if (generateBtn) generateBtn.disabled = false;
@@ -1267,7 +1308,7 @@ export function createImageManager(dom) {
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
       renderImages(data, isEditMode ? imageUrl : null);
     } catch (e) {
-      toast.error(t('img_process_failed', { error: e.message }));
+      if (!e?.cancelled) toast.error(t('img_process_failed', { error: e.message }));
     } finally {
       _isGenerating = false;
       if (generateBtn) generateBtn.disabled = false;

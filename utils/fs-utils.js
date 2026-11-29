@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import readline from 'readline';
-import { createReadStream } from 'fs';
+import { createReadStream, renameSync } from 'fs';
 import { validatePath, assertNotWriteProtectedPath } from './fs-guard.js';
 import { BadRequestError, ForbiddenError } from './errors.js';
 
@@ -38,6 +38,92 @@ export async function readHeadBytes(filePath, maxBytes) {
   } finally {
     await fd.close();
   }
+}
+
+/**
+ * Moves a persisted JSON store that can no longer be parsed out of the way.
+ *
+ * A truncated or hand-edited store otherwise looks like "no data": the caller
+ * starts empty and the next debounced write replaces the file, destroying the
+ * only copy the user could have repaired. Renaming keeps that copy next to the
+ * original (the path is returned for logging) while the app keeps running.
+ *
+ * @param {string} filePath Store that failed to parse.
+ * @param {{ now?: number }} [options]
+ * @returns {Promise<string | null>} Where the copy was moved, or null if it could not be preserved.
+ */
+export async function quarantineCorruptFile(filePath, { now = Date.now() } = {}) {
+  const target = buildQuarantinePath(filePath, now);
+  try {
+    await fs.rename(filePath, target);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Synchronous counterpart of `quarantineCorruptFile`, for stores that are read
+ * through synchronous file APIs (the API key store is loaded on every request
+ * path that resolves a key).
+ *
+ * @param {string} filePath Store that failed to parse.
+ * @param {{ now?: number }} [options]
+ * @returns {string | null} Where the copy was moved, or null if it could not be preserved.
+ */
+export function quarantineCorruptFileSync(filePath, { now = Date.now() } = {}) {
+  const target = buildQuarantinePath(filePath, now);
+  try {
+    renameSync(filePath, target);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function buildQuarantinePath(filePath, now) {
+  const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+  return `${filePath}.corrupt-${stamp}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+/**
+ * Reads a persisted JSON store whose root value must be an object (a map of
+ * ids to records). Centralizes the three outcomes every store loader has to
+ * handle: the file is gone, the file is unusable (quarantined), or the parsed
+ * value has the wrong shape.
+ *
+ * @param {string} filePath
+ * @param {{ now?: number }} [options]
+ * @returns {Promise<
+ *   | { data: Record<string, unknown>, reason: 'ok' }
+ *   | { data: null, reason: 'missing' }
+ *   | { data: null, reason: 'corrupt', preservedAs: string | null }
+ *   | { data: null, reason: 'malformed' }
+ *   | { data: null, reason: 'error', error: Error }
+ * >}
+ */
+export async function readJsonStoreFile(filePath, { now = Date.now() } = {}) {
+  let raw;
+  try {
+    raw = await fs.readFile(filePath, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { data: null, reason: 'missing' };
+    return { data: null, reason: 'error', error: err };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    const preservedAs = await quarantineCorruptFile(filePath, { now });
+    return { data: null, reason: 'corrupt', preservedAs };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { data: null, reason: 'malformed' };
+  }
+  // `parsed` is the object the guard above accepted, so it is a JSON object map.
+  return { data: parsed, reason: 'ok' };
 }
 
 /**

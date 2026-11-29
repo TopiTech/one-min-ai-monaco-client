@@ -41,6 +41,21 @@ describe('services/key-store.js', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  test('quarantines an unparsable key store instead of silently replacing it', () => {
+    const broken = '{"1min": "sk-live-value-';
+    fs.writeFileSync(tmpKeyFile, broken, 'utf8');
+    resetKeyStoreCache();
+
+    expect(getApiKeySource('1min')).toBe('none');
+    expect(getApiKey('1min')).toBe('');
+
+    const preserved = fs.readdirSync(tmpDir).filter((name) => name.startsWith('api_keys.json.corrupt-'));
+    expect(preserved).toHaveLength(1);
+    expect(fs.readFileSync(path.join(tmpDir, preserved[0]), 'utf8')).toBe(broken);
+    // The active path is free again, so saving a key cannot destroy the copy.
+    expect(fs.existsSync(tmpKeyFile)).toBe(false);
+  });
+
   test('normalizeRawApiKey strips Bearer and Api-Key prefixes', () => {
     expect(normalizeRawApiKey('  Bearer sk_live_123456  ')).toBe('sk_live_123456');
     expect(normalizeRawApiKey('api-key gAAAA123456')).toBe('gAAAA123456');

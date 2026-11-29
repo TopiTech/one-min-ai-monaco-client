@@ -3,6 +3,9 @@
  * Run with: node --experimental-vm-modules node_modules/.bin/jest
  */
 
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { jest } from '@jest/globals';
 import request from 'supertest';
 
@@ -299,6 +302,51 @@ describe('Agent Approval Flow', () => {
       const tokRes = await request(app).post('/api/agent/tokenize').send();
       expect(tokRes.status).toBe(200);
       expect(tokRes.body).toHaveProperty('total');
+    });
+
+    test('returns 403 when the queued working directory stopped being allowed', async () => {
+      const { clearAllowedRootsCache } = await import('../utils/fs-guard.js');
+      const previousRoots = process.env.ALLOWED_ROOTS;
+      const outsideDir = path.join(os.tmpdir(), `agent-approve-${Date.now()}`);
+      await fs.mkdir(outsideDir, { recursive: true });
+
+      try {
+        process.env.ALLOWED_ROOTS = outsideDir;
+        clearAllowedRootsCache();
+
+        const sessionRes = await request(app)
+          .post('/api/agent/sessions')
+          .send({ cwd: outsideDir, task: 'Narrowing roots' });
+        expect(sessionRes.status).toBe(200);
+        const narrowedSessionId = sessionRes.body.session.id;
+
+        const queued = await request(app)
+          .post(`/api/agent/sessions/${narrowedSessionId}/commands`)
+          .send({ command: 'echo queued' });
+        expect(queued.body.requiresApproval).toBe(true);
+
+        // The operator narrows ALLOWED_ROOTS after the command was queued (the
+        // same situation as a token restored from disk under a new config).
+        process.env.ALLOWED_ROOTS = process.cwd();
+        clearAllowedRootsCache();
+
+        const response = await request(app)
+          .post(`/api/agent/sessions/${narrowedSessionId}/approve`)
+          .send({ approvalToken: queued.body.approvalToken });
+
+        // A rejected working directory is a client-visible 403, not a 500.
+        expect(response.status).toBe(403);
+        expect(response.body.error).toContain('Invalid working directory');
+        expect(mockExecuteCommand).not.toHaveBeenCalled();
+      } finally {
+        if (previousRoots === undefined) {
+          delete process.env.ALLOWED_ROOTS;
+        } else {
+          process.env.ALLOWED_ROOTS = previousRoots;
+        }
+        clearAllowedRootsCache();
+        await fs.rm(outsideDir, { recursive: true, force: true });
+      }
     });
 
     test('concurrent /approve requests with the same approvalToken execute only once', async () => {

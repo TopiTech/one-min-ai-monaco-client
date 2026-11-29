@@ -24,7 +24,12 @@ import path from 'path';
 import { z } from 'zod';
 import logger from '../utils/logger.js';
 import { SessionLock } from '../utils/async-lock.js';
-import { atomicWriteTextFile, readSpecificLines, readHeadBytes } from '../utils/fs-utils.js';
+import {
+  atomicWriteTextFile,
+  readSpecificLines,
+  readHeadBytes,
+  readJsonStoreFile,
+} from '../utils/fs-utils.js';
 import { countTokensMultiple } from '../utils/tokenizer.js';
 import { validateCodeSyntax, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors.js';
@@ -339,31 +344,38 @@ async function loadPendingCommands() {
   if (!shouldPersistSessions()) return;
   if (_pendingLoadReady) return _pendingLoadReady;
   _pendingLoadReady = (async () => {
-    try {
-      await ensureDataDir();
-      const data = await fs.readFile(PENDING_COMMANDS_FILE, 'utf-8');
-      const parsed = JSON.parse(data);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-      const now = Date.now();
-      let skipped = 0;
-      let loaded = 0;
-      for (const [token, pending] of Object.entries(parsed)) {
-        if (typeof token !== 'string' || !token) continue;
-        if (loaded >= serverConfig.agentMaxPendingCommands) break;
-        const normalized = normalizePersistedPendingCommand(pending, now);
-        if (!normalized) {
-          skipped++;
-          continue;
-        }
-        pendingCommands.set(token, normalized);
-        loaded++;
-      }
-      logger.info(`Loaded ${pendingCommands.size} pending commands from persistence`, { skipped });
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        logger.error('Failed to load pending commands from file', { error: err.message });
-      }
+    await ensureDataDir();
+    const result = await readJsonStoreFile(PENDING_COMMANDS_FILE);
+    if (result.reason === 'missing') return;
+    if (result.reason === 'error') {
+      logger.error('Failed to load pending commands from file', { error: result.error.message });
+      return;
     }
+    if (result.reason === 'corrupt') {
+      logger.warn('Pending command store was unreadable; preserved a copy and started empty', {
+        preservedAs: result.preservedAs,
+      });
+      return;
+    }
+    if (result.reason === 'malformed') {
+      logger.warn('Ignoring pending command persistence: expected a JSON object');
+      return;
+    }
+    const now = Date.now();
+    let skipped = 0;
+    let loaded = 0;
+    for (const [token, pending] of Object.entries(result.data)) {
+      if (typeof token !== 'string' || !token) continue;
+      if (loaded >= serverConfig.agentMaxPendingCommands) break;
+      const normalized = normalizePersistedPendingCommand(pending, now);
+      if (!normalized) {
+        skipped++;
+        continue;
+      }
+      pendingCommands.set(token, normalized);
+      loaded++;
+    }
+    logger.info(`Loaded ${pendingCommands.size} pending commands from persistence`, { skipped });
   })();
   return _pendingLoadReady;
 }
@@ -397,30 +409,34 @@ async function ensureDataDir() {
 
 async function loadSessions() {
   if (!shouldPersistSessions()) return;
-  try {
-    await ensureDataDir();
-    const data = await fs.readFile(SESSIONS_FILE, 'utf-8');
-    const parsed = JSON.parse(data);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      logger.warn('Ignoring agent session persistence: expected a JSON object');
-      return;
-    }
-    let skipped = 0;
-    for (const [id, raw] of Object.entries(parsed)) {
-      if (sessions.has(id)) continue;
-      const session = normalizePersistedSession(raw, id);
-      if (!session) {
-        skipped++;
-        continue;
-      }
-      sessions.set(id, session);
-    }
-    logger.info(`Loaded ${sessions.size} agent sessions from persistence`, { skipped });
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      logger.error('Failed to load sessions from file', { error: err.message });
-    }
+  await ensureDataDir();
+  const result = await readJsonStoreFile(SESSIONS_FILE);
+  if (result.reason === 'missing') return;
+  if (result.reason === 'error') {
+    logger.error('Failed to load sessions from file', { error: result.error.message });
+    return;
   }
+  if (result.reason === 'corrupt') {
+    logger.warn('Agent session store was unreadable; preserved a copy and started empty', {
+      preservedAs: result.preservedAs,
+    });
+    return;
+  }
+  if (result.reason === 'malformed') {
+    logger.warn('Ignoring agent session persistence: expected a JSON object');
+    return;
+  }
+  let skipped = 0;
+  for (const [id, raw] of Object.entries(result.data)) {
+    if (sessions.has(id)) continue;
+    const session = normalizePersistedSession(raw, id);
+    if (!session) {
+      skipped++;
+      continue;
+    }
+    sessions.set(id, session);
+  }
+  logger.info(`Loaded ${sessions.size} agent sessions from persistence`, { skipped });
 }
 
 const sessionWriter = createDebouncedFileWriter(
@@ -921,9 +937,19 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
         };
       }
 
-      const workingDir = path.resolve(resolveAgentPath(pending.cwd, session.cwd));
-      const validatedWorkingDir = validatePath(workingDir);
-      assertNotProtectedPath(validatedWorkingDir);
+      // The queued directory can stop being valid between queueing and
+      // approval (ALLOWED_ROOTS narrowed, directory replaced by a symlink, or
+      // a token restored from disk after a restart). Report that the same way
+      // /commands does — 403 with the reason — instead of letting the throw
+      // escape as an opaque 500, and keep the token so the user can fix the
+      // directory and retry within its TTL.
+      let validatedWorkingDir;
+      try {
+        validatedWorkingDir = validatePath(path.resolve(resolveAgentPath(pending.cwd, session.cwd)));
+        assertNotProtectedPath(validatedWorkingDir);
+      } catch (err) {
+        return { errorStatus: 403, error: `Invalid working directory: ${err.message}` };
+      }
 
       pendingCommands.delete(approvalToken);
       session.status = 'running';
