@@ -45,4 +45,19 @@ describe('security header regression', () => {
     expect(res.headers['x-xss-protection']).toBe('0');
     expect(res.headers['x-frame-options']).toBe('DENY');
   });
+
+  test('does not emit Strict-Transport-Security in development or test environments', async () => {
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      for (const env of ['development', 'test']) {
+        process.env.NODE_ENV = env;
+        const app = createApp({ requireLocalAuth: false, enableRateLimit: false });
+        const res = await request(app).get('/').set('host', '127.0.0.1');
+        expect(res.status).toBe(200);
+        expect(res.headers['strict-transport-security']).toBeUndefined();
+      }
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  });
 });

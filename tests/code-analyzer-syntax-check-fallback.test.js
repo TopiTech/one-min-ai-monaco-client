@@ -81,4 +81,16 @@ describe('validateCodeSyntax subprocess failures', () => {
     expect(result.error).toMatch(/Unexpected token/);
     expect(result.line).toBe(1);
   });
+
+  test('validates CSS with root-relative url(/...) and CRLF line continuations in TS/JS strings', () => {
+    expect(validateCodeSyntax('.hero { background: url(/bg.png); }\n', 'css')).toEqual({ valid: true });
+    expect(validateCodeSyntax('const s: string = "hello \\\r\nworld";\r\n', 'typescript')).toEqual({
+      valid: true,
+    });
+
+    spawnSyncMock.mockImplementation(() => spawnFailure('EAGAIN'));
+    expect(validateCodeSyntax('import x from "./x.js";\nexport default x;\n', 'javascript')).toEqual({
+      valid: true,
+    });
+  });
 });

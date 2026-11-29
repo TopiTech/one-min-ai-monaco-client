@@ -439,4 +439,58 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
       'https://voicegen-storage.s3.amazonaws.com/video-src.png',
     );
   });
+
+  test('generateImage supports snake_case reference_images, enforces required fields when empty, and honors pre-aborted signals', async () => {
+    const seen = [];
+    globalThis.fetch = jest.fn(async (url, opts) => {
+      seen.push({ url: String(url), opts });
+      return new Response(JSON.stringify({ code_ref: 'img_ref_1', status: 'processing' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const entry = {
+      id: 'ref-model',
+      meta: {
+        additionalFields: [
+          { code: 'reference_images', name: 'Refs', type: 'ARRAY', itemsType: 'IMAGE', enabled: true },
+          { code: 'required_style', name: 'Style', type: 'TEXT', required: true, enabled: true },
+        ],
+      },
+    };
+
+    await expect(
+      oneForAllProvider.generateImage({
+        prompt: 'portrait',
+        model: 'ref-model',
+        entry,
+        params: {
+          reference_images: ['https://voicegen-storage.s3.amazonaws.com/ref.png'],
+        },
+        extra: { required_style: 'cinematic' },
+      }),
+    ).resolves.toMatchObject({ jobId: 'img_ref_1' });
+
+    const sentBody = JSON.parse(seen[0].opts.body);
+    expect(sentBody.additional_fields.reference_images).toEqual([
+      'https://voicegen-storage.s3.amazonaws.com/ref.png',
+    ]);
+
+    await expect(
+      oneForAllProvider.generateImage({
+        prompt: 'portrait',
+        model: 'ref-model',
+        entry,
+        async: true,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_IMAGE_PARAMS' });
+
+    const { downloadImageForUpload } = await import('../providers/one-for-all/images.js');
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      downloadImageForUpload('https://voicegen-storage.s3.amazonaws.com/ref.png', { signal: ac.signal }),
+    ).rejects.toThrow();
+  });
 });

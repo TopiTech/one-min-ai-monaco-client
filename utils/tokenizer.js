@@ -16,7 +16,7 @@ function getTokenizer() {
  * @returns {number}
  */
 export function countTokens(text) {
-  return getTokenizer().encode(String(text || '')).length;
+  return getTokenizer().encode(String(text || ''), undefined, []).length;
 }
 
 /**
@@ -27,5 +27,7 @@ export function countTokens(text) {
  */
 export function countTokensMultiple(texts) {
   const tokenizer = getTokenizer();
-  return (Array.isArray(texts) ? texts : [texts]).map((t) => tokenizer.encode(String(t || '')).length);
+  return (Array.isArray(texts) ? texts : [texts]).map(
+    (t) => tokenizer.encode(String(t || ''), undefined, []).length,
+  );
 }

@@ -4,6 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import fs from 'fs';
 import { serverConfig } from '../config/server.js';
+import { TMP_DIR } from '../config/paths.js';
 import { UnsupportedMediaTypeError, PayloadTooLargeError, BadRequestError } from '../utils/errors.js';
 
 const ALLOWED_MIME_TYPES = [
@@ -19,11 +20,25 @@ const ALLOWED_MIME_TYPES = [
 ];
 
 // S-1: Switched from multer.memoryStorage() to diskStorage to avoid OOM
-// when several large uploads arrive concurrently. Each file lands in
-// os.tmpdir() with a random suffix and is unlinked after the upstream
-// request finishes (success or failure).
-export const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'one-min-ai-uploads');
-fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+// when several large uploads arrive concurrently. Each file lands in an
+// app-private temp directory (mode 0700) with a random suffix and is unlinked
+// after the upstream request finishes (success or failure).
+function resolveUploadTmpDir() {
+  const preferred = path.join(TMP_DIR, 'uploads');
+  try {
+    fs.mkdirSync(preferred, { recursive: true, mode: 0o700 });
+    return preferred;
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EROFS') {
+      const fallback = path.join(os.tmpdir(), 'one-min-ai-uploads');
+      fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+      return fallback;
+    }
+    throw err;
+  }
+}
+
+export const UPLOAD_TMP_DIR = resolveUploadTmpDir();
 
 export const upload = multer({
   storage: multer.diskStorage({

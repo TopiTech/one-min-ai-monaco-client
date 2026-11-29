@@ -141,6 +141,7 @@ export async function atomicWriteTextFile(filePath, content, options = {}) {
 
   const dir = path.dirname(lexicalTarget);
   const resolvedDir = validatePath(dir);
+  assertNotWriteProtectedPath(path.join(resolvedDir, path.basename(lexicalTarget)));
 
   const tmpPath = path.join(resolvedDir, `.${path.basename(lexicalTarget)}.${crypto.randomUUID()}.tmp`);
   try {
@@ -207,6 +208,7 @@ export async function readSpecificLines(filePath, startLine = 1, endLine) {
     let currentLine = 0;
     const resultLines = [];
     let isClosed = false;
+    let settled = false;
 
     const cleanup = () => {
       if (!isClosed) {
@@ -231,17 +233,26 @@ export async function readSpecificLines(filePath, startLine = 1, endLine) {
 
     rl.on('close', () => {
       cleanup();
-      resolve(resultLines.join('\n'));
+      if (!settled) {
+        settled = true;
+        resolve(resultLines.join('\n'));
+      }
     });
 
     rl.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
       cleanup();
-      reject(err);
     });
 
     fileStream.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
       cleanup();
-      reject(err);
     });
   });
 }

@@ -42,6 +42,13 @@ describe('mime-guard utility', () => {
 
       const invalidUtf8 = Buffer.from([0x68, 0x69, 0xc3, 0x28]);
       expect(validateBufferMimeType(invalidUtf8, 'text/plain')).toBe(false);
+
+      const mzPlainText = Buffer.from('MZ is an ASCII prefix in plain text\nwith multiple lines.', 'utf-8');
+      expect(validateBufferMimeType(mzPlainText, 'text/plain')).toBe(true);
+      expect(detectBinaryContent(mzPlainText)).toBe(false);
+
+      const verticalTabAndFormFeed = Buffer.from('line1\vline2\fline3', 'utf-8');
+      expect(validateBufferMimeType(verticalTabAndFormFeed, 'text/plain')).toBe(true);
     });
 
     test('normalizes MIME type parameters and whitespace cleanly', () => {

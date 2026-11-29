@@ -1,7 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { ForbiddenError, NotFoundError } from './errors.js';
+import { BadRequestError, ForbiddenError, NotFoundError } from './errors.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,6 +147,18 @@ function getDefaultAllowedRoots() {
  */
 let _cachedAllowedRoots = null;
 let _cachedAllowedRootsRaw = null;
+let _cachedRealAllowedRoots = null;
+let _cachedRealAllowedRootsRaw = null;
+
+function resolveRootsRealpaths(roots) {
+  return roots.map((root) => {
+    try {
+      return fs.realpathSync(root);
+    } catch {
+      return root;
+    }
+  });
+}
 
 export function getAllowedRoots() {
   const raw = (process.env.ALLOWED_ROOTS || '').trim();
@@ -157,6 +169,8 @@ export function getAllowedRoots() {
   if (!raw) {
     _cachedAllowedRoots = getDefaultAllowedRoots();
     _cachedAllowedRootsRaw = raw;
+    _cachedRealAllowedRoots = null;
+    _cachedRealAllowedRootsRaw = null;
     return _cachedAllowedRoots;
   }
   const roots = raw
@@ -169,6 +183,8 @@ export function getAllowedRoots() {
   }
   _cachedAllowedRoots = roots;
   _cachedAllowedRootsRaw = raw;
+  _cachedRealAllowedRoots = null;
+  _cachedRealAllowedRootsRaw = null;
   return roots;
 }
 
@@ -178,6 +194,8 @@ export function getAllowedRoots() {
 export function clearAllowedRootsCache() {
   _cachedAllowedRoots = null;
   _cachedAllowedRootsRaw = null;
+  _cachedRealAllowedRoots = null;
+  _cachedRealAllowedRootsRaw = null;
 }
 
 /**
@@ -276,8 +294,8 @@ export function isSubPath(candidatePath, basePath) {
 }
 
 export function validatePath(targetPath, { resolveSymlinks = true } = {}) {
-  if (!targetPath) {
-    throw new Error('Path is required');
+  if (!targetPath || typeof targetPath !== 'string') {
+    throw new BadRequestError('Path is required');
   }
 
   // Prevent null byte injection and other common attack patterns
@@ -321,13 +339,16 @@ export function validatePath(targetPath, { resolveSymlinks = true } = {}) {
 }
 
 function getRealAllowedRoots() {
-  return getAllowedRoots().map((root) => {
-    try {
-      return fs.realpathSync(root);
-    } catch {
-      return root;
-    }
-  });
+  const raw = (process.env.ALLOWED_ROOTS || '').trim();
+  if (_cachedRealAllowedRoots && _cachedRealAllowedRootsRaw === raw && process.env.NODE_ENV !== 'test') {
+    return _cachedRealAllowedRoots;
+  }
+  const realRoots = resolveRootsRealpaths(getAllowedRoots());
+  if (process.env.NODE_ENV !== 'test') {
+    _cachedRealAllowedRoots = realRoots;
+    _cachedRealAllowedRootsRaw = raw;
+  }
+  return realRoots;
 }
 
 function resolvePathWithAncestors(resolvedPath) {
@@ -489,14 +510,7 @@ function isProtectedByPatterns(relativePath, patterns) {
   return patterns.some((re) => re.test(normalized));
 }
 
-function isPathProtectedByRoot(resolvedPath, root, patterns) {
-  let realRoot;
-  try {
-    realRoot = fs.realpathSync(root);
-  } catch {
-    realRoot = root;
-  }
-
+function isPathProtectedByRoot(resolvedPath, root, realRoot, patterns) {
   let matchedRoot = isSubPath(resolvedPath, realRoot) ? realRoot : null;
   if (!matchedRoot) {
     const lexicalRoot = path.resolve(root);
@@ -522,7 +536,22 @@ function isPathProtectedByRoot(resolvedPath, root, patterns) {
  * @returns {boolean} True if the path is protected.
  */
 export function isProtectedPath(resolvedPath) {
-  return getAllowedRoots().some((root) => isPathProtectedByRoot(resolvedPath, root, PROTECTED_PATTERNS));
+  const roots = getAllowedRoots();
+  const realRoots = getRealAllowedRoots();
+  return roots.some((root, idx) =>
+    isPathProtectedByRoot(resolvedPath, root, realRoots[idx], PROTECTED_PATTERNS),
+  );
+}
+
+function normalizeRootComparisonPath(targetPath, isWindows) {
+  if (isWindows) {
+    let normalized = targetPath.replace(/\//g, '\\').replace(/\\+$/, '');
+    if (/^[a-zA-Z]:$/.test(normalized)) {
+      normalized += '\\';
+    }
+    return normalized.toLowerCase();
+  }
+  return path.resolve(targetPath);
 }
 
 /**
@@ -534,24 +563,23 @@ export function isProtectedPath(resolvedPath) {
  */
 export function isWriteProtectedPath(resolvedPath) {
   const isWindows = process.platform === 'win32' || /^[a-zA-Z]:([/\\]|$)/.test(resolvedPath);
-  const normalizedResolvedPath = isWindows ? resolvedPath.toLowerCase() : resolvedPath;
+  const normalizedResolvedPath = normalizeRootComparisonPath(resolvedPath, isWindows);
+  const roots = getAllowedRoots();
+  const realRoots = getRealAllowedRoots();
   if (
-    getAllowedRoots().some((root) => {
-      try {
-        const realRoot = fs.realpathSync(root);
-        const normalizedRealRoot = isWindows ? realRoot.toLowerCase() : realRoot;
-        return normalizedRealRoot === normalizedResolvedPath;
-      } catch {
-        const resolvedRoot = path.resolve(root);
-        const normalizedResolvedRoot = isWindows ? resolvedRoot.toLowerCase() : resolvedRoot;
-        return normalizedResolvedRoot === normalizedResolvedPath;
+    roots.some((root, idx) => {
+      const realRoot = realRoots[idx];
+      if (normalizeRootComparisonPath(realRoot, isWindows) === normalizedResolvedPath) {
+        return true;
       }
+      const resolvedRoot = path.resolve(root);
+      return normalizeRootComparisonPath(resolvedRoot, isWindows) === normalizedResolvedPath;
     })
   ) {
     return true;
   }
-  return getAllowedRoots().some((root) =>
-    isPathProtectedByRoot(resolvedPath, root, WRITE_PROTECTED_PATTERNS),
+  return roots.some((root, idx) =>
+    isPathProtectedByRoot(resolvedPath, root, realRoots[idx], WRITE_PROTECTED_PATTERNS),
   );
 }
 
@@ -570,17 +598,14 @@ export function isProtectedPathForListing(resolvedPath) {
 }
 
 function getRelativeProtectedPath(resolvedPath) {
-  for (const root of getAllowedRoots()) {
-    let realRoot;
-    try {
-      realRoot = fs.realpathSync(root);
-    } catch {
-      realRoot = path.resolve(root);
-    }
+  const roots = getAllowedRoots();
+  const realRoots = getRealAllowedRoots();
+  for (let i = 0; i < roots.length; i++) {
+    const realRoot = realRoots[i];
     if (isSubPath(resolvedPath, realRoot)) {
       return path.relative(realRoot, resolvedPath).replace(/\\/g, '/') || '.';
     }
-    const resolvedRoot = path.resolve(root);
+    const resolvedRoot = path.resolve(roots[i]);
     if (isSubPath(resolvedPath, resolvedRoot)) {
       return path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/') || '.';
     }

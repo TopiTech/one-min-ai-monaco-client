@@ -29,6 +29,7 @@ const LOCAL_STORAGE_KEYS = [
   'monaco_client_minimap',
   'monaco_client_tab_size',
   'monaco_client_lang',
+  'monaco_image_model_params',
   'diffRenderInline',
 ];
 
@@ -454,6 +455,14 @@ function initProviderAndApiKeySettings() {
 
   applyProviderCapabilitiesToUi(initialProvider);
   refreshProvidersStatus();
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('language-changed', () => {
+      renderKeyRowStatus('1min', _providersMeta['1min']);
+      renderKeyRowStatus('1forall', _providersMeta['1forall']);
+      applyProviderCapabilitiesToUi(getActiveProvider());
+    });
+  }
 }
 
 let _settingsInitDone = false;

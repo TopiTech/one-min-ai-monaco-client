@@ -345,12 +345,23 @@ describe('fs-guard', () => {
       expect(() => validatePath('')).toThrow('Path is required');
     });
 
-    test('should reject null path', () => {
-      expect(() => validatePath(null)).toThrow('Path is required');
+    test('should reject null path with BadRequestError (400)', () => {
+      try {
+        validatePath(null);
+        throw new Error('Expected validatePath(null) to throw');
+      } catch (err) {
+        expect(err.message).toBe('Path is required');
+        expect(err.status).toBe(400);
+      }
     });
 
     test('should reject undefined path', () => {
       expect(() => validatePath(undefined)).toThrow('Path is required');
+    });
+
+    test('treats allowed roots with trailing slash as write-protected', async () => {
+      const { isWriteProtectedPath } = await import('../utils/fs-guard.js');
+      expect(isWriteProtectedPath(`${PROJECT_ROOT}${path.sep}`)).toBe(true);
     });
 
     test('should set 403 status on access denied error', () => {

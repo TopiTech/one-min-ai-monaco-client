@@ -37,7 +37,11 @@ export class SessionLock {
       await promise;
       const nextStore = new Set(activeKeys ? activeKeys : []);
       nextStore.add(key);
-      return await this.#storage.run(nextStore, () => fn());
+      try {
+        return await this.#storage.run(nextStore, () => fn());
+      } finally {
+        nextStore.delete(key);
+      }
     } finally {
       resolveLock();
       if (this.#locks.get(key) === nextPromise) {

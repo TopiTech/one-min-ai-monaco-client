@@ -8,7 +8,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -17,9 +19,17 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+
+    private enum NodeState {
+        NOT_STARTED,
+        STARTING,
+        READY,
+        EXITED,
+    }
 
     private static final String TAG = "OneMinAiMainActivity";
     private static final String PREFS_NAME = "nodejs_mobile_prefs";
@@ -34,10 +44,12 @@ public class MainActivity extends BridgeActivity {
     private static final long HEALTH_TIMEOUT_MS = 30_000L;
     private static final long HEALTH_POLL_INTERVAL_MS = 250L;
 
-    private static final AtomicBoolean nodeStarted = new AtomicBoolean(false);
-    private static volatile boolean nodeReady = false;
-    private static volatile boolean nodeExited = false;
+    // node::Start() relies on process-wide V8 singletons that cannot be restarted cleanly once exited.
+    private static final AtomicReference<NodeState> nodeState = new AtomicReference<>(NodeState.NOT_STARTED);
     private static volatile int nodeExitCode = 0;
+
+    private final AtomicBoolean webViewListenerRegistered = new AtomicBoolean(false);
+    private volatile String pendingStartupError = null;
 
     static {
         System.loadLibrary("native-lib");
@@ -54,16 +66,41 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        registerWebViewListener();
         ensureNodeServerAndNavigate();
     }
 
+    private void registerWebViewListener() {
+        Bridge bridge = getBridge();
+        if (bridge == null || !webViewListenerRegistered.compareAndSet(false, true)) {
+            return;
+        }
+        bridge.addWebViewListener(
+            new WebViewListener() {
+                @Override
+                public void onPageLoaded(WebView webView) {
+                    String err = pendingStartupError;
+                    if (err != null && webView != null) {
+                        deliverStartupErrorToWebView(webView, err);
+                    }
+                }
+            }
+        );
+    }
+
     private void ensureNodeServerAndNavigate() {
-        if (nodeReady) {
+        registerWebViewListener();
+        NodeState currentState = nodeState.get();
+        if (currentState == NodeState.READY) {
             navigateToBff();
             return;
         }
+        if (currentState == NodeState.EXITED) {
+            showStartupError("Local Node.js BFF exited prematurely (code " + nodeExitCode + ")");
+            return;
+        }
 
-        if (nodeStarted.compareAndSet(false, true)) {
+        if (nodeState.compareAndSet(NodeState.NOT_STARTED, NodeState.STARTING)) {
             Thread bootstrapThread = new Thread(
                 () -> {
                     try {
@@ -80,7 +117,6 @@ public class MainActivity extends BridgeActivity {
                             throw new IOException("Missing server.js in " + nodeProjectDir);
                         }
 
-                        nodeExited = false;
                         nodeExitCode = 0;
 
                         Thread nodeThread = new Thread(
@@ -92,10 +128,7 @@ public class MainActivity extends BridgeActivity {
                                     workspaceDir.getAbsolutePath()
                                 );
                                 nodeExitCode = code;
-                                nodeExited = true;
-                                if (!nodeReady) {
-                                    nodeStarted.set(false);
-                                }
+                                nodeState.set(NodeState.EXITED);
                                 Log.w(TAG, "Node.js exited with code: " + code);
                             },
                             "nodejs-runtime"
@@ -105,7 +138,9 @@ public class MainActivity extends BridgeActivity {
                         waitForBffAndNavigate();
                     } catch (Exception e) {
                         Log.e(TAG, "Failed to bootstrap local Node.js BFF", e);
-                        nodeStarted.set(false);
+                        if (nodeState.get() == NodeState.STARTING) {
+                            nodeState.compareAndSet(NodeState.STARTING, NodeState.EXITED);
+                        }
                         showStartupError(e.getMessage());
                     }
                 },
@@ -131,13 +166,13 @@ public class MainActivity extends BridgeActivity {
     private void waitForBffAndNavigate() throws InterruptedException, IOException {
         long deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS;
         while (!isDestroyed() && !isFinishing() && System.currentTimeMillis() < deadline) {
+            if (nodeState.get() == NodeState.EXITED) {
+                throw new IOException("Local Node.js BFF exited prematurely with code " + nodeExitCode);
+            }
             if (isBffHealthy()) {
-                nodeReady = true;
+                nodeState.compareAndSet(NodeState.STARTING, NodeState.READY);
                 navigateToBff();
                 return;
-            }
-            if (nodeExited) {
-                throw new IOException("Local Node.js BFF exited prematurely with code " + nodeExitCode);
             }
             Thread.sleep(HEALTH_POLL_INTERVAL_MS);
         }
@@ -166,6 +201,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void navigateToBff() {
+        pendingStartupError = null;
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing() || getBridge() == null) {
                 return;
@@ -177,18 +213,24 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    private void showStartupError(String errorMessage) {
+    private void deliverStartupErrorToWebView(WebView webView, String errorMessage) {
         final String quoted = JSONObject.quote(errorMessage != null ? errorMessage : "Unknown startup error");
+        webView.evaluateJavascript(
+            "window.__showStartupError && window.__showStartupError(" + quoted + ");",
+            null
+        );
+    }
+
+    private void showStartupError(String errorMessage) {
+        final String resolved = errorMessage != null ? errorMessage : "Unknown startup error";
+        pendingStartupError = resolved;
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing() || getBridge() == null) {
                 return;
             }
             WebView webView = getBridge().getWebView();
             if (webView != null) {
-                webView.evaluateJavascript(
-                    "window.__showStartupError && window.__showStartupError(" + quoted + ");",
-                    null
-                );
+                deliverStartupErrorToWebView(webView, resolved);
             }
         });
     }
@@ -263,16 +305,21 @@ public class MainActivity extends BridgeActivity {
         throws IOException {
         String[] entries = assets.list(assetPath);
         if (entries == null || entries.length == 0) {
-            try (InputStream in = assets.open(assetPath)) {
+            InputStream assetStream = null;
+            try {
+                assetStream = assets.open(assetPath);
+            } catch (IOException notAFile) {
+                if (!destDir.exists() && !destDir.mkdirs()) {
+                    throw new IOException("Failed to create asset directory: " + destDir, notAFile);
+                }
+                return;
+            }
+            try (InputStream in = assetStream) {
                 File parent = destDir.getParentFile();
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw new IOException("Failed to create parent directory: " + parent);
                 }
                 copyStream(in, destDir);
-            } catch (IOException notAFile) {
-                if (!destDir.exists() && !destDir.mkdirs()) {
-                    throw new IOException("Failed to create asset directory: " + destDir, notAFile);
-                }
             }
             return;
         }

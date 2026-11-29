@@ -1,7 +1,5 @@
 import { serverConfig } from '../config/server.js';
 import { isS3BucketUrl } from '../utils/asset-utils.js';
-import { Readable } from 'stream';
-import { pipeline } from 'stream/promises';
 
 export class ProxySizeLimitError extends Error {
   constructor(limitBytes) {
@@ -60,15 +58,19 @@ export function isTrustedAssetUrl(parsed) {
     return true;
   }
 
-  const buckets = [
-    serverConfig.s3Bucket,
-    ...(Array.isArray(serverConfig.oneForAllS3Buckets) ? serverConfig.oneForAllS3Buckets : []),
-  ].filter(Boolean);
+  if (serverConfig.s3Bucket && isS3BucketUrl(parsed, [serverConfig.s3Bucket])) {
+    return true;
+  }
 
-  return isS3BucketUrl(parsed, buckets);
+  const oneForAllBuckets = Array.isArray(serverConfig.oneForAllS3Buckets)
+    ? serverConfig.oneForAllS3Buckets.filter(Boolean)
+    : [];
+
+  return isS3BucketUrl(parsed, oneForAllBuckets, { allowDashRegion: true });
 }
 
 export async function assetProxyHandler(req, res, next) {
+  let abort = null;
   try {
     const { url: rawUrl, key: rawKey } = req.query;
     if (
@@ -103,7 +105,7 @@ export async function assetProxyHandler(req, res, next) {
       return res.status(403).json({ error: 'Access denied: Untrusted asset host' });
     }
 
-    const abort = buildAssetProxyAbortSignal(serverConfig.assetProxyTimeoutMs);
+    abort = buildAssetProxyAbortSignal(serverConfig.assetProxyTimeoutMs);
     let clientClosed = false;
     const onClose = () => {
       if (!res.writableEnded) {
@@ -137,7 +139,7 @@ export async function assetProxyHandler(req, res, next) {
           throw err;
         }
 
-        if ([301, 302, 307, 308].includes(response.status) && response.headers.has('location')) {
+        if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.has('location')) {
           const locationHeader = response.headers.get('location');
           await response.body?.cancel?.().catch(() => {});
           redirectCount++;
@@ -173,7 +175,7 @@ export async function assetProxyHandler(req, res, next) {
       const contentType = response.headers.get('content-type') || 'application/octet-stream';
       const normalizedMime = contentType.split(';')[0].trim().toLowerCase();
       if (
-        /^(?:text\/html|application\/(?:x-)?javascript|text\/javascript|image\/svg\+xml|application\/xhtml\+xml|text\/xml|application\/xml)$/i.test(
+        /^(?:text\/html|application\/(?:x-)?(?:javascript|ecmascript)|text\/(?:javascript|ecmascript|xsl)|image\/svg\+xml|application\/(?:xhtml|xslt|rdf|mathml)\+xml|text\/xml|application\/xml)$/i.test(
           normalizedMime,
         )
       ) {
@@ -206,7 +208,37 @@ export async function assetProxyHandler(req, res, next) {
         const limitedBody = response.body.pipeThrough(
           createByteLimitTransform(serverConfig.assetProxyMaxSize),
         );
-        await pipeline(Readable.fromWeb(limitedBody), res);
+        const reader = limitedBody.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (clientClosed || res.destroyed || res.writableEnded) {
+              await reader.cancel().catch(() => {});
+              return;
+            }
+            if (value && value.byteLength > 0) {
+              const canContinue = res.write(value);
+              if (!canContinue && res.once) {
+                await new Promise((resolve) => {
+                  const doneWait = () => {
+                    res.off?.('drain', doneWait);
+                    res.off?.('close', doneWait);
+                    res.off?.('error', doneWait);
+                    resolve(undefined);
+                  };
+                  res.once('drain', doneWait);
+                  res.once('close', doneWait);
+                  res.once('error', doneWait);
+                });
+              }
+            }
+          }
+          res.end();
+        } catch (streamErr) {
+          await reader.cancel().catch(() => {});
+          throw streamErr;
+        }
       } else {
         res.end();
       }
@@ -218,12 +250,23 @@ export async function assetProxyHandler(req, res, next) {
     if (res.destroyed || res.writableEnded) {
       return;
     }
+    const clearResponseStreamHeaders = () => {
+      res.removeHeader?.('Content-Length');
+      res.removeHeader?.('Content-Disposition');
+      res.removeHeader?.('Content-Range');
+      res.removeHeader?.('Accept-Ranges');
+    };
     if (err?.name === 'ProxySizeLimitError') {
       if (!res.headersSent) {
+        clearResponseStreamHeaders();
         return res.status(err.status).json({ error: 'Asset proxy response too large' });
       }
       res.destroy(err);
       return;
+    }
+    if ((err?.name === 'AbortError' || abort?.isTimedOut?.()) && !res.headersSent) {
+      clearResponseStreamHeaders();
+      return res.status(504).json({ error: 'Asset proxy request timed out' });
     }
     if (res.headersSent) {
       res.destroy(err);

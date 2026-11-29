@@ -531,5 +531,41 @@ describe('FS Routes', () => {
         expect(renameErrRes.status).toBe(400);
       }
     });
+
+    test('POST /api/fs/create rejects existing files without overwriting and POST /api/fs/rename returns 400 on missing dest parent', async () => {
+      const existingFile = path.join(tmpDir, 'keep-me.txt');
+      await fs.writeFile(existingFile, 'precious data', 'utf-8');
+
+      const createRes = await request(app)
+        .post('/api/fs/create')
+        .send({ path: existingFile, type: 'file', content: '' });
+      expect(createRes.status).toBe(400);
+      expect(await fs.readFile(existingFile, 'utf-8')).toBe('precious data');
+
+      const renameMissingParentRes = await request(app)
+        .post('/api/fs/rename')
+        .send({ oldPath: existingFile, newPath: path.join(tmpDir, 'nonexistent-dir', 'dest.txt') });
+      expect(renameMissingParentRes.status).toBe(400);
+    });
+
+    test('GET /api/fs/list does not set truncated: true when only protected entries remain', async () => {
+      const { serverConfig } = await import('../config/server.js');
+      const prevMax = serverConfig.fsMaxListEntries;
+      serverConfig.fsMaxListEntries = 2;
+      const listDir = path.join(tmpDir, 'list-trunc-test');
+      await fs.mkdir(listDir, { recursive: true });
+      await fs.writeFile(path.join(listDir, 'a.txt'), 'a');
+      await fs.writeFile(path.join(listDir, 'b.txt'), 'b');
+      await fs.writeFile(path.join(listDir, '.env'), 'SECRET=1');
+
+      try {
+        const res = await request(app).get('/api/fs/list').query({ dir: listDir });
+        expect(res.status).toBe(200);
+        expect(res.body.items).toHaveLength(2);
+        expect(res.body.truncated).toBe(false);
+      } finally {
+        serverConfig.fsMaxListEntries = prevMax;
+      }
+    });
   });
 });

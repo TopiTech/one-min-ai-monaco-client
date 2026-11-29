@@ -82,10 +82,8 @@ describe('Review Fixes', () => {
     // them after the upstream call. Verify the temp file is cleaned up
     // even when the upstream call succeeds.
     test('cleans up the disk-staged upload file on success', async () => {
-      const os = await import('os');
-      const pathMod = await import('path');
       const fsPromises = await import('fs/promises');
-      const tmpDir = pathMod.join(os.tmpdir(), 'one-min-ai-uploads');
+      const { UPLOAD_TMP_DIR: tmpDir } = await import('../middlewares/upload.js');
       const before = new Set();
       try {
         for (const f of await fsPromises.readdir(tmpDir)) before.add(f);

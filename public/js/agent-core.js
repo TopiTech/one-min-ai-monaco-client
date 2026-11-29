@@ -36,14 +36,14 @@ function buildAgentPromptInstructions(useWebSearch = false) {
   ].join('\n');
 }
 
-async function fetchWorkspaceFiles(apiFn, workspaceRoot) {
+async function fetchWorkspaceFiles(apiFn, workspaceRoot, signal) {
   const cacheKey = workspaceRoot || '__default__';
   const cached = _fileListCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < FILE_LIST_CACHE_TTL_MS) {
     return cached.text;
   }
   const query = workspaceRoot ? `?dir=${encodeURIComponent(workspaceRoot)}` : '';
-  const listRes = await apiFn(`/api/fs/list${query}`);
+  const listRes = await apiFn(`/api/fs/list${query}`, { signal });
   const resolvedRoot = listRes.dir || workspaceRoot || '.';
   const filesList = (listRes.items || [])
     .map((item) => `- ${item.isDirectory ? '[Dir] ' : '[File] '}${item.name}`)
@@ -140,7 +140,7 @@ async function computeHash(text) {
   return fallbackHash(text);
 }
 
-async function estimateTokensBatch(apiFn, texts) {
+async function estimateTokensBatch(apiFn, texts, signal) {
   if (!texts || texts.length === 0) return [];
   const results = new Array(texts.length).fill(0);
   const missingIndices = [];
@@ -173,6 +173,7 @@ async function estimateTokensBatch(apiFn, texts) {
       const res = await apiFn('/api/agent/tokenize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({ texts: missingTexts }),
       });
       const counts = res.counts || [];
@@ -214,7 +215,7 @@ function capAgentMessageContent(content, maxChars = MAX_AGENT_HISTORY_MESSAGE_CH
   return `${content.slice(0, headLen)}${notice}${content.slice(content.length - tailLen)}`;
 }
 
-async function trimAgentHistory(apiFn, history, t, creditSaving, maxTokens) {
+async function trimAgentHistory(apiFn, history, t, creditSaving, maxTokens, signal) {
   const limit = maxTokens === undefined ? (creditSaving ? 12000 : 40000) : maxTokens;
 
   for (let i = 0; i < history.length; i++) {
@@ -231,7 +232,7 @@ async function trimAgentHistory(apiFn, history, t, creditSaving, maxTokens) {
 
   // Batch estimate all messages in history
   const contents = history.map((h) => h.content || '');
-  const counts = await estimateTokensBatch(apiFn, contents);
+  const counts = await estimateTokensBatch(apiFn, contents, signal);
 
   // Reserve initial instruction (history[0]) and newest message (history[history.length - 1])
   // when trimming intermediate steps to prevent both goal amnesia and dropping latest tool output.
@@ -462,7 +463,7 @@ export function createAgentRuntime({
     document.dispatchEvent(new CustomEvent('editor:open-file', { detail: { path: filePath } }));
   };
 
-  const showDiffDialogEvent = (displayPath, oldContent, content) => {
+  const showDiffDialogEvent = (displayPath, oldContent, content, signal) => {
     return new Promise((resolve) => {
       document.dispatchEvent(
         new CustomEvent('editor:show-diff', {
@@ -470,6 +471,7 @@ export function createAgentRuntime({
             path: displayPath,
             oldContent,
             newContent: content,
+            signal,
             resolve,
           },
         }),
@@ -480,10 +482,10 @@ export function createAgentRuntime({
   let agentMaxContextTokens = undefined;
   let agentMaxContextTokensCreditSaving = undefined;
 
-  const trimHistory = async (history, maxTokensOverride) => {
+  const trimHistory = async (history, maxTokensOverride, signal) => {
     const limit =
       maxTokensOverride ?? (state.creditSaving ? agentMaxContextTokensCreditSaving : agentMaxContextTokens);
-    return await trimAgentHistory(api, history, t, state.creditSaving, limit);
+    return await trimAgentHistory(api, history, t, state.creditSaving, limit, signal);
   };
 
   function pruneAgentTimeline(maxSteps = 100) {
@@ -502,6 +504,12 @@ export function createAgentRuntime({
       log.scrollTop = Math.max(0, log.scrollTop - heightDelta);
     }
   }
+
+  const addTimelineStepAndPrune = (...args) => {
+    const stepId = addAgentTimelineStep(...args);
+    pruneAgentTimeline();
+    return stepId;
+  };
 
   function cleanupPendingApprovals() {
     document.querySelectorAll('.agent-step.approval').forEach((el) => el.__finalizeApproval?.());
@@ -522,7 +530,7 @@ export function createAgentRuntime({
       throw new Error(errorData?.error || errorData?.message || `HTTP ${currentRes.status}`);
     }
 
-    const approved = await showDiffDialogEvent(displayPath, oldContent, content);
+    const approved = await showDiffDialogEvent(displayPath, oldContent, content, signal);
     if (!approved) {
       return {
         success: false,
@@ -590,7 +598,9 @@ export function createAgentRuntime({
         body: JSON.stringify({ path: fullPath, diff, dryRun: true, startLine }),
       });
 
-      if (await showDiffDialogEvent(filePath, current.content, preview.newContent || current.content)) {
+      if (
+        await showDiffDialogEvent(filePath, current.content, preview.newContent || current.content, signal)
+      ) {
         const res = await api(`/api/agent/sessions/${sessionId}/diff`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -710,7 +720,7 @@ export function createAgentRuntime({
       if (contentType.includes('application/json')) {
         runRes = await runResRaw.json();
       } else {
-        const stepId = addAgentTimelineStep(
+        const stepId = addTimelineStepAndPrune(
           'action',
           `コマンド実行: ${command.split(' ')[0]}`,
           '自動承認により実行を開始します...',
@@ -772,7 +782,7 @@ export function createAgentRuntime({
               if (resContentType.includes('application/json')) {
                 res = await resRaw.json();
               } else {
-                const stepId = addAgentTimelineStep(
+                const stepId = addTimelineStepAndPrune(
                   'action',
                   `コマンド実行: ${command.split(' ')[0]}`,
                   '実行を開始します...',
@@ -790,6 +800,7 @@ export function createAgentRuntime({
       });
 
       state.agent.resolver = null;
+      cleanupPendingApprovals();
       if (approvalResult.abort || signal?.aborted) return { text: 'ABORTED', success: false, abort: true };
       if (!approvalResult.approved)
         return { text: t('cmd_reject_prefix', { reason: approvalResult.reason }), success: false };
@@ -821,7 +832,7 @@ export function createAgentRuntime({
     try {
       const workspaceRoot = dom.explorerPath.value || '';
       setAgentStatus(t('agent_status_initializing', '初期化中...'), 'thinking');
-      addAgentTimelineStep('user', '指示', initialInstruction);
+      addTimelineStepAndPrune('user', '指示', initialInstruction);
 
       if (!state.agent.sessionId) {
         try {
@@ -836,14 +847,14 @@ export function createAgentRuntime({
           });
           if (!state.agent.active || loopSignal.aborted) return;
           state.agent.sessionId = sessionData.session.id;
-          addAgentTimelineStep(
+          addTimelineStepAndPrune(
             'thought',
             'セッション開始',
             `エージェントセッションが開始されました。\nワークスペース: ${workspaceRoot}`,
           );
         } catch (e) {
           if (e?.name === 'AbortError') return;
-          addAgentTimelineStep(
+          addTimelineStepAndPrune(
             'error',
             'セッション作成失敗',
             `セッションの初期化に失敗しました: ${e.message}`,
@@ -852,7 +863,7 @@ export function createAgentRuntime({
           return;
         }
       } else {
-        addAgentTimelineStep('thought', 'セッション再開', '既存のセッションで追加指示を実行します。');
+        addTimelineStepAndPrune('thought', 'セッション再開', '既存のセッションで追加指示を実行します。');
       }
 
       const sessionId = state.agent.sessionId;
@@ -865,7 +876,7 @@ export function createAgentRuntime({
           role: 'user',
           content: `【ユーザーからの追加指示】\n${initialInstruction}`,
         });
-        await trimHistory(state.agent.history);
+        await trimHistory(state.agent.history, undefined, loopSignal);
       }
 
       let loopCount = 0;
@@ -905,7 +916,7 @@ export function createAgentRuntime({
         // after the conversation history has been trimmed.
         let workspaceFilesText;
         try {
-          workspaceFilesText = await fetchWorkspaceFiles(api, workspaceRoot);
+          workspaceFilesText = await fetchWorkspaceFiles(api, workspaceRoot, loopSignal);
         } catch {
           workspaceFilesText = `Workspace path: ${workspaceRoot}\n(Failed to fetch file list)`;
         }
@@ -992,7 +1003,7 @@ export function createAgentRuntime({
 
         const aiText = chatRes.text || '';
         if (!aiText) {
-          addAgentTimelineStep('error', t('status_error'), 'AIからの応答が空でした。');
+          addTimelineStepAndPrune('error', t('status_error'), 'AIからの応答が空でした。');
           setAgentStatus(t('status_error'), 'error');
           break;
         }
@@ -1000,11 +1011,15 @@ export function createAgentRuntime({
         const parsed = parseXMLTags(aiText);
 
         if (parsed.thought) {
-          addAgentTimelineStep('thought', '思考プロセス', parsed.thought);
+          addTimelineStepAndPrune('thought', '思考プロセス', parsed.thought);
         }
 
         if (parsed.finish) {
-          addAgentTimelineStep(
+          state.agent.history.push({
+            role: 'assistant',
+            content: capAgentMessageContent(stripSearchArtifacts(aiText)),
+          });
+          addTimelineStepAndPrune(
             'result',
             'タスク完了',
             `エージェントがタスクの完了を報告しました。\n\n要約:\n${parsed.finish}`,
@@ -1021,7 +1036,7 @@ export function createAgentRuntime({
           const paramListStr = Object.entries(params)
             .map(([k, v]) => `• ${k}: ${v}`)
             .join('\n');
-          addAgentTimelineStep('action', `ツール呼び出し: ${toolName}`, paramListStr);
+          addTimelineStepAndPrune('action', `ツール呼び出し: ${toolName}`, paramListStr);
           setAgentStatus(t('agent_status_executing') || '実行中...', 'executing');
 
           let toolResultText;
@@ -1046,7 +1061,7 @@ export function createAgentRuntime({
                 role: 'user',
                 content: capAgentMessageContent(`<tool_response>\n${result.text}\n</tool_response>`),
               });
-              await trimHistory(state.agent.history);
+              await trimHistory(state.agent.history, undefined, loopSignal);
               loopCount = Math.max(0, loopCount - 1);
               try {
                 await abortableDelay(1500, loopSignal);
@@ -1063,7 +1078,7 @@ export function createAgentRuntime({
             toolSuccess = false;
           }
 
-          addAgentTimelineStep(
+          addTimelineStepAndPrune(
             toolSuccess ? 'result' : 'error',
             `ツール結果: ${toolName}`,
             toolSuccess ? 'ツールの実行が完了しました。' : 'エラーまたはキャンセルが発生しました。',
@@ -1077,7 +1092,7 @@ export function createAgentRuntime({
             content: capAgentMessageContent(stripSearchArtifacts(aiText)),
           });
           state.agent.history.push({ role: 'user', content: feedbackMsg });
-          await trimHistory(state.agent.history);
+          await trimHistory(state.agent.history, undefined, loopSignal);
         } else {
           consecutiveParseErrors++;
           console.warn(
@@ -1092,7 +1107,7 @@ export function createAgentRuntime({
           });
           const shouldRetryRepair = consecutiveParseErrors <= Math.floor(maxParseFailures / 2);
           if (consecutiveParseErrors >= maxParseFailures) {
-            addAgentTimelineStep(
+            addTimelineStepAndPrune(
               'error',
               'パースエラー',
               `AIがフォーマットに従わない状態が ${maxParseFailures} 回連続したため、安全のためにエージェントを強制停止します。`,
@@ -1104,7 +1119,7 @@ export function createAgentRuntime({
 
           const errMsg =
             'Error: Failed to parse response. Please output valid XML (<thought> or <thinking>, <call_tool>, or <finish>) or a valid JSON object {"thought": "...", "tool": "...", "params": {...}}. Do not perform web searches or crawl URLs.';
-          addAgentTimelineStep(
+          addTimelineStepAndPrune(
             'error',
             'パース失敗',
             'AIの出力フォーマットを解析できませんでした。自動修正指示を送信します。',
@@ -1113,7 +1128,7 @@ export function createAgentRuntime({
 
           state.agent.history.push({ role: 'assistant', content: cleanedAiText });
           state.agent.history.push({ role: 'user', content: shouldRetryRepair ? repairPrompt : errMsg });
-          await trimHistory(state.agent.history);
+          await trimHistory(state.agent.history, undefined, loopSignal);
 
           if (shouldRetryRepair) {
             try {
@@ -1134,7 +1149,7 @@ export function createAgentRuntime({
       }
 
       if (loopCount >= maxLoops && state.agent.active) {
-        addAgentTimelineStep(
+        addTimelineStepAndPrune(
           'error',
           t('agent_status_limit_reached') || '制限到達',
           t('agent_status_limit_desc', { max: maxLoops }) ||

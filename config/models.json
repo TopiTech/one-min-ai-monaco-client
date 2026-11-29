@@ -556,7 +556,7 @@
       "id": "grok-4-fast-non-reasoning",
       "label": "xAI - Grok 4 Fast Non-Reasoning",
       "provider": "xAI",
-      "tags": ["reasoning", "fast"]
+      "tags": ["fast"]
     },
     {
       "id": "grok-4-0709",

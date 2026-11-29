@@ -26,13 +26,14 @@ export async function startupCleanup(tmpDir) {
 export function startPeriodicCleanup(tmpDir) {
   const intervalId = setInterval(async () => {
     try {
-      const files = await fsp.readdir(tmpDir);
+      const entries = await fsp.readdir(tmpDir, { withFileTypes: true });
       const now = Date.now();
-      for (const file of files) {
-        const filePath = path.join(tmpDir, file);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const filePath = path.join(tmpDir, entry.name);
         try {
-          const stat = await fsp.stat(filePath);
-          if (now - stat.mtimeMs > ONE_HOUR_MS) {
+          const stat = await fsp.lstat(filePath);
+          if (stat.isFile() && now - stat.mtimeMs > ONE_HOUR_MS) {
             await fsp.unlink(filePath);
           }
         } catch {

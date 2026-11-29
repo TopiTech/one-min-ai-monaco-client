@@ -13,17 +13,23 @@ export function parseWebSearchParams({ webSearch = false, numOfSite, maxWord } =
   const parsedWebSearch = Boolean(webSearch);
 
   let parsedNumOfSite;
-  if (numOfSite !== undefined && numOfSite !== '') {
+  if (numOfSite !== undefined && numOfSite !== null && numOfSite !== '') {
+    if (typeof numOfSite !== 'number' && typeof numOfSite !== 'string') {
+      throw new BadRequestError('numOfSite must be a number between 1 and 10');
+    }
     parsedNumOfSite = Number(numOfSite);
-    if (isNaN(parsedNumOfSite) || parsedNumOfSite < 1 || parsedNumOfSite > 10) {
+    if (!Number.isInteger(parsedNumOfSite) || parsedNumOfSite < 1 || parsedNumOfSite > 10) {
       throw new BadRequestError('numOfSite must be a number between 1 and 10');
     }
   }
 
   let parsedMaxWord;
-  if (maxWord !== undefined && maxWord !== '') {
+  if (maxWord !== undefined && maxWord !== null && maxWord !== '') {
+    if (typeof maxWord !== 'number' && typeof maxWord !== 'string') {
+      throw new BadRequestError('maxWord must be a number between 100 and 10000');
+    }
     parsedMaxWord = Number(maxWord);
-    if (isNaN(parsedMaxWord) || parsedMaxWord < 100 || parsedMaxWord > 10000) {
+    if (!Number.isInteger(parsedMaxWord) || parsedMaxWord < 100 || parsedMaxWord > 10000) {
       throw new BadRequestError('maxWord must be a number between 100 and 10000');
     }
   }
@@ -83,8 +89,7 @@ export function buildCodePayload({ prompt, model, webSearch, parsedNumOfSite, pa
  */
 export function cleanOutsideStructuralTags(text, cleanFn) {
   if (typeof text !== 'string' || typeof cleanFn !== 'function') return text;
-  const pattern =
-    /<(?:call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/(?:call_tool|tool_call|finish|artifact)>/g;
+  const pattern = /<(call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/\1>/g;
   const matches = [...text.matchAll(pattern)];
   if (matches.length === 0) return cleanFn(text);
   let out = '';
@@ -137,11 +142,20 @@ export function stripSearchArtifacts(text) {
     // 2. Remove crawl / browsing / search status lines (URL-anchored)
     cleaned = stripCrawlStatusLines(cleaned);
 
-    // 3. Remove leading search result blocks
-    cleaned = cleaned.replace(
-      /^(?:[\s\S]*?(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+[\s\S]*?)(?=(?:<(?:thought|thinking|think|call_tool|tool_call|finish|artifact)\b|```(?:json|xml)?|\{\s*["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|action|finish)))/i,
-      '',
+    // 3. Remove leading search result blocks (linear index scan to avoid quadratic backtracking)
+    const markerMatch = cleaned.match(
+      /<(?:thought|thinking|think|call_tool|tool_call|finish|artifact)\b|```(?:json|xml)?|\{\s*["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|action|finish)/i,
     );
+    if (markerMatch && typeof markerMatch.index === 'number' && markerMatch.index > 0) {
+      const prefix = cleaned.slice(0, markerMatch.index);
+      if (
+        /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i.test(
+          prefix,
+        )
+      ) {
+        cleaned = cleaned.slice(markerMatch.index);
+      }
+    }
 
     return cleaned;
   };

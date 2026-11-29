@@ -116,16 +116,14 @@ async function resolveOneForAllReferenceImages(entry, rawRefs, options) {
       max: mapped.targets.max,
     });
   }
-  const resolved = [];
-  for (const reference of list) {
-    resolved.push(
-      await ensureOneForAllFileReference(reference, {
+  return Promise.all(
+    list.map((reference) =>
+      ensureOneForAllFileReference(reference, {
         title: buildOneForAllTitle(prompt, 'Reference Image'),
         signal,
       }),
-    );
-  }
-  return resolved;
+    ),
+  );
 }
 
 function buildOneForAllSubmitResponse(data, selectedModel, kind) {
@@ -472,7 +470,9 @@ export const oneForAllProvider = {
   }) {
     const selectedModel = model || serverConfig.defaultImageModel1ForAll;
     const effectiveParams = mergeDefined({ num_outputs, aspect_ratio, size, output_format }, params);
-    const referenceImages = await resolveOneForAllReferenceImages(entry, effectiveParams.referenceImages, {
+    const rawReferenceImages = effectiveParams.referenceImages ?? effectiveParams.reference_images;
+    delete effectiveParams.reference_images;
+    const referenceImages = await resolveOneForAllReferenceImages(entry, rawReferenceImages, {
       prompt,
       model: selectedModel,
       signal,
@@ -580,7 +580,9 @@ export const oneForAllProvider = {
       signal,
     });
     const effectiveParams = { ...params };
-    const referenceImages = await resolveOneForAllReferenceImages(entry, params.referenceImages, {
+    const rawReferenceImages = effectiveParams.referenceImages ?? effectiveParams.reference_images;
+    delete effectiveParams.reference_images;
+    const referenceImages = await resolveOneForAllReferenceImages(entry, rawReferenceImages, {
       prompt,
       model: selectedModel,
       signal,

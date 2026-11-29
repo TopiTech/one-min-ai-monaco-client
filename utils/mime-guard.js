@@ -34,10 +34,18 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
   }
 
   const hex = buffer.toString('hex', 0, 8).toUpperCase();
+  const isTextLikeMime =
+    mime.startsWith('text/') ||
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    mime === 'application/javascript';
 
   // S-4 Fix: Regardless of the declared MIME type, block dangerous binary executable signatures
   // (MZ for PE/COFF, ELF) to prevent executing malicious binaries disguised as allowed formats.
-  const isPE = hex.startsWith('4D5A'); // MZ header (Windows executable)
+  // For text-like MIME types, only treat MZ as executable if the buffer isn't plain valid text
+  // (handled below via NUL-byte, UTF-8, and control-character checks) so legitimate text files
+  // starting with the letters "MZ" are not falsely rejected.
+  const isPE = !isTextLikeMime && hex.startsWith('4D5A'); // MZ header (Windows executable)
   const isELF = hex.startsWith('7F454C46'); // ELF header (Linux executable)
   if (isPE || isELF) {
     return false;
@@ -46,18 +54,13 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
   // Text types: Validate the buffer decodes as UTF-8 (or 7-bit ASCII)
   // and contains no null bytes. This prevents uploading polyglot binaries
   // (e.g. PDF/PE) disguised as text.
-  if (
-    mime.startsWith('text/') ||
-    mime === 'application/json' ||
-    mime === 'application/xml' ||
-    mime === 'application/javascript'
-  ) {
+  if (isTextLikeMime) {
     if (buffer.includes(0x00)) return false;
     try {
       const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
       // Reject control characters that are not whitespace (\t \n \r \f \v).
       // eslint-disable-next-line no-control-regex
-      if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(decoded)) return false;
+      if (/[\x00-\x08\x0e-\x1f]/.test(decoded)) return false;
       return true;
     } catch {
       return false;
@@ -156,7 +159,11 @@ export function detectBinaryContent(buffer) {
     headHex.startsWith('FFFB') ||
     headHex.startsWith('FFF3') || // MP3 frame sync variants
     (headHex.startsWith('52494646') && buffer.toString('latin1', 8, 12) === 'WAVE') || // WAV
-    headHex.startsWith('4D5A') || // PE executable
+    (headHex.startsWith('4D5A') &&
+      (buffer.length <= 2 ||
+        buffer
+          .subarray(0, Math.min(buffer.length, 64))
+          .some((b) => b < 0x09 || (b > 0x0d && b < 0x20) || b === 0x7f))) || // PE executable
     headHex.startsWith('7F454C46') || // ELF executable
     headAscii.startsWith('%PDF-');
 

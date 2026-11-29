@@ -499,9 +499,18 @@ function openModelPicker(btn, type) {
 
   const dropdown = document.getElementById('modelPickerDropdown');
   const search = document.getElementById('modelPickerSearch');
+  const scopedTabs = document.querySelectorAll('#modelPickerTabs .picker-tab');
+  const dropdownTabs = scopedTabs.length > 0 ? scopedTabs : dropdown.querySelectorAll?.('.picker-tab');
+  const pickerTabs =
+    dropdownTabs && dropdownTabs.length > 0
+      ? dropdownTabs
+      : Array.from(document.querySelectorAll('.picker-tab')).filter(
+          (tab) =>
+            !tab.closest?.('#mediaModeTabs') && !tab.dataset?.mediaMode && !tab.id?.startsWith('mediaTab'),
+        );
 
   // Reset tabs
-  document.querySelectorAll('.picker-tab').forEach((tab) => {
+  pickerTabs.forEach((tab) => {
     const isActive = tab.dataset.tag === 'all';
     tab.classList.toggle('active', isActive);
     tab.setAttribute('aria-selected', String(isActive));
@@ -563,9 +572,9 @@ function openModelPicker(btn, type) {
   // Attach tab click handlers via capsuled function references
   _tabHandlers.forEach((h) => h.remove());
   _tabHandlers = [];
-  document.querySelectorAll('.picker-tab').forEach((tab) => {
+  pickerTabs.forEach((tab) => {
     const handler = () => {
-      document.querySelectorAll('.picker-tab').forEach((t) => {
+      pickerTabs.forEach((t) => {
         t.classList.remove('active');
         t.setAttribute('aria-selected', 'false');
       });

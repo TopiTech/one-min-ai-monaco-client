@@ -4,7 +4,6 @@ import { t } from './i18n.js';
 
 export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks = {}) {
   let _currentDir = null;
-  let _allNodes = []; // flat list for search
   let _visibleNodesCache = null;
   let _loadSeq = 0;
 
@@ -249,7 +248,6 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       _currentDir = data.dir;
       dom.explorerPath.value = data.dir;
       tree.textContent = '';
-      _allNodes = [];
       await renderTreeNodes(data.items, tree, 0);
       if (loadSeq !== _loadSeq) return;
       const activeQuery = document.getElementById('fileSearchInput')?.value?.trim().toLowerCase();
@@ -330,7 +328,6 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       node.appendChild(name);
 
       container.appendChild(node);
-      _allNodes.push(node);
 
       // Right-click context menu
       node.addEventListener('contextmenu', (e) => {
@@ -368,12 +365,15 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
             toggle.classList.add('expanded');
             if (childrenContainer.childElementCount === 0) {
               isLoadingDir = true;
+              const seq = _loadSeq;
               try {
                 const res = await api(`/api/fs/list?dir=${encodeURIComponent(item.path)}`);
+                if (seq !== _loadSeq || childrenContainer.isConnected === false) return;
                 await renderTreeNodes(res.items, childrenContainer, depth + 1);
                 const q = document.getElementById('fileSearchInput')?.value?.trim().toLowerCase();
                 if (q) _applyFilter(q);
               } catch (err) {
+                if (seq !== _loadSeq || childrenContainer.isConnected === false) return;
                 console.error(err);
                 node.classList.remove('expanded');
                 node.setAttribute('aria-expanded', 'false');

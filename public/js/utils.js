@@ -167,8 +167,7 @@ export const PARSE_LIMITS = Object.freeze({
  */
 export function cleanOutsideStructuralTags(text, cleanFn) {
   if (typeof text !== 'string' || typeof cleanFn !== 'function') return text;
-  const pattern =
-    /<(?:call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/(?:call_tool|tool_call|finish|artifact)>/g;
+  const pattern = /<(call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/\1>/g;
   const matches = [...text.matchAll(pattern)];
   if (matches.length === 0) return cleanFn(text);
   let out = '';
@@ -219,11 +218,20 @@ export function stripSearchArtifacts(text) {
     // 2. Remove crawl / browsing / search status lines (URL-anchored)
     cleaned = stripCrawlStatusLines(cleaned);
 
-    // 3. Remove leading search result blocks
-    cleaned = cleaned.replace(
-      /^(?:[\s\S]*?(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+[\s\S]*?)(?=(?:<(?:thought|thinking|think|call_tool|tool_call|finish|artifact)\b|```(?:json|xml)?|\{\s*["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|action|finish)))/i,
-      '',
+    // 3. Remove leading search result blocks (linear index scan to avoid quadratic backtracking)
+    const markerMatch = cleaned.match(
+      /<(?:thought|thinking|think|call_tool|tool_call|finish|artifact)\b|```(?:json|xml)?|\{\s*["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|action|finish)/i,
     );
+    if (markerMatch && typeof markerMatch.index === 'number' && markerMatch.index > 0) {
+      const prefix = cleaned.slice(0, markerMatch.index);
+      if (
+        /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i.test(
+          prefix,
+        )
+      ) {
+        cleaned = cleaned.slice(markerMatch.index);
+      }
+    }
 
     return cleaned;
   };
@@ -609,7 +617,19 @@ export function parseXMLTags(text) {
   // Custom simple parsing to prevent ReDoS on huge unclosed tags
   const lowerText = normalizedText.toLowerCase();
   const findTag = (tagStr) => {
-    const startIdx = lowerText.indexOf(`<${tagStr}`);
+    const prefix = `<${tagStr}`;
+    let searchFrom = 0;
+    let startIdx = -1;
+    while (searchFrom < lowerText.length) {
+      const idx = lowerText.indexOf(prefix, searchFrom);
+      if (idx === -1) return null;
+      const boundaryChar = lowerText[idx + prefix.length];
+      if (boundaryChar && /[\s>/]/.test(boundaryChar)) {
+        startIdx = idx;
+        break;
+      }
+      searchFrom = idx + prefix.length;
+    }
     if (startIdx === -1) return null;
     // Find the end of the start tag
     let endOfStartIdx = lowerText.indexOf('>', startIdx);

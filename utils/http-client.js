@@ -2,6 +2,9 @@ import { serverConfig } from '../config/server.js';
 import logger from './logger.js';
 import { sanitizeLogText, sanitizePayload } from './sanitize.js';
 import { HttpError } from './errors.js';
+import { readBoundedResponseText } from './sse.js';
+
+const MAX_RESPONSE_TEXT_BYTES = 50 * 1024 * 1024;
 
 export const RETRYABLE_NETWORK_CODES = new Set([
   'ECONNRESET',
@@ -76,7 +79,7 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = serverConf
         err.name = 'AbortError';
         throw err;
       }
-      throw new HttpError(408, `Request timeout after ${effectiveTimeoutMs}ms`);
+      throw new HttpError(408, `Request timeout after ${effectiveTimeoutMs}ms`, 'REQUEST_TIMEOUT');
     }
     throw error;
   }
@@ -164,13 +167,36 @@ export function isPendingStatusResponse(data) {
   return PENDING_STATUSES.has(String(status).toUpperCase());
 }
 
+async function readSafeResponseText(response) {
+  if (typeof response?.body?.getReader === 'function') {
+    const { text, truncated } = await readBoundedResponseText(response, MAX_RESPONSE_TEXT_BYTES);
+    if (truncated) {
+      throw new HttpError(
+        502,
+        `Upstream response exceeded maximum buffered size (${MAX_RESPONSE_TEXT_BYTES} bytes)`,
+        'UPSTREAM_RESPONSE_TOO_LARGE',
+      );
+    }
+    return text;
+  }
+  const text = await response.text();
+  if (typeof text === 'string' && text.length > MAX_RESPONSE_TEXT_BYTES) {
+    throw new HttpError(
+      502,
+      `Upstream response exceeded maximum buffered size (${MAX_RESPONSE_TEXT_BYTES} bytes)`,
+      'UPSTREAM_RESPONSE_TOO_LARGE',
+    );
+  }
+  return text;
+}
+
 export async function parseResponsePayloadWithInfo(response) {
-  if (!response || typeof response.text !== 'function') {
+  if (!response || (typeof response.text !== 'function' && typeof response.body?.getReader !== 'function')) {
     return { payload: {}, jsonParseError: null, rawText: '' };
   }
   let text;
   try {
-    text = await response.text();
+    text = await readSafeResponseText(response);
   } catch (err) {
     return { payload: {}, jsonParseError: err, rawText: '' };
   }
@@ -342,7 +368,7 @@ export function createHttpClient({
             );
           }
         }
-        return { text: await response.text() };
+        return { text: await readSafeResponseText(response) };
       } catch (error) {
         lastError = error;
         const err = /** @type {any} */ (lastError);
@@ -353,11 +379,18 @@ export function createHttpClient({
             safeDefineProperty(err, 'code', rawCode || 'UPSTREAM_NETWORK_ERROR');
           }
         }
-        if (error?.code === 'UPSTREAM_INVALID_JSON') throw error;
+        if (error?.code === 'UPSTREAM_INVALID_JSON' || error?.code === 'UPSTREAM_RESPONSE_TOO_LARGE') {
+          throw error;
+        }
         const networkCode = error && typeof error === 'object' ? error.code || error.cause?.code : undefined;
         const isRetryableNetworkError = Boolean(networkCode && RETRYABLE_NETWORK_CODES.has(networkCode));
+        const isRetryableTimeout = error?.status === 408 && idempotent;
         const isNonRetryableHttpError =
-          error?.status && error.status >= 400 && error.status < 500 && error.status !== 429;
+          error?.status &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 429 &&
+          !isRetryableTimeout;
         if (isNonRetryableHttpError && !isRetryableNetworkError) throw error;
         if (attempt < effectiveRetries) {
           scheduledRetryDelay = exponentialRetryDelay(attempt);

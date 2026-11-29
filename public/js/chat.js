@@ -214,6 +214,7 @@ export function createChatManager(dom, state) {
       removeButton.type = 'button';
       removeButton.className = 'remove-attachment';
       removeButton.dataset.index = index;
+      removeButton.disabled = Boolean(state.chat.abortController);
       removeButton.setAttribute('aria-label', t('remove_attachment') || 'Remove attachment');
       removeButton.textContent = '\u00d7';
 
@@ -255,14 +256,18 @@ export function createChatManager(dom, state) {
 
     container.querySelectorAll('.remove-attachment').forEach((btn) => {
       btn.onclick = () => {
+        if (state.chat.abortController) return;
         const idx = parseInt(btn.dataset.index, 10);
         const attachments = state.chat.attachments;
-        if (attachments[idx].previewUrl) URL.revokeObjectURL(attachments[idx].previewUrl);
+        if (attachments[idx]?.previewUrl) URL.revokeObjectURL(attachments[idx].previewUrl);
         attachments.splice(idx, 1);
         updateAttachmentPreview();
       };
     });
 
+    if (dom.attachImageBtn) {
+      dom.attachImageBtn.disabled = Boolean(state.chat.abortController);
+    }
     updateSendButton();
   }
 
@@ -356,16 +361,35 @@ export function createChatManager(dom, state) {
     const attachments = state.chat.attachments;
     if (!prompt && attachments.length === 0) return;
 
+    const provider = getActiveProvider();
+    if (provider === '1forall' && attachments.length > 0) {
+      toast.error(t('provider_feature_unsupported', { provider: '1forall.ai' }));
+      return;
+    }
+
     const sendBtn = dom.sendChatBtn;
     const abortBtn = dom.abortChatBtn;
     sendBtn.disabled = true;
     sendBtn.classList.add('u-hidden');
     abortBtn.classList.add('is-shown');
+    if (dom.attachImageBtn) dom.attachImageBtn.disabled = true;
 
     const abortController = new AbortController();
     state.chat.abortController = abortController;
+    updateAttachmentPreview();
 
-    const imagePreviews = attachments.filter((att) => att.previewUrl).map((att) => ({ url: att.previewUrl }));
+    const imagePreviews = attachments
+      .filter((att) => att.previewUrl)
+      .map((att) => {
+        if (att.file && typeof URL?.createObjectURL === 'function') {
+          try {
+            return { url: URL.createObjectURL(att.file) };
+          } catch {
+            // Fall back to existing previewUrl for mock attachment objects
+          }
+        }
+        return { url: att.previewUrl };
+      });
     addMsg('user', prompt || t('chat_image_only'), imagePreviews);
     dom.chatPrompt.value = '';
     dom.chatPrompt.style.height = '';
@@ -404,13 +428,9 @@ export function createChatManager(dom, state) {
     // sent message and discarded files the user never sent.
     let requestStarted = false;
 
-    const provider = getActiveProvider();
     try {
       let requestPayload;
       if (provider === '1forall') {
-        if (attachments.length > 0) {
-          throw new Error(t('provider_feature_unsupported', { provider: '1forall.ai' }));
-        }
         const history = Array.isArray(state.chat.history) ? state.chat.history : [];
         requestPayload = {
           provider: '1forall',
@@ -776,7 +796,9 @@ export function createChatManager(dom, state) {
       const remaining = [];
       state.chat.attachments.forEach((att) => {
         if (requestStarted && att.assetKey && fullText && fullText !== t('chat_empty_response')) {
-          // Sent attachments keep their rendered blob preview until pruned from #chatLog.
+          if (att.previewUrl && typeof URL?.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(att.previewUrl);
+          }
         } else {
           remaining.push(att);
         }
@@ -791,7 +813,6 @@ export function createChatManager(dom, state) {
   function abortChat() {
     if (state.chat.abortController) {
       state.chat.abortController.abort();
-      state.chat.abortController = null;
     }
   }
 

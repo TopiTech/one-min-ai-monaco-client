@@ -33,7 +33,7 @@ import {
 import { countTokensMultiple } from '../utils/tokenizer.js';
 import { validateCodeSyntax, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors.js';
-import { optionalNumberInput } from './ai/utils.js';
+import { bindRequestAbortSignal, optionalNumberInput } from './ai/utils.js';
 
 const sessionCreateSchema = z.object({
   id: z
@@ -163,10 +163,11 @@ const sessionLock = new SessionLock();
  */
 async function beginSessionCommand(session) {
   return sessionLock.acquire(session.id, async () => {
-    if (session.status === 'running') return false;
+    if (sessions.get(session.id) !== session) return 'missing';
+    if (session.status === 'running') return 'conflict';
     session.status = 'running';
     session.runningSince = Date.now();
-    return true;
+    return 'ok';
   });
 }
 
@@ -640,20 +641,33 @@ router.post('/sessions', async (req, res, next) => {
       if (sessions.size >= maxSessions) {
         // M-5: Never evict a session that is actively running a command —
         // killing it would orphan the spawned child process. Prefer evicting
-        // the oldest idle/non-running session instead.
-        const evictableEntries = Array.from(sessions.entries()).filter(([, s]) => s.status !== 'running');
-        if (evictableEntries.length === 0) {
+        // the oldest idle/non-running session instead, locking each candidate
+        // before deleting so eviction cannot race with command start.
+        const evictableCandidates = Array.from(sessions.entries())
+          .filter(([, s]) => s.status !== 'running')
+          .sort((a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt);
+        let evicted = false;
+        for (const [candidateId, candidateSession] of evictableCandidates) {
+          const didEvict = await sessionLock.acquire(candidateId, async () => {
+            if (sessions.get(candidateId) !== candidateSession || candidateSession.status === 'running') {
+              return false;
+            }
+            sessions.delete(candidateId);
+            evictedPending = purgePendingCommandsForSession(candidateId);
+            return true;
+          });
+          if (didEvict) {
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) {
           return {
             errorStatus: 503,
             error:
               'Maximum concurrent sessions reached and all sessions are currently running. Try again later.',
           };
         }
-        const oldestId = evictableEntries.reduce((a, b) =>
-          a[1].lastAccessedAt < b[1].lastAccessedAt ? a : b,
-        )[0];
-        sessions.delete(oldestId);
-        evictedPending = purgePendingCommandsForSession(oldestId);
       }
 
       sessions.set(sessionId, session);
@@ -801,7 +815,11 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       });
     }
 
-    if (!(await beginSessionCommand(session))) {
+    const beginState = await beginSessionCommand(session);
+    if (beginState === 'missing') {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    if (beginState !== 'ok') {
       return res.status(409).json({ error: 'A command is already running in this session.' });
     }
     logger.info(`Executing command (auto-approved or bypass-auth)`, {
@@ -809,6 +827,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       command: command.split(/\s+/)[0],
     });
 
+    const requestAbort = bindRequestAbortSignal(res);
     let result;
     try {
       let onOutput = null;
@@ -830,6 +849,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
         cwd: workingDir,
         timeoutMs: timeoutMs || serverConfig.commandTimeoutMs,
         onOutput,
+        signal: requestAbort.signal,
       });
     } catch (err) {
       if (isStream && res.headersSent) {
@@ -842,6 +862,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       }
       throw err;
     } finally {
+      requestAbort.cleanup();
       session.status = 'idle';
       delete session.runningSince;
     }
@@ -905,6 +926,9 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
 
     const isStream = req.query.stream === 'true';
     const outcome = await sessionLock.acquire(session.id, async () => {
+      if (sessions.get(session.id) !== session) {
+        return { errorStatus: 404, error: 'Session not found' };
+      }
       const pending = pendingCommands.get(approvalToken);
       if (!pending) {
         return { errorStatus: 400, error: 'Invalid or expired approval token' };
@@ -967,6 +991,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       command: pending.command.split(/\s+/)[0],
     });
 
+    const requestAbort = bindRequestAbortSignal(res);
     let result;
     try {
       let onOutput = null;
@@ -988,6 +1013,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
         cwd: validatedWorkingDir,
         timeoutMs: timeoutMs || serverConfig.commandTimeoutMs,
         onOutput,
+        signal: requestAbort.signal,
       });
     } catch (err) {
       if (isStream && res.headersSent) {
@@ -1000,6 +1026,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       }
       throw err;
     } finally {
+      requestAbort.cleanup();
       session.status = 'idle';
       delete session.runningSince;
     }
@@ -1114,6 +1141,9 @@ router.post('/sessions/:id/files', async (req, res, next) => {
     const { path: filePath, content } = resultBody.data;
 
     const realPath = await sessionLock.acquire(session.id, async () => {
+      if (sessions.get(session.id) !== session) {
+        throw new NotFoundError('Session not found');
+      }
       const resolvedPath = validatePath(resolveAgentPath(filePath, session.cwd), { resolveSymlinks: false });
       assertNotWriteProtectedPath(resolvedPath);
 
@@ -1206,7 +1236,9 @@ async function searchWithRg(dir, query, maxResults) {
       activeSearchProcesses.delete(child);
       resolve(value);
     };
+    let timedOut = false;
     const searchTimeoutId = setTimeout(() => {
+      timedOut = true;
       killProcessTree(child, false);
       forceKillTimeoutId = setTimeout(() => {
         if (child.exitCode === null) {
@@ -1269,8 +1301,8 @@ async function searchWithRg(dir, query, maxResults) {
     });
 
     child.on('close', (code) => {
-      // code 1 means "no matches" in ripgrep, which is a successful result.
-      if (code !== 0 && code !== 1 && !stopped) {
+      // code 1 means "no matches" in ripgrep, which is a successful result unless timed out.
+      if (timedOut || (code !== 0 && code !== 1 && !stopped)) {
         sawError = true;
       }
       if (sawError) {
@@ -1692,6 +1724,12 @@ router.get('/sessions/:id/outline', async (req, res, next) => {
     if (stat.size > serverConfig.agentMaxReadSize) {
       return res.status(413).json({ error: 'File size exceeds maximum read size' });
     }
+    if (stat.size > 0) {
+      const head = await readHeadBytes(realPath, 8192);
+      if (detectBinaryContent(head)) {
+        return res.status(400).json({ error: 'Cannot extract outline from binary files.' });
+      }
+    }
 
     const content = await fs.readFile(realPath, 'utf-8');
     const ext = path.extname(realPath).replace('.', '');
@@ -1816,6 +1854,9 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
     const { path: filePath, diff, dryRun } = resultBody.data;
 
     const responsePayload = await sessionLock.acquire(session.id, async () => {
+      if (sessions.get(session.id) !== session) {
+        return { status: 404, body: { error: 'Session not found' } };
+      }
       const agentPath = resolveAgentPath(filePath, session.cwd);
       const resolvedPath = validatePath(agentPath, { resolveSymlinks: false });
       assertNotWriteProtectedPath(resolvedPath);
@@ -1847,6 +1888,12 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
             error: `File size (${stat.size} bytes) exceeds maximum read size (${serverConfig.agentMaxReadSize} bytes)`,
           },
         };
+      }
+      if (stat.size > 0) {
+        const head = await readHeadBytes(realPath, 8192);
+        if (detectBinaryContent(head)) {
+          return { status: 400, body: { error: 'Cannot apply text diff to binary files.' } };
+        }
       }
 
       const content = await fs.readFile(realPath, 'utf-8');
@@ -1982,29 +2029,42 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
           let bestIndex = -1;
           let bestScore = 0;
 
-          const computeLineSimilarity = (s1, s2) => {
-            if (s1 === s2) return 1.0;
-            if (!s1 || !s2) return 0;
-            if (s1.includes(s2) || s2.includes(s1)) return 0.8;
-            const t1 = s1.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
-            const t2 = s2.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
-            if (t1.length === 0 || t2.length === 0) return 0;
-            const set2 = new Set(t2);
-            let matches = 0;
-            for (const t of t1) {
-              if (set2.has(t)) matches++;
-            }
-            return matches / Math.max(t1.length, t2.length);
-          };
+          const MAX_HINT_OPERATIONS = 500_000;
+          const scanOperations = Math.max(0, fileLines.length - searchLines.length + 1) * searchLines.length;
+          if (scanOperations <= MAX_HINT_OPERATIONS) {
+            const tokenizeLine = (s) => s.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
+            const fileTokens = cleanFileLines.map(tokenizeLine);
+            const searchTokens = cleanSearchLines.map((s) => {
+              const tokens = tokenizeLine(s);
+              return { tokens, set: new Set(tokens) };
+            });
 
-          for (let i = 0; i <= fileLines.length - searchLines.length; i++) {
-            let score = 0;
-            for (let j = 0; j < searchLines.length; j++) {
-              score += computeLineSimilarity(cleanFileLines[i + j], cleanSearchLines[j]);
-            }
-            if (score > bestScore) {
-              bestScore = score;
-              bestIndex = i;
+            const computeLineSimilarity = (s1, t1, s2, searchEntry) => {
+              if (s1 === s2) return 1.0;
+              if (!s1 || !s2) return 0;
+              if (s1.includes(s2) || s2.includes(s1)) return 0.8;
+              if (t1.length === 0 || searchEntry.tokens.length === 0) return 0;
+              let matches = 0;
+              for (const t of t1) {
+                if (searchEntry.set.has(t)) matches++;
+              }
+              return matches / Math.max(t1.length, searchEntry.tokens.length);
+            };
+
+            for (let i = 0; i <= fileLines.length - searchLines.length; i++) {
+              let score = 0;
+              for (let j = 0; j < searchLines.length; j++) {
+                score += computeLineSimilarity(
+                  cleanFileLines[i + j],
+                  fileTokens[i + j],
+                  cleanSearchLines[j],
+                  searchTokens[j],
+                );
+              }
+              if (score > bestScore) {
+                bestScore = score;
+                bestIndex = i;
+              }
             }
           }
 
@@ -2156,13 +2216,18 @@ router.delete('/sessions/all', async (req, res, next) => {
     // would orphan the spawned child processes and confuse the client.
     let clearedCount = 0;
     let skippedRunning = 0;
-    for (const [id, session] of sessions) {
-      if (session.status === 'running') {
-        skippedRunning++;
-      } else {
-        sessions.delete(id);
-        clearedCount++;
-      }
+    const sessionIds = Array.from(sessions.keys());
+    for (const id of sessionIds) {
+      await sessionLock.acquire(id, async () => {
+        const session = sessions.get(id);
+        if (!session) return;
+        if (session.status === 'running') {
+          skippedRunning++;
+        } else {
+          sessions.delete(id);
+          clearedCount++;
+        }
+      });
     }
     // Clear pending commands, but preserve those belonging to running sessions
     // so their approval tokens remain valid after the session is re-accessed.
@@ -2195,6 +2260,9 @@ router.delete('/sessions/:id', async (req, res, next) => {
     if (!session) return;
 
     const result = await sessionLock.acquire(session.id, async () => {
+      if (sessions.get(session.id) !== session) {
+        return { status: 404, body: { error: 'Session not found' } };
+      }
       if (session.status === 'running') {
         return { status: 409, body: { error: 'Cannot delete a running session' } };
       }

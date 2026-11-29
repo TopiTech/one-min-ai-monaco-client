@@ -18,6 +18,7 @@
  * this file stays a faithful transcription of the upstream docs.
  */
 import fs from 'fs/promises';
+import { realpathSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -104,8 +105,9 @@ function slugToModelGuess(slug) {
  * Other tables on the page (quality options, size constraints, ...) are
  * descriptive and must not be mistaken for the request shape.
  */
-function extractParameterTables(html) {
+export function extractParameterTables(html) {
   const rows = [];
+  const seenNames = new Set();
   const tableRe = /<table>([\s\S]*?)<\/table>/gi;
   let tableMatch;
   while ((tableMatch = tableRe.exec(html)) !== null) {
@@ -122,9 +124,18 @@ function extractParameterTables(html) {
     for (const rowMatch of body.matchAll(/<tr>([\s\S]*?)<\/tr>/gi)) {
       const cells = [...rowMatch[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]);
       if (cells.length < 2) continue;
+      const name = stripTags(cells[0]);
+      // Skip decorative/range sub-rows (e.g. "1-10", "1024 x 1024") that are not valid JSON parameter keys
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || seenNames.has(name)) continue;
+      seenNames.add(name);
+
+      let type = stripTags(cells[1]);
+      if (/^bool(?:ean)?$/i.test(type) || name === 'go_fast') {
+        type = 'boolean';
+      }
       rows.push({
-        name: stripTags(cells[0]),
-        type: stripTags(cells[1]),
+        name,
+        type,
         required: /^yes$/i.test(stripTags(cells[2] || '')),
         description: stripTags(cells[3] || ''),
         defaultValue: cells[4] === undefined ? undefined : stripTags(cells[4]),
@@ -164,10 +175,13 @@ function extractFeatureType(html, family) {
 }
 
 /** Pulls "(1-10)", "(15-50)", "(0-100, higher = better quality)" style hints. */
-function extractNumericRange(description) {
+export function extractNumericRange(description) {
   const match = String(description).match(/\((\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)/);
   if (!match) return null;
-  return { min: Number(match[1]), max: Number(match[2]) };
+  const min = Number(match[1]);
+  const max = Number(match[2]);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return null;
+  return { min, max };
 }
 
 async function fetchText(url, attempt = 1) {
@@ -207,7 +221,11 @@ async function mapWithConcurrency(items, limit, worker) {
 }
 
 async function listDocPages() {
-  const sitemap = await fetchText(SITEMAP_URL);
+  return listDocPagesWithFetcher(fetchText);
+}
+
+async function listDocPagesWithFetcher(fetchPage) {
+  const sitemap = await fetchPage(SITEMAP_URL);
   const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim());
   return urls
     .filter((url) => url.includes(PAGE_PATH_PREFIX))
@@ -219,10 +237,30 @@ async function listDocPages() {
     .filter((entry) => entry.family && entry.page && FAMILY_FEATURE_MAP[entry.family]);
 }
 
-function toParam(entry) {
+function sanitizeDefaultValue(rawValue, type) {
+  if (rawValue === undefined || rawValue === null) return undefined;
+  let cleaned = String(rawValue).trim();
+  while (/^(['"])(.*)\1$/.test(cleaned)) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned || cleaned === '-') return undefined;
+  const lowerType = String(type || '').toLowerCase();
+  if (lowerType === 'number' || lowerType === 'integer' || lowerType === 'float') {
+    if (!Number.isFinite(Number(cleaned))) return undefined;
+  }
+  if (lowerType === 'boolean') {
+    if (/^(true|false)$/i.test(cleaned)) return cleaned.toLowerCase();
+    return undefined;
+  }
+  return cleaned;
+}
+
+export function toParam(entry) {
+  const normalizedType =
+    /^bool(?:ean)?$/i.test(entry.type || '') || entry.name === 'go_fast' ? 'boolean' : entry.type || 'string';
   const param = {
     name: entry.name,
-    type: entry.type || 'string',
+    type: normalizedType,
     required: entry.required,
   };
   const range = extractNumericRange(entry.description);
@@ -230,8 +268,9 @@ function toParam(entry) {
     param.min = range.min;
     param.max = range.max;
   }
-  if (entry.defaultValue && entry.defaultValue !== '-' && entry.defaultValue !== '') {
-    param.default = entry.defaultValue;
+  const normalizedDefault = sanitizeDefaultValue(entry.defaultValue, normalizedType);
+  if (normalizedDefault !== undefined) {
+    param.default = normalizedDefault;
   }
   if (entry.description) {
     param.description = entry.description;
@@ -239,8 +278,8 @@ function toParam(entry) {
   return param;
 }
 
-async function buildSpec({ verbose = false } = {}) {
-  const pages = await listDocPages();
+export async function buildSpec({ verbose = false, fetchPage = fetchText } = {}) {
+  const pages = await (fetchPage === fetchText ? listDocPages() : listDocPagesWithFetcher(fetchPage));
   if (verbose) console.log(`Found ${pages.length} documentation pages`);
   if (pages.length === 0) {
     throw new Error('No ai-for-image pages were found in the docs sitemap');
@@ -250,7 +289,7 @@ async function buildSpec({ verbose = false } = {}) {
   const skipped = [];
   const parsed = await mapWithConcurrency(pages, FETCH_CONCURRENCY, async (entry) => {
     try {
-      const html = await fetchText(entry.url);
+      const html = await fetchPage(entry.url);
       const feature = extractFeatureType(html, entry.family);
       if (!feature) {
         throw new Error('feature type not detected');
@@ -286,8 +325,8 @@ async function buildSpec({ verbose = false } = {}) {
       duplicates.push({
         feature: result.feature,
         model: result.model,
-        kept: bucket[result.model].source,
-        ignored: result.url,
+        kept: result.url,
+        ignored: bucket[result.model].source,
       });
     }
     // Later duplicates win: docs sometimes publish one page per alias.
@@ -386,7 +425,24 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exitCode = 1;
-});
+function safeRealpath(targetPath) {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const entry = safeRealpath(process.argv[1]);
+  const self = safeRealpath(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+})();
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}

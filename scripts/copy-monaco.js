@@ -66,7 +66,15 @@ if (hasCurrentCopy()) {
 const staging = join(projectRoot, 'public', `.vs-staging-${process.pid}`);
 
 function discard(dirPath) {
-  rmSync(dirPath, { recursive: true, force: true });
+  rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+function safeDiscard(dirPath) {
+  try {
+    discard(dirPath);
+  } catch (cleanupErr) {
+    console.warn(`Warning: failed to clean up ${dirPath}:`, cleanupErr.message);
+  }
 }
 
 try {
@@ -76,13 +84,13 @@ try {
   discard(dest);
   renameSync(staging, dest);
 } catch (err) {
-  discard(staging);
+  safeDiscard(staging);
   if (hasCurrentCopy()) {
     // Another process finished a valid copy while this one was staging.
     console.log(`Monaco Editor ${monacoVersion} assets were installed concurrently, skipping copy.`);
     process.exit(0);
   }
-  discard(dest);
+  safeDiscard(dest);
   console.error(`Failed to copy Monaco Editor assets from ${src} to ${dest}:`, err.message);
   console.error(
     `Verify that you have write permissions to ${join(projectRoot, 'public')} and that node_modules is properly installed (npm install).`,

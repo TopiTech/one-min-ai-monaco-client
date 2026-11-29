@@ -64,7 +64,7 @@ async function api(path, options = {}) {
     // status, regardless of which return path we took. Centralising this
     // avoids the prior bug where the streaming branch forgot to clear it.
     _activeRequests = Math.max(0, _activeRequests - 1);
-    if (_activeRequests === 0) {
+    if (_activeRequests === 0 && (outcome === 'err' || !raw)) {
       setStatus(outcome === 'err' ? t('status_error') : t('status_done'), outcome === 'err' ? 'err' : 'ok');
     }
   }
@@ -76,6 +76,11 @@ function createRequestSignal({ timeout, callerSignal }) {
   let didTimeout = false;
   let timeoutId = null;
 
+  const canUseSignalAny =
+    typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.any === 'function' &&
+    callerSignal instanceof AbortSignal;
+
   const abortFromCaller = () => {
     if (controller.signal.aborted) return;
     try {
@@ -85,11 +90,14 @@ function createRequestSignal({ timeout, callerSignal }) {
     }
   };
 
-  const canListenToCaller = callerSignal && typeof callerSignal.addEventListener === 'function';
-  if (callerSignal?.aborted) {
-    abortFromCaller();
-  } else if (canListenToCaller) {
-    callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+  const canListenToCaller =
+    !canUseSignalAny && callerSignal && typeof callerSignal.addEventListener === 'function';
+  if (!canUseSignalAny) {
+    if (callerSignal?.aborted) {
+      abortFromCaller();
+    } else if (canListenToCaller) {
+      callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+    }
   }
 
   if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -101,8 +109,12 @@ function createRequestSignal({ timeout, callerSignal }) {
     }, timeoutMs);
   }
 
+  const combinedSignal = canUseSignalAny
+    ? AbortSignal.any([callerSignal, controller.signal])
+    : controller.signal;
+
   return {
-    signal: controller.signal,
+    signal: combinedSignal,
     didTimeout: () => didTimeout,
     timeoutMs,
     dispose({ keepCallerListener = false } = {}) {

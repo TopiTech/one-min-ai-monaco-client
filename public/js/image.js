@@ -145,6 +145,7 @@ export function createImageManager(dom, options = {}) {
   const lazyObserver = options.lazyObserver || lazyImageObserver;
   let _mediaMode = 'image';
   let _isGenerating = false;
+  let _isUploading = false;
   /** @type {string[]} Asset keys or URLs attached as reference images. */
   let _referenceImages = [];
   /** @type {{ supported: boolean, max: number }} */
@@ -550,6 +551,7 @@ export function createImageManager(dom, options = {}) {
     const key = `${provider}|${feature}|${model}`;
     const cached = _capabilityCache.get(key);
     if (!force && cached && Date.now() - cached.at < CAPABILITY_CACHE_TTL_MS) {
+      ++_capabilityRequestId;
       applyCapabilities(cached.data);
       return cached.data;
     }
@@ -673,6 +675,13 @@ export function createImageManager(dom, options = {}) {
     pruneImageGallery();
   }
 
+  function syncImageFeatureVisibility() {
+    if (typeof document === 'undefined') return;
+    document
+      .getElementById('imageFeatureWrap')
+      ?.classList.toggle('u-hidden', _mediaMode === 'video' || getActiveProvider() !== '1min');
+  }
+
   function setMediaMode(mode) {
     _mediaMode = mode === 'video' ? 'video' : 'image';
     const tabImage = document.getElementById('mediaTabImage');
@@ -692,9 +701,7 @@ export function createImageManager(dom, options = {}) {
     videoModelWrap?.classList.toggle('u-hidden', _mediaMode !== 'video');
     imageParamsBox?.classList.toggle('u-hidden', _mediaMode === 'video');
     videoParamsBox?.classList.toggle('u-hidden', _mediaMode !== 'video');
-    document
-      .getElementById('imageFeatureWrap')
-      ?.classList.toggle('u-hidden', _mediaMode === 'video' || getActiveProvider() !== '1min');
+    syncImageFeatureVisibility();
 
     if (btnText) {
       if (_mediaMode === 'video') {
@@ -747,6 +754,7 @@ export function createImageManager(dom, options = {}) {
           if (featureSelect) featureSelect.value = 'IMAGE_GENERATOR';
           syncFeaturePanelVisibility();
         }
+        syncImageFeatureVisibility();
         loadCapabilities({ force: true, fallbackOnUnsupported: true });
       });
     }
@@ -754,6 +762,7 @@ export function createImageManager(dom, options = {}) {
 
   initMediaModeTabs();
   initCapabilityListeners();
+  syncImageFeatureVisibility();
   initReferenceImageControls();
 
   function renderVideos(data) {
@@ -1182,7 +1191,7 @@ export function createImageManager(dom, options = {}) {
       if (!e?.cancelled) toast.error(t('video_process_failed', { error: e.message }));
     } finally {
       _isGenerating = false;
-      if (generateBtn) generateBtn.disabled = false;
+      if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading;
     }
   }
 
@@ -1311,20 +1320,21 @@ export function createImageManager(dom, options = {}) {
       if (!e?.cancelled) toast.error(t('img_process_failed', { error: e.message }));
     } finally {
       _isGenerating = false;
-      if (generateBtn) generateBtn.disabled = false;
+      if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading;
     }
   }
-
-  let _isUploading = false;
 
   async function performAssetUpload(file, onStatusChange) {
     if (!file || _isUploading) return;
     _isUploading = true;
     const generateBtn = dom.generateImage;
-    const assetInput = document.getElementById('assetInput');
+    const uploadBtn =
+      dom.uploadAsset || (typeof document !== 'undefined' ? document.getElementById('uploadAsset') : null);
+    const assetInput = typeof document !== 'undefined' ? document.getElementById('assetInput') : null;
     const provider = getActiveProvider();
 
     if (generateBtn) generateBtn.disabled = true;
+    if (uploadBtn) uploadBtn.disabled = true;
     if (assetInput) assetInput.disabled = true;
     if (onStatusChange) onStatusChange(t('img_upload_status'), 'warn');
 
@@ -1348,8 +1358,12 @@ export function createImageManager(dom, options = {}) {
       toast.error(t('img_upload_failed', { error: e.message }));
     } finally {
       _isUploading = false;
-      if (generateBtn) generateBtn.disabled = false;
-      if (assetInput) assetInput.disabled = false;
+      if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading;
+      if (uploadBtn) uploadBtn.disabled = false;
+      if (assetInput) {
+        assetInput.disabled = false;
+        assetInput.value = '';
+      }
       if (onStatusChange) onStatusChange(t('status_ready'), 'ok');
     }
   }
@@ -1362,6 +1376,7 @@ export function createImageManager(dom, options = {}) {
     const textToImgParams = document.getElementById('textToImageParams');
     const btnText = document.getElementById('generateImageBtnText');
     const value = (imageUrl || input?.value || '').trim();
+    const isFeatureMode = isGenericFeatureMode();
 
     const currentModelId = dom.imageModel?.value;
     const modelObj = getAllImageModels().find((m) => m.id === currentModelId) || null;
@@ -1370,12 +1385,13 @@ export function createImageManager(dom, options = {}) {
       if (preview) preview.classList.remove('is-shown');
       if (clearBtn) clearBtn.classList.remove('is-shown');
       if (imgToImgParams) imgToImgParams.classList.remove('is-shown');
-      if (textToImgParams) textToImgParams.classList.remove('is-hidden');
+      if (!isFeatureMode && textToImgParams) textToImgParams.classList.remove('is-hidden');
       if (btnText) {
         btnText.textContent = _mediaMode === 'video' ? t('btn_generate_video') : t('img_generate_btn');
       }
 
       if (
+        !isFeatureMode &&
         modelObj &&
         modelObj.tags &&
         modelObj.tags.includes('editor') &&
@@ -1405,13 +1421,13 @@ export function createImageManager(dom, options = {}) {
     }
     if (clearBtn) clearBtn.classList.add('is-shown');
     syncQuickEditControlsVisibility(_capabilities);
-    if (textToImgParams) textToImgParams.classList.add('is-hidden');
+    if (!isFeatureMode && textToImgParams) textToImgParams.classList.add('is-hidden');
     if (btnText) {
       btnText.textContent = _mediaMode === 'video' ? t('btn_generate_video') : t('img_edit_btn');
     }
 
     const isEditorModel = modelObj && modelObj.tags && modelObj.tags.includes('editor');
-    if (!isEditorModel) {
+    if (!isFeatureMode && !isEditorModel) {
       const defaultEditor = getAllImageModels().find((m) => m.tags && m.tags.includes('editor'));
       if (defaultEditor) {
         if (dom.imageModel) dom.imageModel.value = defaultEditor.id;

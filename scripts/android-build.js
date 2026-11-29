@@ -21,12 +21,17 @@ if (!existsSync(launcher)) {
   process.exit(1);
 }
 
-const result = spawnSync(isWindows ? 'gradlew.bat' : './gradlew', ['assembleDebug'], {
-  cwd: androidDir,
-  stdio: 'inherit',
-  // .bat files can only be executed through a shell on Windows.
-  shell: isWindows,
-});
+const result = isWindows
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'gradlew.bat', 'assembleDebug'], {
+      cwd: androidDir,
+      stdio: 'inherit',
+      shell: false,
+    })
+  : spawnSync('./gradlew', ['assembleDebug'], {
+      cwd: androidDir,
+      stdio: 'inherit',
+      shell: false,
+    });
 
 if (result.error) {
   console.error(`Failed to run Gradle: ${result.error.message}`);

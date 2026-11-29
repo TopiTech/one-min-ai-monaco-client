@@ -663,5 +663,61 @@ describe('Security fixes regression', () => {
         globalThis.fetch = prevFetch;
       }
     });
+
+    test('returns 413 when streaming body exceeds assetProxyMaxSize before headersSent and allows dash-region 1forall S3 URLs', async () => {
+      const { assetProxyHandler, isTrustedAssetUrl } = await import('../services/asset-proxy.js');
+      const { serverConfig } = await import('../config/server.js');
+
+      expect(isTrustedAssetUrl(new URL('https://voicegen-storage.s3-us-east-1.amazonaws.com/img.png'))).toBe(
+        true,
+      );
+
+      const prevMax = serverConfig.assetProxyMaxSize;
+      const prevFetch = globalThis.fetch;
+      serverConfig.assetProxyMaxSize = 10;
+
+      const oversizedBody = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(20));
+          controller.close();
+        },
+      });
+
+      globalThis.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'image/png']]),
+        body: oversizedBody,
+      }));
+
+      try {
+        const req = { query: { key: 'images/big.png' }, headers: {} };
+        const json = jest.fn();
+        const status = jest.fn(() => ({ json }));
+        const res = {
+          headersSent: false,
+          destroyed: false,
+          writableEnded: false,
+          setHeader: jest.fn(),
+          removeHeader: jest.fn(),
+          status,
+          write: jest.fn(() => true),
+          end: jest.fn(),
+          destroy: jest.fn(),
+          on: jest.fn(),
+          off: jest.fn(),
+          once: jest.fn(),
+        };
+        const next = jest.fn();
+
+        await assetProxyHandler(req, res, next);
+        expect(status).toHaveBeenCalledWith(413);
+        expect(json).toHaveBeenCalledWith({ error: 'Asset proxy response too large' });
+        expect(next).not.toHaveBeenCalled();
+      } finally {
+        serverConfig.assetProxyMaxSize = prevMax;
+        globalThis.fetch = prevFetch;
+      }
+    });
   });
 });

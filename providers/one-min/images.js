@@ -23,6 +23,7 @@ const IMAGE_ARRAY_KEYS = new Set([
   'character_reference_images',
   'leonardo_image_prompts',
   'reference_images',
+  'referenceImages',
 ]);
 
 /** Canonical request field -> promptObject keys, in preference order. */
@@ -146,7 +147,7 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
     if (canonicalKey === 'num_outputs') continue;
     if (canonicalKey === 'aspect_ratio') {
       const sizeKey = ['size', 'imageSize'].find((key) => byKey.has(key));
-      if (sizeKey) values[sizeKey] = aspectRatioToSize(String(rawValue));
+      if (sizeKey && !isProvided(values[sizeKey])) values[sizeKey] = aspectRatioToSize(String(rawValue));
       continue;
     }
     if (canonicalKey === 'prompt') {

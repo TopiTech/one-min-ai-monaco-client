@@ -77,7 +77,6 @@ const codeInlineChatSchema = z.object({
     .refine((val) => val.length <= 50000, { message: 'prompt exceeds 50000 characters' }),
   code: z
     .string({ message: 'prompt, code, line, and column are required' })
-    .min(1, { message: 'prompt, code, line, and column are required' })
     .refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   line: lineColumnSchema(),
   column: lineColumnSchema(),
@@ -428,10 +427,11 @@ router.post('/run', async (req, res, next) => {
         ? Math.floor(serverConfig.maxCommandOutputSize)
         : 10 * 1024 * 1024;
 
+    const requestAbort = bindRequestAbortSignal(res);
     const child = spawn(runner, [targetPath], {
       cwd,
       env: safeEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
@@ -443,9 +443,11 @@ router.post('/run', async (req, res, next) => {
         maxOutputSize,
         nullExitCode: 0,
         rawError: true,
+        signal: requestAbort.signal,
       });
     } finally {
       cleanupProcess();
+      requestAbort.cleanup();
     }
 
     res.json({

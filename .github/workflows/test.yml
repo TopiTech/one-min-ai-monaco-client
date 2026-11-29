@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -40,14 +43,18 @@ jobs:
         continue-on-error: true
 
       - name: Run tests
+        if: matrix.os != 'ubuntu-latest'
         run: npm test
         env:
           NODE_ENV: test
           ONE_MIN_AI_API_KEY: test-key
 
-      - name: Run coverage
+      - name: Run tests and coverage
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'
         run: npm run test:coverage
+        env:
+          NODE_ENV: test
+          ONE_MIN_AI_API_KEY: test-key
 
       - name: Upload coverage artifact
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'

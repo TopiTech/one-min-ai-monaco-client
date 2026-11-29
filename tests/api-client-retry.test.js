@@ -615,4 +615,52 @@ describe('normalizeOneMinResponse', () => {
       serverConfig.apiRetryDelay = prevDelay;
     }
   });
+
+  test('retries idempotent GET requests on 408 timeout and parses mixed-case Application/JSON', async () => {
+    const { createHttpClient } = await import('../utils/http-client.js');
+    const { normalizeOneMinRawResponse } = await import('../utils/api-client.js');
+    const { serverConfig } = await import('../config/server.js');
+    const prevAttempts = serverConfig.apiRetryAttempts;
+    const prevDelay = serverConfig.apiRetryDelay;
+    serverConfig.apiRetryAttempts = 1;
+    serverConfig.apiRetryDelay = 0;
+
+    let calls = 0;
+    globalThis.fetch = jest.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        const timeoutErr = new Error('The operation was aborted due to timeout');
+        timeoutErr.name = 'TimeoutError';
+        timeoutErr.code = 23;
+        throw timeoutErr;
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'Application/JSON' },
+      });
+    });
+
+    try {
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({}),
+      });
+      const res = await client('/models', { method: 'GET', timeout: 1000 });
+      expect(res).toEqual({ ok: true });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      serverConfig.apiRetryAttempts = prevAttempts;
+      serverConfig.apiRetryDelay = prevDelay;
+    }
+
+    const rawRes = {
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'Application/JSON; charset=utf-8']]),
+      text: async () => '{"result":"mixed-case"}',
+    };
+    const normalized = await normalizeOneMinRawResponse(rawRes);
+    expect(normalized).toEqual({ result: 'mixed-case' });
+  });
 });

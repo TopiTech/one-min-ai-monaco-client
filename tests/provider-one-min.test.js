@@ -220,4 +220,60 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
     });
     expect(wan.promptObject).toMatchObject({ resolution: '720P', ratio: '16:9', audio: true });
   });
+
+  test('Batch 2 one-min provider regressions: codeComplete fallback messages, image size preservation, openai-compat floor/system, numeric video version', async () => {
+    const { oneMinProvider } = await import('../providers/one-min/index.js');
+    const { buildOneMinImagePayload } = await import('../providers/one-min/images.js');
+    const { buildOneMinOpenAiChatPayload } = await import('../providers/one-min/openai-compat.js');
+
+    globalThis.fetch = jest.fn(async (url, opts) => {
+      if (String(url).includes('/openai/v1/chat/completions')) {
+        return new Response(JSON.stringify({ error: { message: 'not found' } }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const parsed = JSON.parse(opts.body);
+      return new Response(JSON.stringify({ result: parsed.promptObject.prompt }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const fallbackRes = await oneMinProvider.codeComplete({
+      messages: [{ role: 'user', content: 'write fibonacci' }],
+      useOpenAiCompat: true,
+    });
+    expect(fallbackRes.result).toContain('write fibonacci');
+
+    const imgPayload = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'gpt-image-2',
+      params: {
+        prompt: 'sunset',
+        size: '1024x1536',
+        aspect_ratio: '16:9',
+      },
+    });
+    expect(imgPayload.size).toBe('1024x1536');
+
+    const compatPayload = buildOneMinOpenAiChatPayload({
+      model: 'gpt-4o-mini',
+      messages: [{ role: 'system', content: 'be concise' }],
+      prompt: 'hello',
+      maxTokens: 100.9,
+    });
+    expect(compatPayload.max_completion_tokens).toBe(100);
+    expect(compatPayload.messages).toEqual([
+      { role: 'system', content: 'be concise' },
+      { role: 'user', content: 'hello' },
+    ]);
+
+    const vidPayload = buildOneMinVideoPayload({
+      model: 'kling',
+      prompt: 'waves',
+      version: 3,
+    });
+    expect(vidPayload.promptObject.version).toBe('3');
+  });
 });

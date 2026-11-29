@@ -358,4 +358,11 @@ describe('public api wrapper', () => {
       }),
     ).toEqual(['https://cdn.example.com/file.png']);
   });
+
+  test('raw: true does not overwrite status bar to status_done when response headers arrive', async () => {
+    global.fetch.mockResolvedValue(jsonResponse({ ok: true }));
+    const { api, statusEl } = await loadApiModule({ cookie: '' });
+    await api('/api/stream', { raw: true, method: 'POST' });
+    expect(statusEl.textContent).not.toBe('status_done');
+  });
 });

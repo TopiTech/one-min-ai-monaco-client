@@ -387,7 +387,7 @@
               "name": "output_format",
               "type": "string",
               "required": false,
-              "default": "\"webp\"",
+              "default": "webp",
               "description": "Output format: \"webp\" or \"jpeg\""
             }
           ]
@@ -588,26 +588,6 @@
               "max": 2000,
               "default": "0",
               "description": "Pixels to extend on the bottom side (0-2000)"
-            },
-            {
-              "name": "left",
-              "type": "0-2000",
-              "required": false
-            },
-            {
-              "name": "right",
-              "type": "0-2000",
-              "required": false
-            },
-            {
-              "name": "up",
-              "type": "0-2000",
-              "required": false
-            },
-            {
-              "name": "down",
-              "type": "0-2000",
-              "required": false
             }
           ]
         }
@@ -662,7 +642,7 @@
               "required": false,
               "min": 128,
               "max": 1536,
-              "default": "\"1024x1024\"",
+              "default": "1024x1024",
               "description": "Image dimensions in format \"WIDTHxHEIGHT\" (128-1536 pixels)"
             },
             {
@@ -680,7 +660,6 @@
               "required": false,
               "min": 1,
               "max": 2147483647,
-              "default": "Random",
               "description": "Random seed for reproducibility (1-2147483647)"
             },
             {
@@ -751,7 +730,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             }
           ]
@@ -840,7 +818,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -913,7 +890,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -984,7 +960,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -1055,7 +1030,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -1128,7 +1102,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -1201,7 +1174,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -1261,7 +1233,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -1351,7 +1322,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -1483,7 +1453,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -1585,23 +1554,7 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
-            },
-            {
-              "name": "Width",
-              "type": "256-2048",
-              "required": false
-            },
-            {
-              "name": "Height",
-              "type": "256-2048",
-              "required": false
-            },
-            {
-              "name": "Max Resolution",
-              "type": "2MP",
-              "required": false
             }
           ]
         },
@@ -1682,7 +1635,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -1773,7 +1725,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             }
           ]
@@ -1809,7 +1760,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -2391,7 +2341,6 @@
               "required": false,
               "min": 0,
               "max": 2147483647,
-              "default": "Random",
               "description": "Random seed for reproducible results (0–2147483647)"
             }
           ]
@@ -3778,7 +3727,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -3826,21 +3774,6 @@
               "type": "string",
               "required": false,
               "description": "Style reference image asset path"
-            },
-            {
-              "name": "Stylize",
-              "type": "0-1000",
-              "required": false
-            },
-            {
-              "name": "Chaos",
-              "type": "0-100",
-              "required": false
-            },
-            {
-              "name": "Weird",
-              "type": "0-3000",
-              "required": false
             }
           ]
         },
@@ -3926,7 +3859,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -3974,24 +3906,6 @@
               "type": "string",
               "required": false,
               "description": "Style reference image asset path"
-            },
-            {
-              "name": "Stylize",
-              "type": "0-1000",
-              "required": false,
-              "description": "More nuanced control, better balance"
-            },
-            {
-              "name": "Chaos",
-              "type": "0-100",
-              "required": false,
-              "description": "Improved variation quality"
-            },
-            {
-              "name": "Weird",
-              "type": "0-3000",
-              "required": false,
-              "description": "More coherent experimental results"
             }
           ]
         },
@@ -4077,7 +3991,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -4134,24 +4047,6 @@
               "type": "string",
               "required": false,
               "description": "Style reference image asset path"
-            },
-            {
-              "name": "Stylize",
-              "type": "0-1000",
-              "required": false,
-              "description": "More sophisticated artistic control"
-            },
-            {
-              "name": "Chaos",
-              "type": "0-100",
-              "required": false,
-              "description": "Smarter variation algorithms"
-            },
-            {
-              "name": "Weird",
-              "type": "0-3000",
-              "required": false,
-              "description": "More coherent experimental results"
             }
           ]
         },
@@ -4561,7 +4456,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -4608,7 +4502,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -4766,7 +4659,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             },
             {
@@ -4869,7 +4761,6 @@
               "required": false,
               "min": 0,
               "max": 4294967295,
-              "default": "Random",
               "description": "Random seed for reproducibility (0-4294967295)"
             }
           ]
@@ -5263,7 +5154,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -5340,7 +5230,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -5417,7 +5306,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -5496,7 +5384,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -5575,7 +5462,6 @@
               "name": "seed",
               "type": "number",
               "required": false,
-              "default": "Random",
               "description": "Random seed for reproducibility"
             }
           ]
@@ -5743,7 +5629,7 @@
             },
             {
               "name": "go_fast",
-              "type": "number",
+              "type": "boolean",
               "required": false,
               "default": "false",
               "description": "Enable fastest generation mode"
@@ -6988,7 +6874,6 @@
               "required": false,
               "min": 0,
               "max": 1,
-              "default": "auto",
               "description": "Ending point in diffusion process (0.0-1.0)"
             },
             {
@@ -7045,7 +6930,7 @@
               "name": "output_format",
               "type": "string",
               "required": false,
-              "default": "\"jpg\"",
+              "default": "jpg",
               "description": "Output format: \"jpg\" or \"png\""
             }
           ]
@@ -7237,14 +7122,13 @@
               "required": false,
               "min": 1,
               "max": 2147483647,
-              "default": "Random",
               "description": "Random seed for reproducibility (1-2147483647)"
             },
             {
               "name": "output_format",
               "type": "string",
               "required": false,
-              "default": "\"jpeg\"",
+              "default": "jpeg",
               "description": "Output format: \"webp\" or \"jpeg\""
             }
           ]

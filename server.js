@@ -93,8 +93,14 @@ function normalizePayloadError(err) {
     // Extract a safe, short error description from known upstream error shapes.
     // This avoids leaking raw payload data while still giving the client a
     // human-readable failure reason.
+    const nestedError =
+      typeof err.payload.error === 'string'
+        ? err.payload.error
+        : typeof err.payload.error?.message === 'string'
+          ? err.payload.error.message
+          : null;
     const msg =
-      err.payload.error ||
+      nestedError ||
       err.payload.message ||
       err.payload.aiRecord?.aiRecordDetail?.errorMessage ||
       err.payload.aiRecord?.errorMessage ||
@@ -347,7 +353,7 @@ export function createApp(options = {}) {
   app.use(securityHeaders);
 
   // A-6: Register health endpoint before rate-limit middleware so it's always accessible.
-  app.use('/api/health', (_req, res) => {
+  app.get('/api/health', (_req, res) => {
     const status = getModelSyncStatus('1min');
     const oneForAllStatus = getModelSyncStatus('1forall');
     const keyStatus = getProvidersKeyStatus();
@@ -406,7 +412,7 @@ export function createApp(options = {}) {
       '/api',
       buildRateLimit({
         skip: (req) => {
-          const p = req.path;
+          const p = (req.path || '').toLowerCase();
           return (
             p === '/chat' ||
             p.startsWith('/chat/') ||

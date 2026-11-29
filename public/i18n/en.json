@@ -369,5 +369,12 @@
   "raw_response_json": "API Response (JSON)",
   "settings_setup_title": "Local Setup Steps",
   "settings_prefs_title": "Appearance & Language",
-  "chat_options_title": "Chat Options"
+  "chat_options_title": "Chat Options",
+  "health_check_failed_detail": "Server health check failed: {error}",
+  "health_status_title": "System Status",
+  "folder_browse_option": "📂 Choose Folder...",
+  "folder_loading": "Loading folders...",
+  "folder_empty": "No folders to display",
+  "folder_load_failed": "Failed to load folder: {error}",
+  "unknown_error": "Unknown error"
 }

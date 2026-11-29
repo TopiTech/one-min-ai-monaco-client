@@ -684,4 +684,45 @@ describe('Image generation expansion', () => {
       expect(missing).toEqual([]);
     });
   });
+
+  describe('Batch 2 schema and spec regressions', () => {
+    test('stable-image extender has no duplicate bogus params and flux-depth-dev go_fast accepts boolean', async () => {
+      const extRes = await request(app).get(
+        '/api/images/capabilities?provider=1min&feature=IMAGE_EXTENDER&model=stable-image',
+      );
+      expect(extRes.status).toBe(200);
+      const leftParams = extRes.body.params.filter((p) => p.key === 'left');
+      expect(leftParams).toHaveLength(1);
+      expect(leftParams[0]).toMatchObject({ type: 'number', min: 0, max: 2000 });
+
+      const captured = [];
+      globalThis.fetch = mockOneMinFeature(captured);
+      const editRes = await request(app)
+        .post('/api/images/text-editor')
+        .send({
+          provider: '1min',
+          model: 'black-forest-labs/flux-depth-dev',
+          imageUrl: 'uploads/src.png',
+          prompt: 'depth edit',
+          params: { go_fast: false },
+        });
+      expect(editRes.status).toBe(200);
+      expect(captured[0].promptObject.go_fast).toBe(false);
+    });
+
+    test('describeOneForAllParams allows floats on FLOAT fields and SELECT_INTEGER option 0', async () => {
+      const { describeOneForAllParams, validateParamValues } = await import('../services/image-schema.js');
+      const descriptors = describeOneForAllParams({
+        meta: {
+          additionalFields: [
+            { code: 'strength', name: 'Strength', type: 'FLOAT', min: 0, max: 1, enabled: true },
+            { code: 'mode_id', name: 'Mode', type: 'SELECT_INTEGER', options: '0,1,2', enabled: true },
+          ],
+        },
+      });
+      const out = validateParamValues(descriptors, { strength: 0.75, mode_id: 0 });
+      expect(out.issues).toEqual([]);
+      expect(out.values).toEqual({ strength: 0.75, mode_id: '0' });
+    });
+  });
 });

@@ -146,4 +146,14 @@ describe('services/key-store.js', () => {
     expect(secrets).toContain('raw_1min_secret_abc123');
     expect(secrets).toContain('runtime_bff_token_xyz987');
   });
+
+  test('does not recurse infinitely or poison cache on non-SyntaxError disk read failure', async () => {
+    // Making api_keys.json a directory triggers EISDIR on fs.readFileSync
+    fs.mkdirSync(tmpKeyFile, { recursive: true });
+    resetKeyStoreCache();
+
+    expect(() => getApiKey('1min')).not.toThrow();
+    expect(getApiKey('1min')).toBe('');
+    await expect(setApiKey('1min', 'sk_live_new_key_12345')).rejects.toThrow();
+  });
 });

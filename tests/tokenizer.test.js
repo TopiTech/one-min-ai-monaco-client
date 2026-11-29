@@ -26,6 +26,13 @@ describe('utils/tokenizer', () => {
       const tokens = countTokens(code);
       expect(tokens).toBeGreaterThan(5);
     });
+
+    test('counts tokens for text containing OpenAI special token markers without throwing', () => {
+      const special = 'prefix <|endoftext|> <|fim_prefix|> <|fim_middle|> <|fim_suffix|> <|endofprompt|>';
+      expect(() => countTokens(special)).not.toThrow();
+      expect(countTokens(special)).toBeGreaterThan(0);
+      expect(countTokensMultiple([special, 'plain'])).toHaveLength(2);
+    });
   });
 
   describe('countTokensMultiple', () => {

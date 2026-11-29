@@ -141,7 +141,9 @@ function inferModelTags(model, feature) {
     tags.add('image-to-video');
   }
 
-  if (/(?:reason|thinking|deep-research|o[134](?:[-.\s]|$))/.test(searchText)) tags.add('reasoning');
+  if (/(?:(?<!non[-_ ])reason|thinking|deep-research|o[134](?:[-.\s]|$))/.test(searchText)) {
+    tags.add('reasoning');
+  }
   if (/(?:mini|nano|flash|fast|small|lite|schnell|turbo|\d+b(?:[-.\s]|$))/.test(searchText)) tags.add('fast');
   if (
     /(?:opus|sonnet|fable|max|plus|pro|large|maverick|phoenix|ultra|recraft|ideogram|gpt-image-2|gpt-5(?:[-.\s]|$)|gpt-4o(?:[-.\s]|$)|kimi-k3|grok-4(?:\.\d+)?(?:[-.\s]|$)|glm-5(?:\.\d+)?(?:[-.\s]|$)|magic-art[_-]7|flux-2-(?:pro|max))/.test(
@@ -233,11 +235,20 @@ export function getAllProvidersModels() {
 }
 
 let syncInterval = null;
+let _oneMinResetGeneration = 0;
+let _oneForAllResetGeneration = 0;
 
 export async function initModels() {
   await fetchModels();
   if (!syncInterval) {
-    syncInterval = setInterval(() => fetchModels({ includeAll: true }), 30 * 60 * 1000);
+    syncInterval = setInterval(
+      () => {
+        fetchModels({ includeAll: true }).catch((err) => {
+          logger.warn('Periodic model sync failed', { error: err?.message || String(err) });
+        });
+      },
+      30 * 60 * 1000,
+    );
     syncInterval.unref();
   }
 }
@@ -257,6 +268,7 @@ export function stopModelSync() {
  */
 export function resetProviderModels(providerId = '1min') {
   if (providerId === '1forall') {
+    _oneForAllResetGeneration++;
     _oneForAllChatModels = normalizeModelList(fallbackOneForAll.chatModels || []);
     _oneForAllCodeModels = normalizeModelList(fallbackOneForAll.codeModels || []);
     _oneForAllImageModels = normalizeModelList(fallbackOneForAll.imageModels || []);
@@ -271,6 +283,7 @@ export function resetProviderModels(providerId = '1min') {
     return;
   }
 
+  _oneMinResetGeneration++;
   _chatModels = normalizeModelList(raw.chatModels || []);
   _codeModels = normalizeModelList(raw.codeModels || []);
   _imageModels = normalizeModelList(raw.imageModels || []);
@@ -413,7 +426,7 @@ function normalizeOneForAllModel(rawModel, kind) {
     if (mode === 'IMAGE_TO_VIDEO') tags.add('image-to-video');
   }
   const searchText = `${id} ${label}`.toLowerCase();
-  if (/(?:reason|thinking|o[134](?:[-.\s]|$))/.test(searchText)) tags.add('reasoning');
+  if (/(?:(?<!non[-_ ])reason|thinking|o[134](?:[-.\s]|$))/.test(searchText)) tags.add('reasoning');
   if (/(?:mini|nano|flash|fast|schnell|turbo)/.test(searchText)) tags.add('fast');
   if (rawModel.recommended) tags.add('flagship');
 
@@ -483,6 +496,7 @@ async function fetchOneForAllModels() {
 }
 
 async function _runFetchOneForAllModels() {
+  const generationAtStart = _oneForAllResetGeneration;
   if (!hasApiKey('1forall')) {
     lastOneForAllFetchStatus = {
       ok: true,
@@ -504,6 +518,10 @@ async function _runFetchOneForAllModels() {
       callOneForAll(endpoint, { method: 'GET', suppressJsonParseErrorLog: true }),
     ),
   );
+
+  if (generationAtStart !== _oneForAllResetGeneration || !hasApiKey('1forall')) {
+    return;
+  }
 
   const failures = [];
   let updated = 0;
@@ -599,6 +617,7 @@ async function fetchOneMinModels({ includeExtended = false } = {}) {
 }
 
 async function _runFetchOneMinModels({ includeExtended = false } = {}) {
+  const generationAtStart = _oneMinResetGeneration;
   if (!hasApiKey('1min')) {
     lastFetchStatus = {
       ok: true,
@@ -625,6 +644,10 @@ async function _runFetchOneMinModels({ includeExtended = false } = {}) {
   );
   if (includeExtended) {
     await fetchOneMinOpenAiCompatCatalog();
+  }
+
+  if (generationAtStart !== _oneMinResetGeneration || !hasApiKey('1min')) {
+    return;
   }
 
   const failures = [];

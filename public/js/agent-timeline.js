@@ -98,15 +98,16 @@ export function createAgentTimeline(dom) {
       card.appendChild(bodyEl);
     }
 
-    if (resultText !== null) {
+    if (resultText != null) {
+      const normalizedResult = String(resultText);
       const MAX_RESULT_VISIBLE = 10000;
-      const isTruncated = resultText.length > MAX_RESULT_VISIBLE;
+      const isTruncated = normalizedResult.length > MAX_RESULT_VISIBLE;
       const displayText = isTruncated
-        ? resultText.slice(0, MAX_RESULT_VISIBLE) +
+        ? normalizedResult.slice(0, MAX_RESULT_VISIBLE) +
           `\n\n${t('output_exceeded', {
-            count: (resultText.length - MAX_RESULT_VISIBLE).toLocaleString(),
+            count: (normalizedResult.length - MAX_RESULT_VISIBLE).toLocaleString(),
           })}`
-        : resultText;
+        : normalizedResult;
 
       const toggleButton = document.createElement('button');
       toggleButton.type = 'button';
@@ -262,6 +263,11 @@ export function createAgentTimeline(dom) {
     const finalizeStep = () => {
       if (finalized) return;
       finalized = true;
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      feedbackInput.disabled = true;
+      approveBtn.classList.add('is-disabled');
+      rejectBtn.classList.add('is-disabled');
       setTimeout(() => {
         step.classList.add('is-fading');
         setTimeout(() => {

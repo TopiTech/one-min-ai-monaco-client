@@ -352,3 +352,58 @@ describe('createSvgIcon / appendStepIcon', () => {
     expect(SVG_NS).toBe(fakeSvgNS);
   });
 });
+
+describe('Batch 1 utility regressions', () => {
+  test('readSpecificLines rejects on ENOENT instead of resolving to empty string', async () => {
+    const { readSpecificLines } = await import('../utils/fs-utils.js');
+    await expect(readSpecificLines('/definitely-nonexistent-path-123456.txt', 1, 5)).rejects.toThrow();
+  });
+
+  test('SessionLock clears key from AsyncLocalStorage store after fn settles', async () => {
+    const { SessionLock } = await import('../utils/async-lock.js');
+    const lock = new SessionLock();
+    let detachedCheck = null;
+
+    await lock.acquire('k1', async () => {
+      detachedCheck = new Promise((resolve) => {
+        setTimeout(async () => {
+          let entered = false;
+          // Should wait for a fresh acquisition, not bypass via stale store
+          const p = lock.acquire('k1', async () => {
+            entered = true;
+          });
+          resolve({ p, enteredImmediately: entered });
+        }, 10);
+      });
+    });
+
+    const out = await detachedCheck;
+    await out.p;
+    expect(out.enteredImmediately).toBe(false);
+  });
+
+  test('isS3BucketUrl matches allowExactHost case-insensitively and extractAssetKey caps recursion depth', async () => {
+    const { isS3BucketUrl, extractAssetKey } = await import('../utils/asset-utils.js');
+    expect(
+      isS3BucketUrl(new URL('https://Asset.1Min.Ai/uploads/a.png'), ['asset.1min.ai'], {
+        allowExactHost: true,
+      }),
+    ).toBe(true);
+
+    let nested = 'uploads/final.png';
+    for (let i = 0; i < 8; i++) {
+      nested = `/api/assets/proxy?key=${encodeURIComponent(nested)}`;
+    }
+    const extracted = extractAssetKey(nested);
+    expect(typeof extracted).toBe('string');
+    expect(extracted.startsWith('api/assets/proxy')).toBe(true);
+  });
+
+  test('parseXMLTags ignores prefix-colliding tags like <call_tool_example> and <artifact_info>', () => {
+    const text =
+      '<thought>ok</thought><call_tool_example>ignored</call_tool_example><artifact_info>note</artifact_info><finish>real finish</finish>';
+    const parsed = parseXMLTags(text);
+    expect(parsed.toolCall).toBeNull();
+    expect(parsed.finish).toBe('real finish');
+  });
+});

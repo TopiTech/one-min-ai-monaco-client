@@ -49,7 +49,7 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
     return response;
   }
 
-  const contentType = response.headers?.get?.('content-type') || '';
+  const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
   const { payload, jsonParseError, rawText } = await parseResponsePayloadWithInfo(response);
 
   if (!jsonParseError && contentType.includes('application/json')) {

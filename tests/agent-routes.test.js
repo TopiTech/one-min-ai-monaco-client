@@ -812,5 +812,42 @@ replaced
         await fs.rm(localTmpDir, { recursive: true, force: true }).catch(() => {});
       }
     });
+
+    test('rejects binary files in /diff and /outline with 400 and supports concurrent delete 404 safety', async () => {
+      const localTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-bin-guard-'));
+      const prevRoots = process.env.ALLOWED_ROOTS;
+      process.env.ALLOWED_ROOTS = localTmpDir;
+      clearAllowedRootsCache();
+
+      try {
+        const binFile = path.join(localTmpDir, 'image.dat');
+        await fs.writeFile(binFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+
+        const sessRes = await request(app).post('/api/agent/sessions').send({ cwd: localTmpDir });
+        const sid = sessRes.body.session.id;
+
+        const outlineRes = await request(app)
+          .get(`/api/agent/sessions/${sid}/outline`)
+          .query({ path: 'image.dat' });
+        expect(outlineRes.status).toBe(400);
+
+        const diffRes = await request(app).post(`/api/agent/sessions/${sid}/diff`).send({
+          path: 'image.dat',
+          diff: '<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE',
+        });
+        expect(diffRes.status).toBe(400);
+
+        const [del1, del2] = await Promise.all([
+          request(app).delete(`/api/agent/sessions/${sid}`),
+          request(app).delete(`/api/agent/sessions/${sid}`),
+        ]);
+        expect([del1.status, del2.status].sort()).toEqual([200, 404]);
+      } finally {
+        if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
+        else process.env.ALLOWED_ROOTS = prevRoots;
+        clearAllowedRootsCache();
+        await fs.rm(localTmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });

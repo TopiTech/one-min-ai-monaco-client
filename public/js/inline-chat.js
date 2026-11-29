@@ -80,6 +80,8 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   }
 
   let _isSubmitting = false;
+  let _submitAbortController = null;
+  let _focusTimerId = null;
 
   const widget = {
     getId: () => WIDGET_ID,
@@ -110,6 +112,8 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     statusDiv.className = 'inline-chat-status is-shown loading';
     input.disabled = true;
 
+    const abortController = new AbortController();
+    _submitAbortController = abortController;
     const sessionAtSubmit = widgetSession;
     const targetFilePath = editorState.activeFilePath;
     const targetModel = editorManager.instance.getModel();
@@ -124,6 +128,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
       const data = await api('/api/code/inline-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
         body: JSON.stringify({
           provider: activeProvider,
           prompt,
@@ -138,6 +143,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           maxWord: dom.codeMaxWord?.value ? parseInt(dom.codeMaxWord.value, 10) : undefined,
         }),
       });
+
+      if (abortController.signal.aborted || sessionAtSubmit !== widgetSession) {
+        return;
+      }
 
       if (data.code) {
         const accepted = await toast.confirm(t('inline_chat_apply_confirm'), {
@@ -183,9 +192,14 @@ export function createInlineChatManager(editorState, editorManager, dom) {
       }
     } catch (e) {
       failed = true;
-      toast.error(t('inline_chat_failed', { error: e.message }));
+      if (e?.name !== 'AbortError' && !abortController.signal.aborted) {
+        toast.error(t('inline_chat_failed', { error: e.message }));
+      }
     } finally {
       _isSubmitting = false;
+      if (_submitAbortController === abortController) {
+        _submitAbortController = null;
+      }
       // The widget DOM node is reused across opens, so its busy state must be
       // cleared even when the widget was closed (or reopened) meanwhile;
       // otherwise the next open shows a disabled input and a stuck spinner.
@@ -204,6 +218,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   }
 
   function toggleInlineChat() {
+    if (!editorManager.instance) return;
     if (!editorState.activeFilePath) {
       toast.warning(t('inline_chat_no_file'));
       return;
@@ -214,7 +229,11 @@ export function createInlineChatManager(editorState, editorManager, dom) {
       editorManager.instance.addContentWidget(widget);
       isOpen = true;
       widgetSession++;
-      setTimeout(() => {
+      if (_focusTimerId !== null) {
+        clearTimeout(_focusTimerId);
+      }
+      _focusTimerId = setTimeout(() => {
+        _focusTimerId = null;
         const input = getOrCreateDomNode().querySelector('#inlineChatPrompt');
         if (input) input.focus();
       }, 50);
@@ -222,11 +241,19 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   }
 
   function closeInlineChat() {
+    if (_focusTimerId !== null) {
+      clearTimeout(_focusTimerId);
+      _focusTimerId = null;
+    }
+    if (_submitAbortController) {
+      _submitAbortController.abort();
+      _submitAbortController = null;
+    }
     if (isOpen) {
-      editorManager.instance.removeContentWidget(widget);
+      editorManager.instance?.removeContentWidget(widget);
       isOpen = false;
       widgetSession++;
-      editorManager.instance.focus();
+      editorManager.instance?.focus();
     }
   }
 

@@ -55,7 +55,8 @@ export function buildOneMinVideoPayload({
   let promptObject;
 
   if (lowerModel.startsWith('kling')) {
-    const selectedVersion = version || (assetKey ? '2.0' : '1.0');
+    const rawVersion = version !== undefined && version !== null ? String(version).trim() : '';
+    const selectedVersion = rawVersion || (assetKey ? '2.0' : '1.0');
     const isV3 = selectedVersion.startsWith('3.0');
     const isOmni = selectedVersion === '3.0-omni';
     const numericDuration = Number(duration) || 5;

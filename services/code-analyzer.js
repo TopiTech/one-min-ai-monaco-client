@@ -127,6 +127,17 @@ export function validateCodeSyntax(code, language = 'javascript') {
         new vm.Script(code, { filename: 'syntax_check.js' });
         return { valid: true };
       } catch (err) {
+        const msg = err?.message || '';
+        if (
+          msg.includes('Cannot use import statement outside a module') ||
+          msg.includes("Unexpected token 'export'")
+        ) {
+          const bracketErrors = checkBracketsBalance(code);
+          if (bracketErrors) {
+            return { valid: false, error: bracketErrors };
+          }
+          return { valid: true };
+        }
         let line = undefined;
         let col = undefined;
         const stack = err.stack || '';
@@ -135,7 +146,7 @@ export function validateCodeSyntax(code, language = 'javascript') {
           line = Number(match[1]);
           col = match[2] ? Number(match[2]) : undefined;
         }
-        return { valid: false, error: err.message, line, column: col };
+        return { valid: false, error: msg, line, column: col };
       }
     }
   }
@@ -152,7 +163,7 @@ export function validateCodeSyntax(code, language = 'javascript') {
 
   // CSS Validation (basic balanced braces)
   if (['css', 'scss', 'less'].includes(lang)) {
-    const errors = checkBracketsBalance(code);
+    const errors = checkBracketsBalance(code, { isCss: true });
     if (errors) {
       return { valid: false, error: errors };
     }
@@ -165,8 +176,11 @@ export function validateCodeSyntax(code, language = 'javascript') {
 /**
  * Check balanced pairs of braces, brackets, and parentheses with full state tracking
  * for strings, template literals with ${...}, and single-line/block comments.
+ * @param {string} code
+ * @param {{ isCss?: boolean }} [options]
  */
-function checkBracketsBalance(code) {
+function checkBracketsBalance(code, options = {}) {
+  const { isCss = false } = options;
   const stack = [];
   const pairs = { '}': '{', ']': '[', ')': '(' };
   let state = 'code'; // 'code' | 'line_comment' | 'block_comment' | 'single_quote' | 'double_quote' | 'template' | 'regex'
@@ -197,6 +211,10 @@ function checkBracketsBalance(code) {
   for (let i = 0; i < code.length; i++) {
     const ch = code[i];
     col++;
+
+    if (ch === '\r' && code[i + 1] === '\n') {
+      continue;
+    }
 
     if (ch === '\n') {
       line++;
@@ -243,7 +261,7 @@ function checkBracketsBalance(code) {
         col++;
         continue;
       }
-      if (ch === '/' && canPrecedeRegex) {
+      if (!isCss && ch === '/' && canPrecedeRegex) {
         state = 'regex';
         regexInClass = false;
         canPrecedeRegex = false;
@@ -264,7 +282,7 @@ function checkBracketsBalance(code) {
         stringStart = { line, col };
         continue;
       }
-      if (ch === '`') {
+      if (!isCss && ch === '`') {
         state = 'template';
         canPrecedeRegex = false;
         currentWord = '';

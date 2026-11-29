@@ -30,6 +30,10 @@ export function initTheme() {
       }
     });
   }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('language-changed', updateThemeUI);
+  }
 }
 
 export function toggleTheme() {
@@ -64,13 +68,23 @@ export function updateThemeUI() {
   const iconDark = document.getElementById('themeIconDark');
   const iconLight = document.getElementById('themeIconLight');
   const label = document.getElementById('themeLabel');
+  const mobileIconDark = document.getElementById('mobileThemeIconDark');
+  const mobileIconLight = document.getElementById('mobileThemeIconLight');
+  const mobileLabel = document.getElementById('mobileThemeLabel');
 
   if (iconDark) iconDark.classList.toggle('is-hidden', isDark);
   if (iconLight) iconLight.classList.toggle('is-hidden', !isDark);
+  if (mobileIconDark) mobileIconDark.classList.toggle('is-hidden', isDark);
+  if (mobileIconLight) mobileIconLight.classList.toggle('is-hidden', !isDark);
+
+  const key = isDark ? 'theme_light' : 'theme_dark';
   if (label) {
-    const key = isDark ? 'theme_light' : 'theme_dark';
-    label.setAttribute('data-i18n', key);
+    label.setAttribute?.('data-i18n', key);
     label.textContent = t(key);
+  }
+  if (mobileLabel) {
+    mobileLabel.setAttribute?.('data-i18n', key);
+    mobileLabel.textContent = t(key);
   }
 
   return isDark;

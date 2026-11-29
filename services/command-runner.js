@@ -103,9 +103,10 @@ const DANGEROUS_PATTERNS = [
   /powershell\s+-enc/i,
   /wmic\s+/i,
   // Sensitive file access
-  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*\.env(?:\s|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*\.env(?:[.\w-]*)?(?:\s|$)/i,
   /ssh-add\s+-L/i,
-  /cat\s+~?\/(\.(ssh|aws|kube))/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*(?:^|[~./\\])\.(?:ssh|aws|kube)(?:[/\\]|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*api_keys\.json(?:\s|$)/i,
   // Network exploration
   /nmap\s+/i,
   /netstat\s+/i,
@@ -225,6 +226,7 @@ function runProcess(commandParts, options = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     onOutput = null,
     maxOutputSize = serverConfig.maxCommandOutputSize,
+    signal,
   } = options;
   const commandName = normalizeCommandName(commandParts[0]);
 
@@ -232,17 +234,27 @@ function runProcess(commandParts, options = {}) {
     return executeExitCommand(commandParts);
   }
 
+  if (signal?.aborted) {
+    return Promise.resolve({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'Command aborted',
+      timedOut: false,
+      aborted: true,
+    });
+  }
+
   const child = spawn(commandName, commandParts.slice(1), {
     cwd,
     env: getSafeEnv(),
-    stdio: ['pipe', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: platform() !== 'win32',
   });
 
   const cleanUp = trackActiveProcess(child);
 
-  return collectProcessOutput(child, { timeoutMs, onOutput, maxOutputSize }).then(
+  return collectProcessOutput(child, { timeoutMs, onOutput, maxOutputSize, signal }).then(
     (res) => {
       cleanUp();
       return res;
@@ -314,7 +326,7 @@ function createOutputCollector(limit, streamName, onOutput) {
 /**
  * Collect bounded stdout/stderr output with timeout and tree kill cleanup.
  * @param {import('child_process').ChildProcess} child
- * @param {{ timeoutMs?: number, onOutput?: ((type: string, text: string) => void) | null, maxOutputSize?: number, nullExitCode?: number, rawError?: boolean }} [options]
+ * @param {{ timeoutMs?: number, onOutput?: ((type: string, text: string) => void) | null, maxOutputSize?: number, nullExitCode?: number, rawError?: boolean, signal?: AbortSignal }} [options]
  */
 export function collectProcessOutput(child, options = {}) {
   const {
@@ -323,6 +335,7 @@ export function collectProcessOutput(child, options = {}) {
     maxOutputSize = serverConfig.maxCommandOutputSize,
     nullExitCode = 1,
     rawError = false,
+    signal,
   } = options;
 
   return new Promise((resolve, reject) => {
@@ -331,6 +344,7 @@ export function collectProcessOutput(child, options = {}) {
     const stdoutCollector = createOutputCollector(limit, 'stdout', onOutput);
     const stderrCollector = createOutputCollector(limit, 'stderr', onOutput);
     let timedOut = false;
+    let aborted = false;
     let killed = false;
 
     child.stdout?.on('data', stdoutCollector.pushChunk);
@@ -338,8 +352,9 @@ export function collectProcessOutput(child, options = {}) {
 
     let forceKillTimeoutId = null;
 
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
+    const triggerKill = (isTimeout) => {
+      if (killed) return;
+      if (isTimeout) timedOut = true;
       killed = true;
       killProcessTree(child, false);
 
@@ -350,13 +365,35 @@ export function collectProcessOutput(child, options = {}) {
         }
       }, 5000);
       forceKillTimeoutId.unref?.();
+    };
+
+    const timeoutId = setTimeout(() => {
+      triggerKill(true);
     }, timeoutMs);
 
-    child.on('close', (exitCode) => {
+    const onAbort = () => {
+      aborted = true;
+      triggerKill(false);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
+    const cleanupListeners = () => {
       clearTimeout(timeoutId);
       if (forceKillTimeoutId) {
         clearTimeout(forceKillTimeoutId);
       }
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+
+    child.on('close', (exitCode) => {
+      cleanupListeners();
 
       if (killed && exitCode === null) {
         exitCode = timedOut ? 124 : 1; // 124 = timeout exit code
@@ -370,16 +407,14 @@ export function collectProcessOutput(child, options = {}) {
         stdout: finalOut.text,
         stderr: finalErr.text,
         timedOut,
+        aborted,
         stdoutTruncated: finalOut.truncated,
         stderrTruncated: finalErr.truncated,
       });
     });
 
     child.on('error', (err) => {
-      clearTimeout(timeoutId);
-      if (forceKillTimeoutId) {
-        clearTimeout(forceKillTimeoutId);
-      }
+      cleanupListeners();
       reject(rawError ? err : new Error(`Failed to execute command: ${err.message}`));
     });
   });
@@ -440,18 +475,34 @@ function hasDangerousInterpreterInvocation(tokens) {
   const rawExe = tokens[0].split(/[/\\]/).pop() || '';
   const exeBase = normalizeCommandName(rawExe);
 
-  const collectFlagsBeforeScript = (args, scriptExtRe) => {
+  const collectFlagsBeforeScript = (args, scriptExtRe, valueFlagsRe = null) => {
     const flags = [];
+    let expectValueForPrevFlag = false;
     for (const arg of args) {
       if (arg === '--') break;
+      if (expectValueForPrevFlag) {
+        expectValueForPrevFlag = false;
+        continue;
+      }
+      if (arg.startsWith('-')) {
+        flags.push(arg);
+        if (!arg.includes('=')) {
+          if (valueFlagsRe && valueFlagsRe.test(arg)) {
+            expectValueForPrevFlag = true;
+          } else if (/^--[a-z0-9-]+$/i.test(arg) && !arg.startsWith('--no-')) {
+            // Long flags like `--title x.js` or `--max-old-space-size 4096` can take a separate value token
+            expectValueForPrevFlag = true;
+          }
+        }
+        continue;
+      }
       if (scriptExtRe && scriptExtRe.test(arg)) break;
-      if (arg.startsWith('-')) flags.push(arg);
     }
     return flags;
   };
 
   if (exeBase === 'node') {
-    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:[cm]?js|ts)$/i)) {
+    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:[cm]?js|ts)$/i, /^-[Cr]$/)) {
       const head = flag.toLowerCase().split('=')[0];
       if (
         /^--(?:eval|print|require|import|input-type|experimental.*|inspect.*|loader|conditions)$/.test(
@@ -466,7 +517,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   }
 
   if (/^python(?:\d+(?:\.\d+)*)?$/.test(exeBase)) {
-    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:py|pyw)$/i)) {
+    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:py|pyw)$/i, /^-[XWQ]$/)) {
       const head = flag.toLowerCase().split('=')[0];
       if (
         head === '--command' ||
@@ -480,7 +531,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   }
 
   if (exeBase === 'perl') {
-    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:pl|pm)$/i)) {
+    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:pl|pm)$/i, /^-[If]$/)) {
       const head = flag.split('=')[0];
       if (head === '--eval' || (/^-[a-zA-Z]+$/.test(head) && /[eEM]/.test(head.slice(1)))) {
         return `perl execution flag: ${flag}`;
@@ -490,7 +541,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   }
 
   if (exeBase === 'ruby') {
-    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.rb$/i)) {
+    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.rb$/i, /^-[IC]$/)) {
       const head = flag.toLowerCase().split('=')[0];
       if (
         head === '--eval' ||
@@ -504,7 +555,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   }
 
   if (exeBase === 'php') {
-    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.php$/i)) {
+    for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.php$/i, /^-[cdz]$/)) {
       const head = flag.toLowerCase().split('=')[0];
       if (head === '--run' || (/^-[a-z]+$/i.test(head) && /[rf]/i.test(head.slice(1)))) {
         return `php execution flag: ${flag}`;
@@ -518,6 +569,22 @@ function hasDangerousInterpreterInvocation(tokens) {
       const head = flag.toLowerCase().split('=')[0];
       if (head === '--command' || (/^-[a-z]+$/i.test(head) && /[cl]/i.test(head.slice(1)))) {
         return `shell execution flag: ${flag}`;
+      }
+    }
+    return null;
+  }
+
+  if (exeBase === 'git') {
+    for (const arg of tokens.slice(1)) {
+      if (arg === '--') break;
+      if (!arg.startsWith('-')) continue;
+      const head = arg.split('=')[0];
+      if (
+        head === '-c' ||
+        /^-c.+/.test(head) ||
+        /^--(?:config-env|upload-pack|receive-pack|exec-path)$/i.test(head)
+      ) {
+        return `git config/exec flag: ${arg}`;
       }
     }
     return null;
@@ -615,7 +682,8 @@ export function checkCommandSafety(command) {
  * @param {number} [options.timeoutMs] Timeout in milliseconds.
  * @param {function} [options.onOutput] Callback for streaming output.
  * @param {number} [options.maxOutputSize] Maximum output buffer size in bytes.
- * @returns {Promise<{ exitCode: number, stdout: string, stderr: string, timedOut: boolean, stdoutTruncated?: boolean, stderrTruncated?: boolean }>}
+ * @param {AbortSignal} [options.signal] Optional AbortSignal to cancel execution.
+ * @returns {Promise<{ exitCode: number, stdout: string, stderr: string, timedOut: boolean, aborted?: boolean, stdoutTruncated?: boolean, stderrTruncated?: boolean }>}
  */
 export async function executeCommand(command, options = {}) {
   const {
@@ -623,6 +691,7 @@ export async function executeCommand(command, options = {}) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     onOutput = null,
     maxOutputSize = serverConfig.maxCommandOutputSize,
+    signal,
   } = options;
 
   // Safety check
@@ -653,6 +722,7 @@ export async function executeCommand(command, options = {}) {
     timeoutMs: clampedTimeout,
     onOutput,
     maxOutputSize,
+    signal,
   });
 }
 

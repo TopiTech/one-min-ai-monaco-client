@@ -438,4 +438,13 @@ describe('config/server.js env validation', () => {
     const c3 = await loadConfig();
     expect(c3.serverConfig.fsMaxDeleteEntries).toBe(5000);
   });
+
+  test('empty or whitespace-only DEFAULT_*_MODEL env vars fall back to defaults', async () => {
+    jest.resetModules();
+    process.env.DEFAULT_CHAT_MODEL = '   ';
+    process.env.DEFAULT_CODE_MODEL = '';
+    const c = await loadConfig();
+    expect(c.serverConfig.defaultChatModel).toBe('gpt-4o-mini');
+    expect(c.serverConfig.defaultCodeModel).toBe('qwen3-coder-plus');
+  });
 });

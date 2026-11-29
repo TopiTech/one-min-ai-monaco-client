@@ -1352,4 +1352,353 @@ describe('agent-core raw command error handling', () => {
       global.DOMParser = prevDOMParser;
     }
   });
+
+  test('Batch 4 regressions: agent-timeline disables approval controls synchronously, handles undefined resultText, and chat abort preserves lock until settled', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    const prevDOMParser = global.DOMParser;
+
+    jest.resetModules();
+    const doc = installDom();
+    doc.createElementNS = (_ns, tag) => makeElement(tag);
+    doc.createTextNode = (text) => ({
+      nodeType: 3,
+      tagName: '',
+      id: '',
+      textContent: String(text),
+      children: [],
+      classList: { contains: () => false },
+    });
+    const logEl = makeElement('div', 'agentActivityLog');
+    global.window = { dispatchEvent: () => {}, matchMedia: () => ({ matches: false }) };
+    global.localStorage = { getItem: () => '1min', setItem: () => {}, removeItem: () => {} };
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: { tagName: 'svg', querySelector: () => null } };
+      }
+    };
+
+    try {
+      const { createAgentTimeline } = await import('../public/js/agent-timeline.js');
+      const timeline = createAgentTimeline({ agentActivityLog: logEl });
+      // undefined resultText must not throw TypeError
+      expect(() => timeline.addStep('result', 'Read', 'Done', undefined)).not.toThrow();
+
+      timeline.addApprovalStep(
+        'npm test',
+        '/repo',
+        'tok-1',
+        () => {},
+        () => {},
+      );
+      const approvalEl = logEl.children.find((el) => el.className.includes('approval'));
+      expect(approvalEl).toBeDefined();
+      const approveBtn = approvalEl.querySelector('.approval-btn.approve');
+      const rejectBtn = approvalEl.querySelector('.approval-btn.reject');
+      const feedbackInput = approvalEl.querySelector('.approval-feedback-input');
+      expect(approveBtn.disabled).toBe(false);
+      jest.useFakeTimers();
+      try {
+        approvalEl.__finalizeApproval();
+        expect(approveBtn.disabled).toBe(true);
+        expect(rejectBtn.disabled).toBe(true);
+        expect(feedbackInput.disabled).toBe(true);
+        jest.runAllTimers();
+      } finally {
+        jest.useRealTimers();
+      }
+
+      // Chat: abortChat leaves abortController non-null until sendChat finally clears it,
+      // and 1forall with attachments keeps chatPrompt.value intact.
+      const { createChatManager, createChatState } = await import('../public/js/chat.js');
+      const chatPrompt = makeElement('textarea', 'chatPrompt');
+      chatPrompt.value = 'Draft prompt';
+      const sendChatBtn = makeElement('button', 'sendChatBtn');
+      const abortChatBtn = makeElement('button', 'abortChatBtn');
+      const dom = {
+        chatPrompt,
+        chatLog: makeElement('div', 'chatLog'),
+        sendChatBtn,
+        abortChatBtn,
+        attachmentPreviews: makeElement('div', 'attachmentPreviews'),
+        chatAttachments: makeElement('div', 'chatAttachments'),
+        chatModel: { value: 'gpt-4o-mini' },
+        conversationId: { value: '' },
+        webSearch: { checked: false },
+      };
+      const state = { chat: createChatState() };
+      state.chat.attachments.push({ file: { name: 'img.png' }, type: 'image', previewUrl: 'blob:1' });
+      global.localStorage = { getItem: () => '1forall', setItem: () => {}, removeItem: () => {} };
+      const { toast } = await import('../public/js/toast.js');
+      const errSpy = jest.spyOn(toast, 'error').mockImplementation(() => {});
+      const chat = createChatManager(dom, state);
+      await chat.sendChat(() => {});
+      expect(chatPrompt.value).toBe('Draft prompt');
+      expect(errSpy).toHaveBeenCalled();
+      errSpy.mockRestore();
+
+      const fakeCtrl = { abort: jest.fn(), signal: new AbortController().signal };
+      state.chat.abortController = fakeCtrl;
+      chat.abortChat();
+      expect(fakeCtrl.abort).toHaveBeenCalledTimes(1);
+      expect(state.chat.abortController).toBe(fakeCtrl);
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+      global.DOMParser = prevDOMParser;
+    }
+  });
+
+  test('Batch 5 regressions: image cache-hit bumps requestId, model-picker spares media tabs, theme syncs mobile UI, settings clears image params', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    const prevFormData = global.FormData;
+
+    jest.resetModules();
+    const doc = installDom();
+    doc.documentElement = makeElement('html');
+    doc.cookie = '';
+    const elements = new Map();
+    const reg = (el) => {
+      if (el.id) elements.set(el.id, el);
+      return el;
+    };
+
+    const mobileLabel = reg(makeElement('span', 'mobileThemeLabel'));
+    const mobileDarkIcon = reg(makeElement('span', 'mobileThemeIconDark'));
+    const mobileLightIcon = reg(makeElement('span', 'mobileThemeIconLight'));
+    const themeLabel = reg(makeElement('span', 'themeLabel'));
+    reg(makeElement('span', 'themeIconDark'));
+    reg(makeElement('span', 'themeIconLight'));
+
+    const assetInput = reg(makeElement('input', 'assetInput'));
+    assetInput.value = 'C:\\fakepath\\sample.png';
+    const generateImageBtn = reg(makeElement('button', 'generateImageBtn'));
+    const uploadAssetBtn = reg(makeElement('button', 'uploadAsset'));
+    const imageModelInput = reg(makeElement('input', 'imageModel'));
+    const imageModelLabel = reg(makeElement('span', 'imageModelLabel'));
+    reg(makeElement('div', 'imageFeatureWrap'));
+    const editorImageUrl = reg(makeElement('input', 'editorImageUrl'));
+
+    const clearLocalDataBtn = reg(makeElement('button', 'clearLocalDataBtn'));
+    const oneMinKeyStatus = reg(makeElement('span', 'oneMinKeyStatus'));
+    reg(makeElement('span', 'oneForAllKeyStatus'));
+
+    const mediaTabImage = reg(makeElement('button', 'mediaTabImage'));
+    mediaTabImage.className = 'picker-tab active';
+    mediaTabImage.dataset = { mediaMode: 'image' };
+    const mediaTabVideo = reg(makeElement('button', 'mediaTabVideo'));
+    mediaTabVideo.className = 'picker-tab';
+    mediaTabVideo.dataset = { mediaMode: 'video' };
+
+    const pickerDropdown = reg(makeElement('div', 'modelPickerDropdown'));
+    pickerDropdown.className = 'u-hidden';
+    const pickerSearch = reg(makeElement('input', 'modelPickerSearch'));
+    reg(makeElement('div', 'modelPickerList'));
+    const pickerTabAll = makeElement('button', '', 'picker-tab active');
+    pickerTabAll.dataset = { tag: 'all' };
+    const pickerTabFast = makeElement('button', '', 'picker-tab');
+    pickerTabFast.dataset = { tag: 'fast' };
+    const modelPickerTabs = reg(makeElement('div', 'modelPickerTabs'));
+    modelPickerTabs.appendChild(pickerTabAll);
+    modelPickerTabs.appendChild(pickerTabFast);
+    pickerDropdown.appendChild(modelPickerTabs);
+
+    const pickerBtn = makeElement('button', '', 'model-picker-btn');
+    pickerBtn.dataset = { modelType: 'image', targetInput: 'imageModel' };
+
+    doc.getElementById = (id) =>
+      id === 'csp-dynamic-styles' ? doc.createElement('style') : elements.get(id) || null;
+    doc.querySelectorAll = (sel) => {
+      if (sel === '#modelPickerTabs .picker-tab') return [pickerTabAll, pickerTabFast];
+      if (sel === '.picker-tab') return [pickerTabAll, pickerTabFast, mediaTabImage, mediaTabVideo];
+      if (sel === '.model-picker-btn') return [pickerBtn];
+      return [];
+    };
+
+    const windowListeners = new Map();
+    const removedKeys = [];
+    const storageMap = new Map([
+      ['monaco_client_active_provider', '1min'],
+      ['monaco_client_theme', 'dark'],
+      ['monaco_image_model_params', '{"1min:IMAGE_GENERATOR:m1":{}}'],
+    ]);
+    global.localStorage = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, v),
+      removeItem: (k) => {
+        removedKeys.push(k);
+        storageMap.delete(k);
+      },
+    };
+    let resolveReload;
+    const reloadPromise = new Promise((r) => {
+      resolveReload = r;
+    });
+    const confirmMock = jest.fn(async () => true);
+    const toastErrMock = jest.fn();
+    global.window = {
+      innerHeight: 800,
+      innerWidth: 1200,
+      matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+      addEventListener: (ev, cb) => {
+        if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+        windowListeners.get(ev).push(cb);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: (ev) => {
+        const list = windowListeners.get(ev.type || ev) || [];
+        for (const cb of list) cb(ev);
+      },
+      confirm: () => true,
+      location: { reload: jest.fn(() => resolveReload()) },
+      toast: { confirm: confirmMock, success: () => {}, error: toastErrMock },
+    };
+    global.FormData = class {
+      append() {}
+    };
+
+    let resolveSlowCap;
+    const slowCapPromise = new Promise((r) => {
+      resolveSlowCap = r;
+    });
+    let capCalls = 0;
+    global.fetch = jest.fn((url) => {
+      if (String(url).startsWith('/api/images/capabilities')) {
+        capCalls += 1;
+        if (capCalls === 1) {
+          return Promise.resolve(
+            jsonResponse({ model: 'cached-model', params: [{ key: 'seed', type: 'number' }] }),
+          );
+        }
+        return slowCapPromise;
+      }
+      if (String(url).startsWith('/api/assets/upload')) {
+        return Promise.resolve(
+          jsonResponse({ key: 'uploaded-key', url: '/api/assets/proxy?key=uploaded-key' }),
+        );
+      }
+      if (url === '/api/models') {
+        return Promise.resolve(
+          jsonResponse({
+            providers: {
+              '1min': {
+                imageModels: [{ id: 'cached-model', label: 'Cached', tags: [] }],
+                chatModels: [],
+                codeModels: [],
+              },
+            },
+          }),
+        );
+      }
+      if (url === '/api/settings/providers') {
+        return Promise.resolve(
+          jsonResponse({
+            defaultProvider: '1min',
+            providers: {
+              '1min': { configured: true, source: 'ui', masked: '***' },
+              '1forall': { configured: false },
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ ok: true }));
+    });
+
+    try {
+      const { initTheme } = await import('../public/js/theme.js');
+      initTheme();
+      expect(mobileLabel.textContent).toBe(themeLabel.textContent);
+      expect(mobileDarkIcon.classList.contains('is-hidden')).toBe(true);
+      expect(mobileLightIcon.classList.contains('is-hidden')).toBe(false);
+
+      const { bootstrapSettings } = await import('../public/js/settings.js');
+      const { toast } = await import('../public/js/toast.js');
+      const confirmSpy = jest.spyOn(toast, 'confirm').mockImplementation(confirmMock);
+      const errSpy = jest.spyOn(toast, 'error').mockImplementation(toastErrMock);
+      const successSpy = jest.spyOn(toast, 'success').mockImplementation(() => {});
+      const warnSpy = jest.spyOn(toast, 'warning').mockImplementation(() => {});
+      bootstrapSettings();
+      await Promise.resolve();
+      await Promise.resolve();
+      global.window.dispatchEvent({ type: 'language-changed' });
+      expect(oneMinKeyStatus.textContent).toBeTruthy();
+
+      clearLocalDataBtn.dispatchEvent({ type: 'click' });
+      await Promise.race([
+        reloadPromise,
+        new Promise((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `clearLocalData did not complete (confirm=${confirmMock.mock.calls.length}, err=${toastErrMock.mock.calls.length})`,
+                ),
+              ),
+            1000,
+          ),
+        ),
+      ]);
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(removedKeys).toContain('monaco_image_model_params');
+
+      const { createImageManager } = await import('../public/js/image.js');
+      const imgMgr = createImageManager({
+        imageGallery: reg(makeElement('div', 'imageGallery')),
+        editorImageUrl,
+        imagePrompt: reg(makeElement('textarea', 'imagePrompt')),
+        imageModel: imageModelInput,
+        imageModelLabel,
+        generateImage: generateImageBtn,
+        uploadAsset: uploadAssetBtn,
+        clearImageBtn: reg(makeElement('button', 'clearImageBtn')),
+        assetResult: reg(makeElement('pre', 'assetResult')),
+      });
+
+      // Populate cache for cached-model, start slow request for slow-model, then switch back to cached-model
+      imageModelInput.value = 'cached-model';
+      await imgMgr.refreshCapabilities();
+      imageModelInput.value = 'slow-model';
+      const slowPromise = imgMgr.refreshCapabilities();
+      imageModelInput.value = 'cached-model';
+      await imgMgr.refreshCapabilities();
+      resolveSlowCap(jsonResponse({ model: 'slow-model', params: [{ key: 'stale', type: 'text' }] }));
+      const slowRes = await slowPromise;
+      expect(slowRes).toBeNull();
+
+      await imgMgr.performAssetUpload({ name: 'sample.png' });
+      expect(assetInput.value).toBe('');
+      expect(generateImageBtn.disabled).toBe(false);
+
+      const { initModelPickers, loadModels } = await import('../public/js/model-picker.js');
+      await loadModels();
+      initModelPickers();
+      mediaTabImage.classList.remove('active');
+      mediaTabVideo.classList.add('active');
+      mediaTabVideo.setAttribute('aria-selected', 'true');
+      mediaTabImage.setAttribute('aria-selected', 'false');
+      pickerBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+      await new Promise((r) => setTimeout(r, 25));
+      // model picker opening must NOT reset mediaTabImage / mediaTabVideo
+      expect(mediaTabVideo.classList.contains('active')).toBe(true);
+      expect(mediaTabImage.classList.contains('active')).toBe(false);
+      confirmSpy.mockRestore();
+      errSpy.mockRestore();
+      successSpy.mockRestore();
+      warnSpy.mockRestore();
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+      global.FormData = prevFormData;
+      void pickerSearch;
+    }
+  });
 });

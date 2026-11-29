@@ -9,6 +9,7 @@ export default defineConfig([
   {
     ignores: [
       'public/vs/**',
+      'public/.vs-staging-*/**',
       'public/vendor/**',
       'coverage/**',
       'node_modules/**',

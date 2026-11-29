@@ -105,4 +105,33 @@ describe('web-search payload helpers', () => {
       expect(payload.model.length).toBeGreaterThan(0);
     });
   });
+
+  describe('parseWebSearchParams and stripSearchArtifacts edge cases', () => {
+    test('treats null as omitted and rejects booleans or floats', async () => {
+      const { parseWebSearchParams } = await import('../utils/web-search.js');
+      expect(parseWebSearchParams({ webSearch: true, numOfSite: null, maxWord: null })).toEqual({
+        parsedWebSearch: true,
+        parsedNumOfSite: undefined,
+        parsedMaxWord: undefined,
+      });
+      expect(() => parseWebSearchParams({ numOfSite: true })).toThrow(/numOfSite/);
+      expect(() => parseWebSearchParams({ numOfSite: 2.5 })).toThrow(/numOfSite/);
+      expect(() => parseWebSearchParams({ maxWord: 500.5 })).toThrow(/maxWord/);
+    });
+
+    test('preserves structural blocks with nested different tag names and avoids ReDoS', async () => {
+      const { cleanOutsideStructuralTags, stripSearchArtifacts } = await import('../utils/web-search.js');
+      const xml =
+        '<call_tool name="write_file"><parameter name="content"><artifact>x</artifact></parameter></call_tool>';
+      expect(
+        cleanOutsideStructuralTags(`Search preamble\n${xml}\nTrailing`, (s) => (s.trim() ? 'CLEANED' : '')),
+      ).toBe(`CLEANED${xml}CLEANED`);
+
+      const pathological = 'Search results:\n\n'.repeat(2000) + 'plain text without closing marker';
+      const start = Date.now();
+      const out = stripSearchArtifacts(pathological);
+      expect(Date.now() - start).toBeLessThan(1000);
+      expect(out).toContain('plain text');
+    });
+  });
 });

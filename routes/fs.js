@@ -267,13 +267,14 @@ router.get('/list', async (req, res, next) => {
           isDirectory: entry.isDirectory(),
         });
         if (items.length >= maxListEntries) {
-          // Peek at the next entry to determine if truncation occurred.
-          // We intentionally discard this entry — the contract is that
-          // `truncated: true` signals the client to refine the query rather
-          // than to page through all entries.
-          const peeked = await dir.read();
-          if (peeked !== null) {
-            truncated = true;
+          // Peek ahead for any non-protected entry to determine if truncation occurred.
+          let peeked;
+          while ((peeked = await dir.read()) !== null) {
+            const peekPath = path.join(dirPath, peeked.name);
+            if (!isProtectedPathForListing(peekPath)) {
+              truncated = true;
+              break;
+            }
           }
           break;
         }
@@ -403,7 +404,7 @@ router.post('/create', async (req, res, next) => {
       } else {
         const dir = path.dirname(realPath);
         await fs.mkdir(dir, { recursive: true });
-        await atomicWriteTextFile(realPath, content);
+        await fs.writeFile(realPath, content, { encoding: 'utf-8', flag: 'wx' });
       }
     } catch (fsErr) {
       if (['EEXIST', 'EISDIR', 'ENOTDIR'].includes(fsErr?.code)) {
@@ -507,7 +508,9 @@ async function renameWithErrorMapping(src, dest) {
   try {
     await fs.rename(src, dest);
   } catch (fsErr) {
-    if (['EINVAL', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(fsErr?.code)) {
+    if (
+      ['EINVAL', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM', 'ENOENT', 'EXDEV'].includes(fsErr?.code)
+    ) {
       throw new BadRequestError(`Cannot rename target: ${fsErr.message}`);
     }
     throw fsErr;

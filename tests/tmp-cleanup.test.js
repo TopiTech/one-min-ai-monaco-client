@@ -86,6 +86,25 @@ describe('tmp-cleanup service', () => {
       }
     });
 
+    test('skips subdirectories without throwing when interval fires', async () => {
+      const subDir = path.join(tmpDir, 'nested-dir');
+      fs.mkdirSync(subDir);
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      fs.utimesSync(subDir, twoHoursAgo, twoHoursAgo);
+
+      const intervalId = startPeriodicCleanup(tmpDir);
+      try {
+        await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+        jest.useRealTimers();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        jest.useFakeTimers();
+        expect(fs.existsSync(subDir)).toBe(true);
+      } finally {
+        clearInterval(intervalId);
+        fs.rmSync(subDir, { recursive: true, force: true });
+      }
+    });
+
     test('ignores errors gracefully if directory does not exist when interval fires', async () => {
       const nonExistentDir = path.join(tmpDir, 'non-existent');
       const intervalId = startPeriodicCleanup(nonExistentDir);

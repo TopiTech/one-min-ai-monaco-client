@@ -129,30 +129,10 @@ const state = {
 };
 
 // Theme toggle handler
-function syncMobileThemeUI() {
-  const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
-  const mobileLabel = $('mobileThemeLabel');
-  const darkIcon = $('mobileThemeIconDark');
-  const lightIcon = $('mobileThemeIconLight');
-  if (mobileLabel) {
-    mobileLabel.textContent = currentTheme === 'light' ? t('theme_light') : t('theme_dark');
-  }
-  if (darkIcon && lightIcon) {
-    if (currentTheme === 'light') {
-      darkIcon.classList.add('is-hidden');
-      lightIcon.classList.remove('is-hidden');
-    } else {
-      darkIcon.classList.remove('is-hidden');
-      lightIcon.classList.add('is-hidden');
-    }
-  }
-}
-
 function toggleTheme() {
   toggleThemeFn();
   editorManager.updateTheme();
   diffDialog.syncTheme();
-  syncMobileThemeUI();
 }
 
 // Initialize theme and settings on DOM ready
@@ -163,7 +143,6 @@ if (document.readyState === 'loading') {
       initTheme();
       $('themeToggle')?.addEventListener('click', toggleTheme);
       $('mobileThemeToggle')?.addEventListener('click', toggleTheme);
-      syncMobileThemeUI();
       bootstrapSettings();
     },
     { once: true },
@@ -172,7 +151,6 @@ if (document.readyState === 'loading') {
   initTheme();
   $('themeToggle')?.addEventListener('click', toggleTheme);
   $('mobileThemeToggle')?.addEventListener('click', toggleTheme);
-  syncMobileThemeUI();
   bootstrapSettings();
 }
 
@@ -205,9 +183,9 @@ $('healthBtn').onclick = async () => {
       `Uptime: ${data.uptime ? Math.round(data.uptime) + 's' : 'N/A'}`,
       `Models (${activeProvider}): ${providerModels?.ok ? 'Synced 🟢' : 'Error 🔴'}`,
     ].join('\n');
-    toast.success(`システム状態:\n${details}`, { duration: 8000 });
+    toast.success(`${t('health_status_title')}:\n${details}`, { duration: 8000 });
   } catch (e) {
-    toast.error(t('health_check_failed', { error: e.message }));
+    toast.error(t('health_check_failed_detail', { error: e.message }));
   } finally {
     btn.textContent = originalText;
     btn.disabled = false;
@@ -339,7 +317,7 @@ async function checkHealth() {
       setStatus(t('health_check_failed', { error: '' }), 'err');
     } else if (modelsStatus && !modelsStatus.ok) {
       console.warn('Model sync failure:', modelsStatus.error);
-      toast.warning(`モデル情報の同期に失敗しています。以前のデータを使用します: ${modelsStatus.error}`, {
+      toast.warning(t('model_sync_failed', { error: modelsStatus.error }), {
         duration: 8000,
       });
     }
@@ -364,7 +342,7 @@ $('createConversation').onclick = async () => {
       data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '';
     dom.conversationId.value = id;
     window.__saveConvState?.();
-    toast.success('会話を作成しました', { duration: 5000 });
+    toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {
     toast.error(t('conversation_create_failed', { error: e.message }));
   }
@@ -382,13 +360,13 @@ if (typeof imageManager.refreshCapabilities === 'function') {
 dom.uploadAsset.onclick = async () => {
   const file = $('assetInput').files[0];
   if (!file) {
-    toast.warning('画像ファイルを選択してください');
+    toast.warning(t('select_image_file'));
     return;
   }
   const btn = dom.uploadAsset;
   const originalText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = 'アップロード中...';
+  btn.textContent = t('uploading');
   try {
     await imageManager.performAssetUpload(file, setStatus);
   } finally {
@@ -506,9 +484,39 @@ dom.saveFileBtn.onclick = () => {
 // ============================================================
 // AI Coding Agent Orchestration
 // ============================================================
+const AGENT_STATUS_I18N_KEYS = [
+  'agent_status_idle',
+  'agent_stopped',
+  'agent_status_initializing',
+  'agent_status_thinking',
+  'agent_status_executing',
+  'agent_status_awaiting',
+  'agent_status_limit_reached',
+  'status_done',
+  'status_error',
+];
+
+const AGENT_STATUS_DEFAULT_KEYS = {
+  idle: 'agent_status_idle',
+  thinking: 'agent_status_thinking',
+  executing: 'agent_status_executing',
+  awaiting_approval: 'agent_status_awaiting',
+  completed: 'status_done',
+  error: 'status_error',
+};
+
 function setAgentStatus(statusText, statusClass) {
   const badge = dom.agentStatus;
   if (!badge) return;
+  const matchedKey =
+    AGENT_STATUS_I18N_KEYS.find((key) => t(key) === statusText) ||
+    AGENT_STATUS_DEFAULT_KEYS[statusClass] ||
+    null;
+  if (matchedKey) {
+    badge.setAttribute?.('data-i18n', matchedKey);
+  } else {
+    badge.removeAttribute?.('data-i18n');
+  }
   badge.textContent = statusText;
   badge.className = `agent-status-badge ${statusClass}`;
 }
@@ -642,6 +650,7 @@ dom.sendAgentFeedbackBtn.onclick = () => {
 
   if (state.agent.resolver) {
     state.agent.resolver({ approved: false, reason: `ユーザー指示: ${feedback}` });
+    agentRuntime.cleanupPendingApprovals();
   } else {
     state.agent.history.push({
       role: 'user',
@@ -695,16 +704,25 @@ async function initWorkspace() {
       // Add "Browse..." option
       const browseOpt = document.createElement('option');
       browseOpt.value = '__browse__';
-      browseOpt.textContent = '📂 フォルダを選択...';
+      browseOpt.setAttribute('data-i18n', 'folder_browse_option');
+      browseOpt.textContent = t('folder_browse_option');
       rootSelector.appendChild(browseOpt);
+
+      const initialSelectedRoot = config.defaultRoot || config.root;
+      if (initialSelectedRoot && [...rootSelector.options].some((opt) => opt.value === initialSelectedRoot)) {
+        rootSelector.value = initialSelectedRoot;
+      }
+      rootSelector.dataset.lastRoot = rootSelector.value || config.root;
 
       rootSelector.onchange = async () => {
         if (rootSelector.value === '__browse__') {
-          openFolderPicker(config.root);
-          rootSelector.value = config.root;
+          const prevRoot = rootSelector.dataset.lastRoot || config.root;
+          openFolderPicker(prevRoot);
+          rootSelector.value = prevRoot;
           return;
         }
 
+        rootSelector.dataset.lastRoot = rootSelector.value;
         $('explorerPath').value = rootSelector.value;
         await loadWorkspace(rootSelector.value);
       };
@@ -770,7 +788,7 @@ function initFolderPicker() {
     body.textContent = '';
     const loadingDiv = document.createElement('div');
     loadingDiv.className = 'folder-picker-loading';
-    loadingDiv.textContent = 'フォルダを読み込み中...';
+    loadingDiv.textContent = t('folder_loading');
     body.appendChild(loadingDiv);
   };
 
@@ -846,7 +864,7 @@ function initFolderPicker() {
       if (directories.length === 0) {
         const emptyDiv = document.createElement('div');
         emptyDiv.className = 'folder-picker-empty';
-        emptyDiv.textContent = '表示できるフォルダがありません';
+        emptyDiv.textContent = t('folder_empty');
         body.appendChild(emptyDiv);
         return;
       }
@@ -891,7 +909,7 @@ function initFolderPicker() {
       body.textContent = '';
       const error = document.createElement('div');
       error.className = 'folder-picker-error-text';
-      error.textContent = `フォルダを読み込めませんでした: ${err?.message || '不明なエラー'}`;
+      error.textContent = t('folder_load_failed', { error: err?.message || t('unknown_error') });
       body.appendChild(error);
     }
   };
@@ -1015,6 +1033,7 @@ function initFolderPicker() {
           rootSelector.insertBefore(newOpt, rootSelector.lastElementChild);
           rootSelector.value = res.dir;
         }
+        rootSelector.dataset.lastRoot = res.dir;
       }
 
       $('explorerPath').value = res.dir;
@@ -1233,9 +1252,9 @@ document.addEventListener('editor:open-file', (e) => {
 
 document.addEventListener('editor:show-diff', async (e) => {
   if (e.detail) {
-    const { path, oldContent, newContent, resolve } = e.detail;
+    const { path, oldContent, newContent, signal, resolve } = e.detail;
     try {
-      const approved = await diffDialog.showDiffDialog(path, oldContent, newContent);
+      const approved = await diffDialog.showDiffDialog(path, oldContent, newContent, { signal });
       if (resolve) resolve(approved);
     } catch {
       if (resolve) resolve(false);
@@ -1314,38 +1333,75 @@ document.addEventListener('editor:show-diff', async (e) => {
   const root = document.documentElement;
 
   let isDragging = false;
+  let cachedMinW = 200;
+  let cachedMaxW = 320;
+  let resizeRafId = null;
+  let pendingClientX = null;
 
   function getResizeMetrics() {
-    const minW = parseInt(getComputedStyle(root).getPropertyValue('--sidebar-min-width'), 10) || 200;
-    const maxW = parseInt(getComputedStyle(root).getPropertyValue('--sidebar-max-width'), 10) || 320;
-    const current = parseInt(getComputedStyle(root).getPropertyValue('--sidebar-width'), 10) || 280;
+    const style = getComputedStyle(root);
+    const minW = parseInt(style.getPropertyValue('--sidebar-min-width'), 10) || 200;
+    const maxW = parseInt(style.getPropertyValue('--sidebar-max-width'), 10) || 320;
+    const current = parseInt(style.getPropertyValue('--sidebar-width'), 10) || 280;
     return { minW, maxW, current };
   }
 
-  function syncResizeAria(width = getResizeMetrics().current) {
+  function refreshCachedBounds() {
     const { minW, maxW } = getResizeMetrics();
+    cachedMinW = minW;
+    cachedMaxW = maxW;
+  }
+
+  function syncResizeAria(width = getResizeMetrics().current, bounds = null) {
+    const { minW, maxW } = bounds || getResizeMetrics();
     handle.setAttribute('aria-valuemin', String(minW));
     handle.setAttribute('aria-valuemax', String(maxW));
     handle.setAttribute('aria-valuenow', String(width));
   }
 
   function applyWidth(clientX) {
-    const { minW, maxW } = getResizeMetrics();
     let w = clientX;
-    if (w < minW) w = minW;
-    if (w > maxW) w = maxW;
+    if (w < cachedMinW) w = cachedMinW;
+    if (w > cachedMaxW) w = cachedMaxW;
     root.style.setProperty('--sidebar-width', w + 'px');
-    syncResizeAria(w);
+    syncResizeAria(w, { minW: cachedMinW, maxW: cachedMaxW });
   }
 
-  const setDragging = (dragging) => {
-    isDragging = dragging;
-    syncResizeAria();
+  function scheduleApplyWidth(clientX) {
+    pendingClientX = clientX;
+    if (resizeRafId !== null) return;
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = null;
+      if (pendingClientX !== null) {
+        const nextX = pendingClientX;
+        pendingClientX = null;
+        applyWidth(nextX);
+      }
+    });
+  }
+
+  const endDragging = () => {
+    if (!isDragging) return;
+    if (resizeRafId !== null) {
+      cancelAnimationFrame(resizeRafId);
+      resizeRafId = null;
+    }
+    if (pendingClientX !== null) {
+      const finalX = pendingClientX;
+      pendingClientX = null;
+      applyWidth(finalX);
+    }
+    isDragging = false;
+    syncResizeAria(undefined, { minW: cachedMinW, maxW: cachedMaxW });
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
   };
 
   // Mouse events
   handle.addEventListener('mousedown', (e) => {
-    setDragging(true);
+    refreshCachedBounds();
+    isDragging = true;
+    syncResizeAria(undefined, { minW: cachedMinW, maxW: cachedMaxW });
     e.preventDefault();
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
@@ -1353,22 +1409,18 @@ document.addEventListener('editor:show-diff', async (e) => {
 
   document.addEventListener('mousemove', (e) => {
     if (!isDragging) return;
-    applyWidth(e.clientX);
+    scheduleApplyWidth(e.clientX);
   });
 
-  document.addEventListener('mouseup', () => {
-    if (isDragging) {
-      setDragging(false);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    }
-  });
+  document.addEventListener('mouseup', endDragging);
 
   // Touch events
   handle.addEventListener(
     'touchstart',
     () => {
-      setDragging(true);
+      refreshCachedBounds();
+      isDragging = true;
+      syncResizeAria(undefined, { minW: cachedMinW, maxW: cachedMaxW });
       document.body.style.userSelect = 'none';
     },
     { passive: true },
@@ -1379,17 +1431,14 @@ document.addEventListener('editor:show-diff', async (e) => {
     (e) => {
       if (!isDragging) return;
       const touch = e.touches[0];
-      if (touch) applyWidth(touch.clientX);
+      if (touch) scheduleApplyWidth(touch.clientX);
     },
     { passive: true },
   );
 
-  document.addEventListener('touchend', () => {
-    if (isDragging) {
-      setDragging(false);
-      document.body.style.userSelect = '';
-    }
-  });
+  document.addEventListener('touchend', endDragging);
+  document.addEventListener('touchcancel', endDragging);
+  window.addEventListener('blur', endDragging);
 
   // Keyboard support
   handle.addEventListener('keydown', (e) => {

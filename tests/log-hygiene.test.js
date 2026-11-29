@@ -45,4 +45,19 @@ describe('request logger static-asset filtering', () => {
     expect(api.nextCalled).toBe(true);
     expect(api.events).toContain('finish');
   });
+
+  test('handles null metadata without throwing and resets logDir in initLogger', async () => {
+    const { initLogger } = await import('../utils/logger.js');
+    const inst = new Logger({ level: 'error', logToFile: false });
+    expect(() => inst._formatMessage('error', 'boom', null)).not.toThrow();
+
+    const configured = initLogger({
+      logLevel: 'info',
+      logToFile: false,
+      logFilePath: '/tmp/custom/test.log',
+    });
+    expect(configured.logFilePrefix).toBe('test-');
+    const reset = initLogger({ logLevel: 'info', logToFile: false });
+    expect(reset.logFilePrefix).toBe('app-');
+  });
 });

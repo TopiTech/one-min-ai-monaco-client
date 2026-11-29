@@ -437,6 +437,12 @@ describe('Server Factory', () => {
       expect(res.headers['Cache-Control']).toBeUndefined();
       expect(res.headers['X-Content-Type-Options']).toBeUndefined();
     });
+
+    test('does not mark first-party assets as immutable when parent repo path contains vendor or vs', () => {
+      const res = makeRes();
+      setStaticCacheHeaders(res, path.join('C:', 'vendor', 'repo', 'public', 'js', 'api.js'));
+      expect(res.headers['Cache-Control']).toBeUndefined();
+    });
   });
 
   describe('localBffAuth - security', () => {
@@ -507,6 +513,29 @@ describe('Server Factory', () => {
         .set('origin', 'http://evil.example:3000')
         .send({ prompt: 'test' });
       expect(crossOrigin.status).toBe(403);
+    });
+  });
+
+  describe('Health route method and nested OpenAI error formatting', () => {
+    test('GET /api/health succeeds while POST /api/health returns 404', async () => {
+      const getRes = await request(app).get('/api/health');
+      expect(getRes.status).toBe(200);
+      expect(getRes.body.ok).toBe(true);
+
+      const postRes = await request(app).post('/api/health');
+      expect(postRes.status).toBe(404);
+    });
+
+    test('extracts nested err.payload.error.message in API error handler', async () => {
+      const { callOneMin } = await import('../utils/api-client.js');
+      const err = new Error('Upstream failed');
+      err.status = 400;
+      err.payload = { error: { message: 'Specific upstream validation failure' } };
+      callOneMin.mockRejectedValueOnce(err);
+
+      const res = await request(app).post('/api/chat').send({ prompt: 'hello' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('Specific upstream validation failure');
     });
   });
 });

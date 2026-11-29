@@ -849,5 +849,19 @@ describe('AI Routes Integration Tests', () => {
       expect(jsonFallbackRes.text).toContain('event: final-result');
       expect(jsonFallbackRes.text).not.toContain('event: result\n');
     });
+
+    test('POST /api/code/inline-chat accepts empty file content', async () => {
+      callOneMin.mockResolvedValueOnce({ result: '// generated code' });
+      const res = await request(app).post('/api/code/inline-chat').send({
+        prompt: 'Add hello world',
+        code: '',
+        line: 1,
+        column: 1,
+        fileName: 'empty.js',
+        language: 'javascript',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.code).toContain('generated code');
+    });
   });
 });

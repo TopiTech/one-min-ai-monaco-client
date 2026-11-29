@@ -178,7 +178,11 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
 
   const controller = new AbortController();
   const onAbort = () => controller.abort();
-  signal?.addEventListener?.('abort', onAbort, { once: true });
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else {
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   try {
     let currentUrl = parsed;
@@ -420,7 +424,9 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
     nested[key] = rawValue;
   }
 
-  if (Object.keys(nested).length === 0) return {};
+  if (Object.keys(nested).length === 0 && !descriptors.some((descriptor) => descriptor.required)) {
+    return {};
+  }
 
   for (const descriptor of descriptors) {
     if (!(descriptor.key in nested)) continue;

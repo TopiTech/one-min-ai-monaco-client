@@ -172,12 +172,15 @@ export function buildOneMinOpenAiChatPayload({
         content: typeof m?.content === 'string' ? m.content : String(m?.content ?? ''),
       });
     }
+    if (!normalizedMessages.some((m) => m.role !== 'system') && prompt) {
+      normalizedMessages.push({ role: 'user', content: String(prompt) });
+    }
   } else if (prompt) {
     normalizedMessages.push({ role: 'user', content: String(prompt) });
   }
 
   const maxAllowed = selectedModel.toLowerCase().startsWith('gpt-4o') ? 16384 : 32768;
-  const maxCompletionTokens = Math.min(Math.max(Number(maxTokens) || 4096, 1), maxAllowed);
+  const maxCompletionTokens = Math.floor(Math.min(Math.max(Number(maxTokens) || 4096, 1), maxAllowed));
 
   const payload = {
     model: selectedModel,

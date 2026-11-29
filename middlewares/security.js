@@ -100,7 +100,9 @@ export function configureCSP() {
     },
     crossOriginEmbedderPolicy: false,
     xFrameOptions: { action: 'deny' },
-    ...(isAndroid ? { hsts: false } : {}),
+    // HSTS is controlled exclusively by `securityHeaders` so it is emitted
+    // only in production (non-Android) environments.
+    hsts: false,
   });
 }
 

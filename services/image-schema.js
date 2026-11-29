@@ -97,11 +97,13 @@ function buildDescriptor({ key, source, meta = {}, fallbackDescription = '' }) {
     description: source.description || fallbackDescription || '',
   };
 
-  const min = meta.min !== undefined ? meta.min : source.min;
-  const max = meta.max !== undefined ? meta.max : source.max;
+  const rawMin = meta.min !== undefined ? meta.min : source.min;
+  const rawMax = meta.max !== undefined ? meta.max : source.max;
+  const min = toNumberOrUndefined(rawMin);
+  const max = toNumberOrUndefined(rawMax);
   if (ui === 'number') {
-    if (Number.isFinite(Number(min))) descriptor.min = Number(min);
-    if (Number.isFinite(Number(max))) descriptor.max = Number(max);
+    if (min !== undefined) descriptor.min = min;
+    if (max !== undefined) descriptor.max = max;
     descriptor.step =
       meta.step !== undefined ? meta.step : Number.isInteger(source.step) ? source.step : undefined;
     if (descriptor.step === undefined) {
@@ -423,10 +425,12 @@ export function describeOneForAllParams(entry) {
         const min = toNumberOrUndefined(field.min);
         const max = toNumberOrUndefined(field.max);
         const step = toNumberOrUndefined(field.step);
+        const rawFieldType = String(field?.type || '').toUpperCase();
         if (min !== undefined) descriptor.min = min;
         if (max !== undefined) descriptor.max = max;
-        descriptor.step = step !== undefined ? step : 1;
-        descriptor.integer = descriptor.step === 1;
+        descriptor.step = step !== undefined ? step : rawFieldType === 'FLOAT' ? 0.1 : 1;
+        descriptor.integer =
+          rawFieldType === 'INTEGER' || (rawFieldType !== 'FLOAT' && Number.isInteger(descriptor.step));
       }
       if (field.default_value !== undefined && field.default_value !== null && field.default_value !== '') {
         descriptor.default = /^-?\d+(?:\.\d+)?$/.test(String(field.default_value))
@@ -594,8 +598,11 @@ function coerceSingleValue(descriptor, raw) {
     }
     if (Array.isArray(descriptor.options) && descriptor.options.length > 0) {
       const match = descriptor.options.find((option) => String(option) === value);
-      if (!match && !descriptor.allowOther) {
+      if (match === undefined && !descriptor.allowOther) {
         return { issue: `${key} must be one of: ${descriptor.options.join(', ')}` };
+      }
+      if (match !== undefined) {
+        return { value: match };
       }
     }
     return { value };

@@ -74,8 +74,7 @@ function isCrawlStatusString(str) {
 }
 
 function normalizeTextValue(value, seen = new WeakSet(), { stringifyObjects = false } = {}) {
-  if (value === undefined) return undefined;
-  if (value === null) return 'null';
+  if (value === undefined || value === null) return undefined;
   if (typeof value === 'string') {
     return value || undefined;
   }

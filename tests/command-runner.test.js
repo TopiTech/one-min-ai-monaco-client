@@ -201,5 +201,39 @@ describe('command-runner', () => {
       expect(checkCommandSafety('node server.js -p 3000').safe).toBe(true);
       expect(checkCommandSafety('python app.py -m').safe).toBe(true);
     });
+
+    test('blocks interpreter flag bypasses with script-extension option values and git config overrides', () => {
+      expect(checkCommandSafety('node --title=x.js -e "console.log(1)"').safe).toBe(false);
+      expect(checkCommandSafety('node --title x.js -e "console.log(1)"').safe).toBe(false);
+      expect(checkCommandSafety('python3 -X a.py -c "print(1)"').safe).toBe(false);
+
+      expect(checkCommandSafety('git -c alias.pwn="!whoami" pwn').safe).toBe(false);
+      expect(checkCommandSafety('git -ccore.sshCommand=evil fetch').safe).toBe(false);
+      expect(checkCommandSafety('git --upload-pack=evil fetch').safe).toBe(false);
+
+      expect(checkCommandSafety('cat .env.local').safe).toBe(false);
+      expect(checkCommandSafety('grep SECRET .env.production').safe).toBe(false);
+      expect(checkCommandSafety('cat /home/user/.ssh/id_rsa').safe).toBe(false);
+      expect(checkCommandSafety('cat .onemin-ai/data/api_keys.json').safe).toBe(false);
+    });
+
+    test('executeCommand terminates child process when AbortSignal aborts', async () => {
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cmd-abort-'));
+      const sleepScript = path.join(tmpDir, 'sleep.js');
+      await fs.writeFile(sleepScript, 'setTimeout(() => {}, 15000);', 'utf8');
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 150);
+      try {
+        const result = await executeCommand('node sleep.js', {
+          cwd: tmpDir,
+          timeoutMs: 10000,
+          signal: controller.signal,
+        });
+        expect(result.aborted).toBe(true);
+        expect(result.exitCode).not.toBe(0);
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
+    }, 10000);
   });
 });

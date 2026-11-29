@@ -371,5 +371,55 @@ describe('config/models.js', () => {
         }
       }
     });
+
+    test('does not tag non-reasoning models as reasoning', async () => {
+      const { getChatModels, resetProviderModels } = await import('../config/models.js');
+      resetProviderModels('1min');
+      const grokNonReasoning = getChatModels('1min').find((m) => m.id === 'grok-4-fast-non-reasoning');
+      expect(grokNonReasoning).toBeDefined();
+      expect(grokNonReasoning.tags).not.toContain('reasoning');
+    });
+
+    test('ignores stale in-flight sync results if resetProviderModels runs mid-fetch', async () => {
+      const prevKey = process.env.ONE_MIN_AI_API_KEY;
+      process.env.ONE_MIN_AI_API_KEY = 'test-1min-key';
+
+      try {
+        const resolvers = [];
+        globalThis.fetch = jest.fn(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(resolve);
+            }),
+        );
+        const { fetchModels, resetProviderModels, getModelSyncStatus, getChatModels } =
+          await import('../config/models.js');
+        const pending = fetchModels({ provider: '1min' });
+        await Promise.resolve();
+        resetProviderModels('1min');
+
+        for (const resolveFetch of resolvers) {
+          resolveFetch({
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({
+              models: [{ type: 'CHAT', id: 'stale-remote-model', label: 'Stale' }],
+            }),
+            text: async () => '{}',
+          });
+        }
+
+        await pending;
+        expect(getModelSyncStatus('1min').source).toBe('fallback');
+        expect(getChatModels('1min').some((m) => m.id === 'stale-remote-model')).toBe(false);
+      } finally {
+        if (prevKey === undefined) {
+          delete process.env.ONE_MIN_AI_API_KEY;
+        } else {
+          process.env.ONE_MIN_AI_API_KEY = prevKey;
+        }
+      }
+    });
   });
 });

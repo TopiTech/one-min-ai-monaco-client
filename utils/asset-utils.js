@@ -18,7 +18,7 @@ export function isS3BucketUrl(parsed, buckets, { allowExactHost = false, allowDa
     if (!bucket) continue;
     const escapedBucket = bucket.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const isVirtualHostS3 =
-      (allowExactHost && parsed.hostname === bucket) ||
+      (allowExactHost && parsed.hostname.toLowerCase() === bucket.toLowerCase()) ||
       new RegExp(`^${escapedBucket}\\.s3(?:${regionSep}[\\w-]+)?\\.amazonaws\\.com$`, 'i').test(
         parsed.hostname,
       ) ||
@@ -64,29 +64,32 @@ export function unwrapAssetProxyUrl(rawUrl) {
   return trimmed;
 }
 
+const MAX_EXTRACT_ASSET_DEPTH = 5;
+
 /**
  * Extracts a 1min.ai asset key from various URL formats.
  * Handles local proxy URLs, full HTTP/HTTPS URLs, and bare keys.
  *
  * @param {string} imageUrl - The image URL or asset key to extract from.
+ * @param {number} [depth] - Internal recursion depth guard.
  * @returns {string} The extracted asset key.
  */
-export function extractAssetKey(imageUrl) {
+export function extractAssetKey(imageUrl, depth = 0) {
   if (!imageUrl || typeof imageUrl !== 'string') return imageUrl;
 
   let decoded = imageUrl;
 
   // Handle local proxy URLs
-  if (decoded.startsWith('/api/assets/proxy')) {
+  if (depth < MAX_EXTRACT_ASSET_DEPTH && decoded.startsWith('/api/assets/proxy')) {
     try {
       const parsedProxy = new URL(decoded, 'http://localhost');
       const keyParam = parsedProxy.searchParams.get('key');
       const urlParam = parsedProxy.searchParams.get('url');
       if (keyParam) {
-        return extractAssetKey(keyParam);
+        return extractAssetKey(keyParam, depth + 1);
       }
       if (urlParam) {
-        return extractAssetKey(urlParam);
+        return extractAssetKey(urlParam, depth + 1);
       }
     } catch {
       // ignore

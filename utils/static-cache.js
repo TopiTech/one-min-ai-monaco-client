@@ -22,7 +22,7 @@ export function setStaticCacheHeaders(res, filePath) {
   if (normalized.endsWith('.js')) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
   }
-  if (/(\/|\\)(vs|vendor)(\/|\\)/.test(normalized)) {
+  if (/(\/|\\)public(\/|\\)(vs|vendor)(\/|\\)/.test(normalized)) {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   }
 }

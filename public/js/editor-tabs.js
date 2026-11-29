@@ -42,6 +42,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
   function updateActiveFileUi(filePath) {
     const isFileReadOnly = isReadOnly(filePath);
     const fileName = filePath.replace(/\\/g, '/').split('/').pop();
+    dom.currentFileName.removeAttribute?.('data-i18n');
     dom.currentFileName.textContent = isFileReadOnly ? `${fileName} (${t('file_read_only')})` : fileName;
     dom.currentFileName.title = isFileReadOnly ? `${filePath} (${t('file_read_only')})` : filePath;
     dom.saveFileBtn.disabled = isFileReadOnly;
@@ -97,6 +98,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       blankModel.setValue('');
       editorManager.instance.setModel(blankModel);
     }
+    dom.currentFileName.setAttribute?.('data-i18n', 'no_file_selected');
     dom.currentFileName.textContent = t('no_file_selected');
     dom.currentFileName.title = '';
     dom.saveFileBtn.disabled = true;

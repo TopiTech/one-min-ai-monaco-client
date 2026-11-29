@@ -150,7 +150,7 @@ function extractZip(zipPath, destDir) {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
       ],
       destDir,
     );
@@ -182,37 +182,31 @@ export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
     return libnodeDir;
   }
 
-  const tmpZip = path.join(os.tmpdir(), `nodejs-mobile-${NODEJS_MOBILE_VERSION}-android.zip`);
-  let shouldDownload = true;
-  if (fs.existsSync(tmpZip)) {
-    const existingHash = await computeFileSha256(tmpZip);
-    if (existingHash === NODEJS_MOBILE_SHA256) {
-      shouldDownload = false;
-      console.log('[android-prepare] Using cached verified nodejs-mobile archive from temp directory.');
-    }
+  const tmpWorkDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nodejs-mobile-'));
+  if (process.platform !== 'win32') {
+    await fsp.chmod(tmpWorkDir, 0o700).catch(() => {});
   }
-
-  if (shouldDownload) {
+  const tmpZip = path.join(tmpWorkDir, NODEJS_MOBILE_ASSET);
+  try {
     console.log(`[android-prepare] Downloading nodejs-mobile ${NODEJS_MOBILE_VERSION}...`);
     await downloadFile(NODEJS_MOBILE_URL, tmpZip);
-  }
 
-  const actualHash = await computeFileSha256(tmpZip);
-  if (actualHash !== NODEJS_MOBILE_SHA256) {
-    await fsp.rm(tmpZip, { force: true }).catch(() => {});
-    throw new Error(
-      `SHA-256 mismatch for nodejs-mobile archive. Expected ${NODEJS_MOBILE_SHA256}, got ${actualHash}`,
-    );
-  }
+    const actualHash = await computeFileSha256(tmpZip);
+    if (actualHash !== NODEJS_MOBILE_SHA256) {
+      throw new Error(
+        `SHA-256 mismatch for nodejs-mobile archive. Expected ${NODEJS_MOBILE_SHA256}, got ${actualHash}`,
+      );
+    }
 
-  await fsp.rm(libnodeDir, { recursive: true, force: true });
-  extractZip(tmpZip, libnodeDir);
+    await fsp.rm(libnodeDir, { recursive: true, force: true });
+    extractZip(tmpZip, libnodeDir);
+  } finally {
+    await fsp.rm(tmpWorkDir, { recursive: true, force: true }).catch(() => {});
+  }
 
   for (const abi of UNUSED_ABIS) {
     await fsp.rm(path.join(libnodeDir, 'bin', abi), { recursive: true, force: true });
   }
-
-  await fsp.rm(tmpZip, { force: true }).catch(() => {});
 
   for (const abi of TARGET_ABIS) {
     const soPath = path.join(libnodeDir, 'bin', abi, 'libnode.so');
@@ -298,7 +292,8 @@ export async function stageNodeProject(projectRoot = DEFAULT_PROJECT_ROOT, { ins
     recursive: true,
     filter: (srcPath) => {
       const rel = path.relative(publicSrc, srcPath).replace(/\\/g, '/');
-      return rel !== 'vs' && !rel.startsWith('vs/');
+      const topSegment = rel.split('/')[0];
+      return rel !== 'vs' && !rel.startsWith('vs/') && !topSegment.startsWith('.vs-staging-');
     },
   });
 
@@ -322,7 +317,7 @@ export async function runAndroidPrepare({
   installProdDeps = true,
 } = {}) {
   console.log('[android-prepare] Copying vendored frontend assets...');
-  runChecked('node', [path.join(projectRoot, 'scripts', 'copy-vendor.js')], projectRoot);
+  runChecked(process.execPath, [path.join(projectRoot, 'scripts', 'copy-vendor.js')], projectRoot);
 
   if (!skipLibnode) {
     await ensureLibnode(projectRoot);
@@ -331,7 +326,20 @@ export async function runAndroidPrepare({
   console.log('[android-prepare] Done.');
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+function safeRealpath(targetPath) {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const entry = safeRealpath(process.argv[1]);
+  const self = safeRealpath(__filename);
+  return process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+})();
 
 if (isDirectRun) {
   const args = new Set(process.argv.slice(2));

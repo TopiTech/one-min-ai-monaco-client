@@ -76,6 +76,7 @@ class Logger {
     this.logToFile = options.logToFile ?? false;
     this.logDir = options.logDir || DEFAULT_LOG_DIR;
     this.logFilePrefix = 'app-';
+    this._writeChain = Promise.resolve();
 
     // If logFilePath is provided (e.g. "logs/app.log"), extract the directory
     // and derive a file prefix so the date-rotation naming is preserved.
@@ -105,7 +106,7 @@ class Logger {
   _formatMessage(level, message, meta = {}) {
     const timestamp = new Date().toISOString();
     let metaStr = '';
-    if (Object.keys(meta).length) {
+    if (meta && typeof meta === 'object' && Object.keys(meta).length) {
       try {
         // D-1: Globally sanitize log metadata to prevent accidental leakage
         // of sensitive credentials or payloads to log files.
@@ -149,9 +150,11 @@ class Logger {
     const date = new Date().toISOString().split('T')[0];
     const logFile = path.join(this.logDir, `${this.logFilePrefix}${date}.log`);
 
-    appendFile(logFile, formattedMessage + '\n').catch((err) => {
-      console.error(`Failed to write to log file: ${err.message}`);
-    });
+    this._writeChain = this._writeChain
+      .then(() => appendFile(logFile, formattedMessage + '\n'))
+      .catch((err) => {
+        console.error(`Failed to write to log file: ${err.message}`);
+      });
   }
 
   /**
@@ -263,6 +266,9 @@ export function initLogger(config = {}) {
     logger.logDir = path.dirname(p);
     const basename = path.basename(p, path.extname(p));
     logger.logFilePrefix = basename + '-';
+  } else {
+    logger.logDir = DEFAULT_LOG_DIR;
+    logger.logFilePrefix = 'app-';
   }
   if (logger.logToFile) {
     logger._ensureLogDir();

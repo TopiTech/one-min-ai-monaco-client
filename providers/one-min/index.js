@@ -197,8 +197,20 @@ export const oneMinProvider = {
       }
     }
 
+    const effectivePrompt =
+      prompt ||
+      (Array.isArray(messages) && messages.length > 0
+        ? messages
+            .map((m) => {
+              const role = m?.role ? `[${String(m.role)}]: ` : '';
+              return `${role}${typeof m?.content === 'string' ? m.content : String(m?.content ?? '')}`;
+            })
+            .filter(Boolean)
+            .join('\n')
+        : '');
+
     const payload = buildCodePayload({
-      prompt,
+      prompt: effectivePrompt,
       model: selectedModel,
       webSearch,
       parsedNumOfSite,

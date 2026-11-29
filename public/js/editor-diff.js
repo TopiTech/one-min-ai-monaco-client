@@ -97,25 +97,78 @@ export function createDiffDialog({ t, getThemeName }) {
     diffEditor?.layout();
   }
 
-  function showDiffDialog(filePath, oldContent, newContent) {
-    const run = dialogQueue.then(() => showDiffDialogInternal(filePath, oldContent, newContent));
+  function showDiffDialog(filePath, oldContent, newContent, options = {}) {
+    const run = dialogQueue.then(() => showDiffDialogInternal(filePath, oldContent, newContent, options));
     dialogQueue = run.catch(() => {});
     return run;
   }
 
-  async function showDiffDialogInternal(filePath, oldContent, newContent) {
+  async function showDiffDialogInternal(filePath, oldContent, newContent, options = {}) {
+    const { signal } = options || {};
+    if (signal?.aborted) return false;
     let modal = null;
     let container = null;
     let pathLabel;
     let inlineToggle = null;
     let applyButton = null;
     let cancelButton = null;
-    let originalModel;
-    let modifiedModel;
+    let previousActiveElement = null;
+    let focusTimerId = null;
     let fallbackLayoutTimer = null;
     let onKeyDown = null;
     let onBackdropClick = null;
-    let cleanupSession = () => {};
+    let onAbort = null;
+
+    const cleanupSession = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener?.('abort', onAbort);
+        onAbort = null;
+      }
+      if (focusTimerId !== null) {
+        clearTimeout(focusTimerId);
+        focusTimerId = null;
+      }
+      if (fallbackLayoutTimer !== null) {
+        clearTimeout(fallbackLayoutTimer);
+        fallbackLayoutTimer = null;
+      }
+
+      disconnectResizeObserver();
+
+      if (diffEditor) {
+        diffEditor.setModel(null);
+      }
+
+      disposeActiveModels();
+
+      if (modal) {
+        setModalVisible(modal, false);
+      }
+
+      if (inlineToggle) {
+        inlineToggle.onchange = null;
+      }
+      if (applyButton) {
+        applyButton.onclick = null;
+      }
+      if (cancelButton) {
+        cancelButton.onclick = null;
+      }
+      if (modal && onBackdropClick) {
+        modal.removeEventListener('click', onBackdropClick);
+      }
+      if (onKeyDown) {
+        document.removeEventListener('keydown', onKeyDown);
+      }
+
+      if (container) {
+        container.style.minHeight = '';
+      }
+
+      if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
+        previousActiveElement.focus();
+      }
+    };
 
     if (!isMonacoAvailable()) return false;
 
@@ -136,8 +189,8 @@ export function createDiffDialog({ t, getThemeName }) {
 
       pathLabel.textContent = t('diff_file_label', { path: filePath });
       setModalVisible(modal, true);
-      const previousActiveElement = document.activeElement;
-      let focusTimerId = setTimeout(() => {
+      previousActiveElement = document.activeElement;
+      focusTimerId = setTimeout(() => {
         focusTimerId = null;
         if (cancelButton && typeof cancelButton.focus === 'function') {
           cancelButton.focus();
@@ -167,8 +220,8 @@ export function createDiffDialog({ t, getThemeName }) {
 
       disposeActiveModels();
       const { originalUri, modifiedUri } = getSafeModelUris(filePath);
-      originalModel = monaco.editor.createModel(oldContent ?? '', undefined, originalUri);
-      modifiedModel = monaco.editor.createModel(newContent ?? '', undefined, modifiedUri);
+      const originalModel = monaco.editor.createModel(oldContent ?? '', undefined, originalUri);
+      const modifiedModel = monaco.editor.createModel(newContent ?? '', undefined, modifiedUri);
       activeModels = { original: originalModel, modified: modifiedModel };
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
 
@@ -187,59 +240,16 @@ export function createDiffDialog({ t, getThemeName }) {
       resizeObserver.observe(container);
 
       await waitForDiffLayout(container, diffEditor);
+      if (signal?.aborted) {
+        cleanupSession();
+        return false;
+      }
 
       fallbackLayoutTimer = window.setTimeout(() => {
         if (modal && !modal.classList.contains('u-hidden')) {
           diffEditor?.layout();
         }
       }, 200);
-
-      cleanupSession = () => {
-        if (focusTimerId !== null) {
-          clearTimeout(focusTimerId);
-          focusTimerId = null;
-        }
-        if (fallbackLayoutTimer !== null) {
-          clearTimeout(fallbackLayoutTimer);
-          fallbackLayoutTimer = null;
-        }
-
-        disconnectResizeObserver();
-
-        if (diffEditor) {
-          diffEditor.setModel(null);
-        }
-
-        disposeActiveModels();
-
-        if (modal) {
-          setModalVisible(modal, false);
-        }
-
-        if (inlineToggle) {
-          inlineToggle.onchange = null;
-        }
-        if (applyButton) {
-          applyButton.onclick = null;
-        }
-        if (cancelButton) {
-          cancelButton.onclick = null;
-        }
-        if (modal && onBackdropClick) {
-          modal.removeEventListener('click', onBackdropClick);
-        }
-        if (onKeyDown) {
-          document.removeEventListener('keydown', onKeyDown);
-        }
-
-        if (container) {
-          container.style.minHeight = '';
-        }
-
-        if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
-          previousActiveElement.focus();
-        }
-      };
 
       return await new Promise((resolve) => {
         let settled = false;
@@ -250,6 +260,15 @@ export function createDiffDialog({ t, getThemeName }) {
           cleanupSession();
           resolve(accepted);
         };
+
+        if (signal) {
+          onAbort = () => settle(false);
+          if (signal.aborted) {
+            settle(false);
+            return;
+          }
+          signal.addEventListener?.('abort', onAbort, { once: true });
+        }
 
         onKeyDown = (event) => {
           if (event.key === 'Escape' && modal && !modal.classList.contains('u-hidden')) {

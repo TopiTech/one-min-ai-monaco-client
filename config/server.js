@@ -94,6 +94,13 @@ function parseString(raw, fallback, validator = null) {
   return v;
 }
 
+function parseModelString(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed.length > 100) return fallback;
+  return trimmed;
+}
+
 function parseSize(raw, fallback) {
   // Accept plain bytes or the `2mb` / `512kb` form used by Express body-parser.
   if (!raw) return fallback;
@@ -175,15 +182,11 @@ export const serverConfig = {
   apiRetryDelay: intInRange(process.env.API_RETRY_DELAY, 0, MAX_API_TIMEOUT, FALLBACK.apiRetryDelay),
 
   // Default models (1min.ai)
-  defaultChatModel: parseString(process.env.DEFAULT_CHAT_MODEL, 'gpt-4o-mini', (s) => s.length <= 100),
-  defaultCodeModel: parseString(process.env.DEFAULT_CODE_MODEL, 'qwen3-coder-plus', (s) => s.length <= 100),
-  defaultImageModel: parseString(process.env.DEFAULT_IMAGE_MODEL, 'gpt-image-2', (s) => s.length <= 100),
-  defaultImageEditorModel: parseString(
-    process.env.DEFAULT_IMAGE_EDITOR_MODEL,
-    'gpt-image-2',
-    (s) => s.length <= 100,
-  ),
-  defaultVideoModel: parseString(process.env.DEFAULT_VIDEO_MODEL, 'kling', (s) => s.length <= 100),
+  defaultChatModel: parseModelString(process.env.DEFAULT_CHAT_MODEL, 'gpt-4o-mini'),
+  defaultCodeModel: parseModelString(process.env.DEFAULT_CODE_MODEL, 'qwen3-coder-plus'),
+  defaultImageModel: parseModelString(process.env.DEFAULT_IMAGE_MODEL, 'gpt-image-2'),
+  defaultImageEditorModel: parseModelString(process.env.DEFAULT_IMAGE_EDITOR_MODEL, 'gpt-image-2'),
+  defaultVideoModel: parseModelString(process.env.DEFAULT_VIDEO_MODEL, 'kling'),
 
   // Multi-provider settings
   defaultProvider: parseString(process.env.DEFAULT_PROVIDER, '1min', (s) => ['1min', '1forall'].includes(s)),
@@ -200,31 +203,17 @@ export const serverConfig = {
   oneForAllMaxTokensAutocomplete: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_AUTOCOMPLETE, 32, 32768, 256),
   oneForAllMaxTokensInline: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_INLINE, 64, 32768, 1024),
   oneForAllMaxTokensChat: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_CHAT, 128, 32768, 4096),
-  defaultChatModel1ForAll: parseString(
-    process.env.DEFAULT_CHAT_MODEL_1FORALL,
-    'gpt-4o-mini',
-    (s) => s.length <= 100,
-  ),
-  defaultCodeModel1ForAll: parseString(
-    process.env.DEFAULT_CODE_MODEL_1FORALL,
-    'gpt-4o',
-    (s) => s.length <= 100,
-  ),
-  defaultImageModel1ForAll: parseString(
+  defaultChatModel1ForAll: parseModelString(process.env.DEFAULT_CHAT_MODEL_1FORALL, 'gpt-4o-mini'),
+  defaultCodeModel1ForAll: parseModelString(process.env.DEFAULT_CODE_MODEL_1FORALL, 'gpt-4o'),
+  defaultImageModel1ForAll: parseModelString(
     process.env.DEFAULT_IMAGE_MODEL_1FORALL,
     'black-forest-labs/flux-schnell',
-    (s) => s.length <= 100,
   ),
-  defaultImageEditorModel1ForAll: parseString(
+  defaultImageEditorModel1ForAll: parseModelString(
     process.env.DEFAULT_IMAGE_EDITOR_MODEL_1FORALL,
     'stable-diffusion-image',
-    (s) => s.length <= 100,
   ),
-  defaultVideoModel1ForAll: parseString(
-    process.env.DEFAULT_VIDEO_MODEL_1FORALL,
-    'google-veo3',
-    (s) => s.length <= 100,
-  ),
+  defaultVideoModel1ForAll: parseModelString(process.env.DEFAULT_VIDEO_MODEL_1FORALL, 'google-veo3'),
 
   // API base URL override (1min.ai production by default; useful for
   // local mock servers or staging environments).

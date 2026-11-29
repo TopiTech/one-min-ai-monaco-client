@@ -151,15 +151,21 @@ export function maskApiKey(key) {
   return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
 }
 
-function loadStoredKeysSync() {
+let isLoadingStoredKeys = false;
+
+function loadStoredKeysSync({ throwOnReadError = false } = {}) {
   if (memoryKeysCache !== null) {
     return memoryKeysCache;
+  }
+  if (isLoadingStoredKeys) {
+    return {};
   }
   const filePath = getEffectiveFilePath();
   if (!filePath) {
     memoryKeysCache = {};
     return memoryKeysCache;
   }
+  isLoadingStoredKeys = true;
   try {
     if (!fs.existsSync(filePath)) {
       memoryKeysCache = {};
@@ -180,16 +186,30 @@ function loadStoredKeysSync() {
     memoryKeysCache = clean;
     return memoryKeysCache;
   } catch (err) {
-    // A truncated or hand-edited store parses as nothing, and because the cache
-    // is now empty the next save would replace the file outright. Move the
-    // unreadable bytes aside first so they can still be inspected/repaired.
-    const preservedAs = err instanceof SyntaxError ? quarantineCorruptFileSync(filePath) : null;
-    logger.warn('Failed to read stored API keys file; starting with empty UI key store', {
+    if (err instanceof SyntaxError) {
+      // A truncated or hand-edited store parses as nothing, and because the cache
+      // is now empty the next save would replace the file outright. Move the
+      // unreadable bytes aside first so they can still be inspected/repaired.
+      const preservedAs = quarantineCorruptFileSync(filePath);
+      memoryKeysCache = {};
+      logger.warn('Failed to read stored API keys file; starting with empty UI key store', {
+        error: err.message,
+        preservedAs,
+      });
+      return memoryKeysCache;
+    }
+    // Transient or permission I/O error (EBUSY, EACCES, EMFILE): keep memoryKeysCache
+    // null so subsequent reads can recover, and refuse destructive writes when asked.
+    logger.warn('Failed to read stored API keys file; keeping store cache uninitialized', {
       error: err.message,
-      preservedAs,
+      code: err.code,
     });
-    memoryKeysCache = {};
-    return memoryKeysCache;
+    if (throwOnReadError) {
+      throw err;
+    }
+    return {};
+  } finally {
+    isLoadingStoredKeys = false;
   }
 }
 
@@ -280,7 +300,7 @@ export async function setApiKey(providerId, rawKey) {
   }
   const validated = validateApiKeyInput(rawKey);
   await keyStoreLock.acquire('api_keys', async () => {
-    const current = { ...loadStoredKeysSync(), [providerId]: validated };
+    const current = { ...loadStoredKeysSync({ throwOnReadError: true }), [providerId]: validated };
     await persistStoredKeys(current);
   });
   return {
@@ -301,7 +321,7 @@ export async function deleteApiKey(providerId) {
     throw new HttpError(400, `Unsupported provider: ${providerId}`, 'INVALID_PROVIDER');
   }
   await keyStoreLock.acquire('api_keys', async () => {
-    const current = { ...loadStoredKeysSync() };
+    const current = { ...loadStoredKeysSync({ throwOnReadError: true }) };
     delete current[providerId];
     await persistStoredKeys(current);
   });
@@ -340,7 +360,7 @@ export function getProvidersKeyStatus() {
  * @returns {string[]}
  */
 export function getActiveSecretValues() {
-  const stored = loadStoredKeysSync();
+  const stored = memoryKeysCache !== null ? memoryKeysCache : isLoadingStoredKeys ? {} : loadStoredKeysSync();
   const candidates = [
     process.env.ONE_MIN_AI_API_KEY,
     process.env.ONEMIN_API_KEY,

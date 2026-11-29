@@ -122,6 +122,21 @@ describe('api-client', () => {
     test('should handle empty object', () => {
       expect(extractText({})).toBe('{}');
     });
+
+    test('should ignore null candidate fields instead of short-circuiting with "null"', () => {
+      expect(extractText({ content: null, text: 'Fallback answer' })).toBe('Fallback answer');
+      expect(
+        extractText({
+          aiRecord: {
+            aiRecordDetail: {
+              resultObject: null,
+              result: 'Real result',
+            },
+          },
+        }),
+      ).toBe('Real result');
+      expect(extractText({ resultObject: [null, 'Valid item'] })).toBe('Valid item');
+    });
   });
 
   describe('normalizeAssetResponse', () => {
