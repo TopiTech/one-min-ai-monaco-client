@@ -548,4 +548,71 @@ describe('normalizeOneMinResponse', () => {
     await expect(fetchWithTimeout('https://example.invalid', {}, 0)).resolves.toBeInstanceOf(Response);
     await expect(fetchWithTimeout('https://example.invalid', {}, Infinity)).resolves.toBeInstanceOf(Response);
   });
+
+  test('merges custom headers case-insensitively onto auth headers', async () => {
+    const { createHttpClient } = await import('../utils/http-client.js');
+    globalThis.fetch = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+
+    const client = createHttpClient({
+      providerLabel: 'TestProvider',
+      getBaseUrl: () => 'https://example.invalid',
+      getAuthHeaders: () => ({ Authorization: 'Bearer default', 'API-KEY': 'default-key' }),
+    });
+
+    await client('/test', {
+      method: 'POST',
+      headers: { authorization: 'Bearer custom', 'api-key': 'custom-key' },
+    });
+
+    const [, init] = globalThis.fetch.mock.calls[0];
+    expect(init.headers).toEqual({
+      authorization: 'Bearer custom',
+      'api-key': 'custom-key',
+    });
+  });
+
+  test('preserves retryable network error codes on error and error.cause across retries', async () => {
+    const { createHttpClient } = await import('../utils/http-client.js');
+    const { serverConfig } = await import('../config/server.js');
+    const prevAttempts = serverConfig.apiRetryAttempts;
+    const prevDelay = serverConfig.apiRetryDelay;
+    serverConfig.apiRetryAttempts = 2;
+    serverConfig.apiRetryDelay = 0;
+
+    let attemptCount = 0;
+    globalThis.fetch = jest.fn(async () => {
+      attemptCount++;
+      if (attemptCount === 1) {
+        throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+      }
+      if (attemptCount === 2) {
+        const cause = Object.assign(new Error('connect reset'), { code: 'ECONNRESET' });
+        throw new TypeError('fetch failed', { cause });
+      }
+      return new Response(JSON.stringify({ recovered: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    try {
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({}),
+      });
+      const res = await client('/models', { method: 'GET' });
+      expect(res).toEqual({ recovered: true });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      serverConfig.apiRetryAttempts = prevAttempts;
+      serverConfig.apiRetryDelay = prevDelay;
+    }
+  });
 });

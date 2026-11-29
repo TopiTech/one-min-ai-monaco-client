@@ -503,6 +503,17 @@ router.post('/delete', async (req, res, next) => {
 /**
  * Rename/move a file or directory.
  */
+async function renameWithErrorMapping(src, dest) {
+  try {
+    await fs.rename(src, dest);
+  } catch (fsErr) {
+    if (['EINVAL', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(fsErr?.code)) {
+      throw new BadRequestError(`Cannot rename target: ${fsErr.message}`);
+    }
+    throw fsErr;
+  }
+}
+
 router.post('/rename', async (req, res, next) => {
   try {
     const result = renameSchema.safeParse(req.body);
@@ -523,7 +534,7 @@ router.post('/rename', async (req, res, next) => {
       const safeOldPath = path.join(realOldParent, path.basename(resolvedOld));
       assertNotWriteProtectedPath(safeOldPath);
       const realNew = await getSafeRealPath(resolvedNew);
-      await fs.rename(safeOldPath, realNew);
+      await renameWithErrorMapping(safeOldPath, realNew);
       return res.json({ ok: true, oldPath: safeOldPath, newPath: realNew });
     }
 
@@ -548,14 +559,7 @@ router.post('/rename', async (req, res, next) => {
       }
     }
 
-    try {
-      await fs.rename(realOld, realNew);
-    } catch (fsErr) {
-      if (['EINVAL', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(fsErr?.code)) {
-        throw new BadRequestError(`Cannot rename target: ${fsErr.message}`);
-      }
-      throw fsErr;
-    }
+    await renameWithErrorMapping(realOld, realNew);
     res.json({ ok: true, oldPath: realOld, newPath: realNew });
   } catch (err) {
     next(err);

@@ -74,7 +74,7 @@ export function localBffAuth({ requireToken = true, authToken } = {}) {
       if (secFetchSite === 'same-origin' || secFetchSite === 'none') return true;
       const checkUrl = (urlStr) => {
         try {
-          return host && new URL(urlStr).host === host;
+          return host && new URL(urlStr).host.toLowerCase() === host.toLowerCase();
         } catch {
           return false;
         }

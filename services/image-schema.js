@@ -507,6 +507,13 @@ function coerceSingleValue(descriptor, raw) {
   }
 
   if (type === 'number') {
+    if (typeof raw === 'string' && raw.trim() === '') {
+      if (descriptor.required) return { issue: `${key} is required` };
+      return { skip: true };
+    }
+    if (typeof raw !== 'number' && typeof raw !== 'string') {
+      return { issue: `${key} must be a finite number` };
+    }
     const num = Number(raw);
     if (!Number.isFinite(num)) return { issue: `${key} must be a finite number` };
     if (descriptor.integer && !Number.isInteger(num)) return { issue: `${key} must be an integer` };
@@ -530,7 +537,10 @@ function coerceSingleValue(descriptor, raw) {
   }
 
   if (type === 'image') {
-    const value = String(raw).trim();
+    if (typeof raw !== 'string') {
+      return { issue: `${key} must be a non-empty image reference` };
+    }
+    const value = raw.trim();
     if (!value) return { issue: `${key} must be a non-empty image reference` };
     if (value.length > DEFAULT_REF_MAX_LENGTH) {
       return { issue: `${key} exceeds ${DEFAULT_REF_MAX_LENGTH} characters` };
@@ -541,10 +551,15 @@ function coerceSingleValue(descriptor, raw) {
   if (type === 'array') {
     const rawItems = Array.isArray(raw)
       ? raw
-      : String(raw)
-          .split(/[\n,]/)
-          .map((item) => item.trim())
-          .filter(Boolean);
+      : typeof raw === 'string' || typeof raw === 'number'
+        ? String(raw)
+            .split(/[\n,]/)
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : null;
+    if (!rawItems) {
+      return { issue: `${key} entries must be primitive strings or numbers` };
+    }
     const list = [];
     for (const item of rawItems) {
       if (item === undefined || item === null) continue;
@@ -569,7 +584,14 @@ function coerceSingleValue(descriptor, raw) {
   }
 
   if (type === 'select') {
+    if (typeof raw !== 'string' && typeof raw !== 'number') {
+      return { issue: `${key} must be a string or number option` };
+    }
     const value = String(raw).trim();
+    if (!value) {
+      if (descriptor.required) return { issue: `${key} is required` };
+      return { skip: true };
+    }
     if (Array.isArray(descriptor.options) && descriptor.options.length > 0) {
       const match = descriptor.options.find((option) => String(option) === value);
       if (!match && !descriptor.allowOther) {
@@ -579,7 +601,14 @@ function coerceSingleValue(descriptor, raw) {
     return { value };
   }
 
+  if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+    return { issue: `${key} must be a string value` };
+  }
   const value = String(raw).trim();
+  if (!value) {
+    if (descriptor.required) return { issue: `${key} is required` };
+    return { skip: true };
+  }
   const maxLength = key === 'prompt' ? DEFAULT_PROMPT_MAX_LENGTH : DEFAULT_REF_MAX_LENGTH;
   if (value.length > maxLength) return { issue: `${key} exceeds ${maxLength} characters` };
   if (descriptor.pattern && !new RegExp(descriptor.pattern).test(value)) {

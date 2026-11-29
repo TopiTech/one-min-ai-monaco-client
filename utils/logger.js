@@ -7,7 +7,7 @@ import fs from 'fs';
 import { appendFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { sanitizePayload } from './sanitize.js';
+import { redactSecrets, sanitizePayload } from './sanitize.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,7 +122,7 @@ class Logger {
         metaStr = ' [Invalid Meta]';
       }
     }
-    const safeMessage = String(message).replace(/\r?\n/g, '\\n');
+    const safeMessage = redactSecrets(String(message)).replace(/\r?\n/g, '\\n');
     return `[${timestamp}] [${level.toUpperCase()}] ${safeMessage}${metaStr}`;
   }
 

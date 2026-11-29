@@ -9,9 +9,12 @@ import {
   buildOneForAllImageToImageBody,
   buildOneForAllTextToImageBody,
   buildOneForAllTitle,
+  downloadImageForUpload,
   ensureOneForAllFileReference,
   normalizeOneForAllOutputs,
   ONE_FOR_ALL_SYNC_MAX_IMAGES,
+  parseOptionalFiniteNumber,
+  resolveOneForAllImageSource,
   toOpenAiPixelSize,
   pickOneForAllSize,
   uploadImageToLibrary,
@@ -369,9 +372,15 @@ export const oneForAllProvider = {
       );
     }
 
-    const contentType = response.headers?.get?.('content-type') || '';
-    if (contentType.includes('application/json')) {
-      const json = await response.json();
+    const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+    const mimeType = contentType.split(';')[0].trim();
+    if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
+      let json;
+      try {
+        json = await response.json();
+      } catch {
+        throw new HttpError(502, '1forall.ai returned invalid JSON response', 'UPSTREAM_INVALID_JSON');
+      }
       const text = json?.choices?.[0]?.message?.content ?? '';
       const sseBody = buildSyntheticSseBody(text, { model: selectedModel, usage: json?.usage });
       return {
@@ -608,7 +617,7 @@ export const oneForAllProvider = {
    *   negativePrompt?: string,
    *   mode?: string,
    *   version?: string,
-   *   speed?: number,
+   *   speed?: number | string | null,
    *   additionalFields?: Record<string, any>,
    *   signal?: AbortSignal,
    * }} params
@@ -623,13 +632,29 @@ export const oneForAllProvider = {
     signal,
   }) {
     const selectedModel = model || serverConfig.defaultVideoModel1ForAll;
+    const resolvedSpeed = parseOptionalFiniteNumber(speed, 'speed', 'INVALID_VIDEO_PARAMS');
+
+    let sourceImagePath;
+    if (imageUrl) {
+      const resolvedSource = resolveOneForAllImageSource(imageUrl);
+      if (resolvedSource.startsWith('data:')) {
+        const blob = await downloadImageForUpload(resolvedSource, { signal });
+        sourceImagePath = await uploadImageToLibrary(blob, {
+          title: buildOneForAllTitle(prompt, 'Video Source Image'),
+          signal,
+        });
+      } else {
+        sourceImagePath = resolvedSource;
+      }
+    }
+
     const body = {
       title: buildOneForAllTitle(prompt, 'Generated Video'),
       model: selectedModel,
       ...(prompt ? { text: String(prompt).slice(0, 5000) } : {}),
       ...(aspect_ratio ? { ratio: aspect_ratio } : {}),
-      ...(imageUrl ? { source_image_path: imageUrl } : {}),
-      ...(speed !== undefined ? { speed: Number(speed) } : {}),
+      ...(sourceImagePath ? { source_image_path: sourceImagePath } : {}),
+      ...(resolvedSpeed !== undefined ? { speed: resolvedSpeed } : {}),
       ...(additionalFields && Object.keys(additionalFields).length > 0
         ? { additional_fields: additionalFields }
         : {}),
@@ -661,11 +686,15 @@ export const oneForAllProvider = {
     return normalizeOneForAllJobStatus(data, codeRef, kind);
   },
 
-  async uploadAsset({ blob, filename }) {
+  /**
+   * @param {{ blob: Blob, filename?: string, signal?: AbortSignal }} options
+   */
+  async uploadAsset({ blob, filename, signal }) {
     const safeFilename = String(filename || 'upload.png');
     const url = await uploadImageToLibrary(blob, {
       title: buildOneForAllTitle(safeFilename, 'Uploaded Image'),
       filename: safeFilename,
+      signal,
     });
     return {
       key: url,

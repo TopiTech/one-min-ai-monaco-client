@@ -317,10 +317,34 @@ describe('Server Factory', () => {
       const dotUploadedName = dotForm.get('asset').name;
       expect(dotUploadedName.startsWith('.')).toBe(false);
       expect(dotUploadedName.endsWith('.png')).toBe(true);
+      expect(callOneMin.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     });
   });
 
   describe('Error handler', () => {
+    test('should scrub active secrets from exposed error messages and stacks', async () => {
+      const prevKey = process.env.ONE_MIN_AI_API_KEY;
+      const secretKey = 'sk-server-test-secret-987654';
+      process.env.ONE_MIN_AI_API_KEY = secretKey;
+      process.env.NODE_ENV = 'development';
+      try {
+        callOneMin.mockRejectedValueOnce(new Error(`Upstream error with ${secretKey} exposed`));
+        const devApp = createApp({ requireLocalAuth: false, enableRateLimit: false });
+        const response = await request(devApp)
+          .post('/api/chat')
+          .set('host', '127.0.0.1')
+          .send({ prompt: 'hello' });
+        expect(response.status).toBe(500);
+        expect(response.body.error).not.toContain(secretKey);
+        expect(response.body.error).toContain('[REDACTED]');
+        if (response.body.stack) {
+          expect(response.body.stack).not.toContain(secretKey);
+        }
+      } finally {
+        if (prevKey === undefined) delete process.env.ONE_MIN_AI_API_KEY;
+        else process.env.ONE_MIN_AI_API_KEY = prevKey;
+      }
+    });
     test('should return 500 with error for unhandled exceptions', async () => {
       const response = await request(app).get('/api/fs/read');
       expect(response.status).toBe(400);
@@ -454,6 +478,35 @@ describe('Server Factory', () => {
         .send({ prompt: 'test' });
 
       expect(response.status).toBe(200);
+    });
+
+    test('should compare Origin host case-insensitively and reject mismatched hosts', async () => {
+      const { callOneMin } = await import('../utils/api-client.js');
+      callOneMin.mockResolvedValue({ aiRecord: { status: 'SUCCESS' }, result: 'ok' });
+
+      const protectedApp = createApp({
+        requireLocalAuth: true,
+        authToken: 'secret-token',
+        enableRateLimit: false,
+      });
+
+      const sameOriginUpper = await request(protectedApp)
+        .post('/api/chat')
+        .set('x-local-bff-token', 'secret-token')
+        .set('Cookie', '__bff_session=secret-token; __bff_csrf=secret-token')
+        .set('host', 'LocalHost:3000')
+        .set('origin', 'http://localhost:3000')
+        .send({ prompt: 'test' });
+      expect(sameOriginUpper.status).toBe(200);
+
+      const crossOrigin = await request(protectedApp)
+        .post('/api/chat')
+        .set('x-local-bff-token', 'secret-token')
+        .set('Cookie', '__bff_session=secret-token; __bff_csrf=secret-token')
+        .set('host', 'localhost:3000')
+        .set('origin', 'http://evil.example:3000')
+        .send({ prompt: 'test' });
+      expect(crossOrigin.status).toBe(403);
     });
   });
 });

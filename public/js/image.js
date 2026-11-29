@@ -682,7 +682,7 @@ export function createImageManager(dom) {
 
   function initCapabilityListeners() {
     const featureSelect = getFeatureSelect();
-    featureSelect?.addEventListener('change', () => {
+    const syncFeaturePanelVisibility = () => {
       const isFeature = isGenericFeatureMode();
       const textToImageParams = document.getElementById('textToImageParams');
       const imageToImageParams = document.getElementById('imageToImageParams');
@@ -693,6 +693,10 @@ export function createImageManager(dom) {
         textToImageParams?.classList.remove('is-hidden');
         updateEditorImagePreview(dom.editorImageUrl?.value || '');
       }
+    };
+
+    featureSelect?.addEventListener('change', () => {
+      syncFeaturePanelVisibility();
       loadCapabilities({ force: true, fallbackOnUnsupported: true });
     });
 
@@ -704,6 +708,7 @@ export function createImageManager(dom) {
       window.addEventListener('provider-changed', () => {
         if (getActiveProvider() !== '1min') {
           if (featureSelect) featureSelect.value = 'IMAGE_GENERATOR';
+          syncFeaturePanelVisibility();
         }
         loadCapabilities({ force: true, fallbackOnUnsupported: true });
       });

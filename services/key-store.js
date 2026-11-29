@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { SessionLock } from '../utils/async-lock.js';
 import { HttpError } from '../utils/errors.js';
 import logger from '../utils/logger.js';
+import { registerSecretProvider } from '../utils/sanitize.js';
 import { DATA_DIR, migrateLegacyDataSync } from '../config/paths.js';
 
 const DEFAULT_KEYS_FILE = path.join(DATA_DIR, 'api_keys.json');
@@ -358,3 +359,5 @@ export function getActiveSecretValues() {
   }
   return [...unique];
 }
+
+registerSecretProvider(getActiveSecretValues);

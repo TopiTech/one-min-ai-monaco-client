@@ -509,6 +509,27 @@ describe('FS Routes', () => {
       expect(
         (await request(app).post('/api/fs/write').send({ path: existingDir, content: 'oops' })).status,
       ).toBe(400);
+
+      // Renaming a symlink onto a non-empty directory maps fs error consistently to 400
+      const targetForLink = path.join(tmpDir, 'rename-link-src-target');
+      const nonEmptyDest = path.join(tmpDir, 'rename-link-nonempty-dest');
+      const srcLink = path.join(tmpDir, 'rename-err-link');
+      await fs.mkdir(targetForLink, { recursive: true });
+      await fs.mkdir(nonEmptyDest, { recursive: true });
+      await fs.writeFile(path.join(nonEmptyDest, 'keep.txt'), 'keep');
+      let linkCreated;
+      try {
+        await fs.symlink(targetForLink, srcLink, process.platform === 'win32' ? 'junction' : 'dir');
+        linkCreated = true;
+      } catch {
+        linkCreated = false;
+      }
+      if (linkCreated) {
+        const renameErrRes = await request(app)
+          .post('/api/fs/rename')
+          .send({ oldPath: srcLink, newPath: nonEmptyDest });
+        expect(renameErrRes.status).toBe(400);
+      }
     });
   });
 });

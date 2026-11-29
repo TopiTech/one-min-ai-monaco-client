@@ -1431,41 +1431,117 @@ router.get('/sessions/:id/dir', async (req, res, next) => {
 });
 
 /**
- * Convert a glob pattern (*, **, ?) to RegExp.
- * Supports standard glob semantics where ** matches zero or more directory levels.
+ * Compile a glob pattern (*, **, ?) into a linear-time NFA matcher (immune to ReDoS).
+ * Supports standard glob semantics where globstar directory wildcards match zero or more directory levels.
+ * @param {string} glob
+ * @returns {{ test: (target: string) => boolean }}
  */
-function globToPatternRegex(glob) {
-  if (!glob || glob === '*' || glob === '**/*') return /.*/;
-  const normalized = glob.replace(/\\/g, '/');
-  let regexStr = '';
+function compileGlobMatcher(glob) {
+  if (!glob || glob === '*' || glob === '**/*') {
+    return { test: () => true };
+  }
+
+  const normalized = String(glob).replace(/\\/g, '/').toLowerCase();
+  /** @type {Array<{ kind: string, ch?: string }>} */
+  const tokens = [];
   let i = 0;
   while (i < normalized.length) {
     const c = normalized[i];
     if (c === '*') {
       if (normalized[i + 1] === '*') {
-        if (normalized[i + 2] === '/') {
-          regexStr += '(?:.*/)?';
-          i += 3;
-        } else {
-          regexStr += '.*';
+        while (normalized[i + 1] === '*') i++;
+        if (normalized[i + 1] === '/') {
+          if (tokens[tokens.length - 1]?.kind !== 'globstarSlash') {
+            tokens.push({ kind: 'globstarSlash' });
+          }
           i += 2;
+        } else {
+          if (tokens[tokens.length - 1]?.kind !== 'anyStar') {
+            tokens.push({ kind: 'anyStar' });
+          }
+          i += 1;
         }
       } else {
-        regexStr += '[^/]*';
+        if (tokens[tokens.length - 1]?.kind !== 'star') {
+          tokens.push({ kind: 'star' });
+        }
         i += 1;
       }
     } else if (c === '?') {
-      regexStr += '[^/]';
-      i += 1;
-    } else if (/[.+^${}()|[\]\\]/.test(c)) {
-      regexStr += '\\' + c;
+      tokens.push({ kind: 'qmark' });
       i += 1;
     } else {
-      regexStr += c;
+      tokens.push({ kind: 'lit', ch: c });
       i += 1;
     }
   }
-  return new RegExp(`^${regexStr}$`, 'i');
+
+  const mainState = new Array(tokens.length + 1);
+  let stateCount = 0;
+  for (let t = 0; t < tokens.length; t++) {
+    mainState[t] = stateCount;
+    stateCount += tokens[t].kind === 'globstarSlash' ? 2 : 1;
+  }
+  const acceptState = stateCount;
+  mainState[tokens.length] = acceptState;
+
+  /**
+   * Close reachable states forward over epsilon transitions without recursion.
+   * @param {Uint8Array} states
+   */
+  const addEpsilonClosure = (states) => {
+    for (let t = 0; t < tokens.length; t++) {
+      const s = mainState[t];
+      if (!states[s]) continue;
+      const tok = tokens[t];
+      if (tok.kind === 'star' || tok.kind === 'anyStar') {
+        states[mainState[t + 1]] = 1;
+      } else if (tok.kind === 'globstarSlash') {
+        states[mainState[t + 1]] = 1;
+        states[s + 1] = 1;
+      }
+    }
+  };
+
+  return {
+    test(target) {
+      if (typeof target !== 'string') return false;
+      const input = target.replace(/\\/g, '/').toLowerCase();
+      let current = new Uint8Array(acceptState + 1);
+      current[0] = 1;
+      addEpsilonClosure(current);
+
+      for (let idx = 0; idx < input.length; idx++) {
+        const ch = input[idx];
+        const next = new Uint8Array(acceptState + 1);
+        for (let t = 0; t < tokens.length; t++) {
+          const s = mainState[t];
+          const tok = tokens[t];
+          if (current[s]) {
+            if (tok.kind === 'lit' && tok.ch === ch) {
+              next[mainState[t + 1]] = 1;
+            } else if (tok.kind === 'qmark' && ch !== '/') {
+              next[mainState[t + 1]] = 1;
+            } else if (tok.kind === 'star' && ch !== '/') {
+              next[s] = 1;
+            } else if (tok.kind === 'anyStar') {
+              next[s] = 1;
+            }
+          }
+          if (tok.kind === 'globstarSlash' && current[s + 1]) {
+            next[s + 1] = 1;
+            if (ch === '/') {
+              next[mainState[t + 1]] = 1;
+            }
+          }
+        }
+        addEpsilonClosure(next);
+        current = next;
+      }
+
+      return current[acceptState] === 1;
+    },
+  };
 }
 
 /**
@@ -1477,14 +1553,14 @@ async function findFilesRecursively(
   maxResults,
   rootDir = dir,
   depth = 0,
-  compiledRegex = null,
+  compiledMatcher = null,
   visited = new Set(),
 ) {
   if (depth > 10 || maxResults <= 0) return [];
   const results = [];
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    const regex = compiledRegex || globToPatternRegex(pattern);
+    const matcher = compiledMatcher || compileGlobMatcher(pattern);
 
     for (const entry of entries) {
       if (results.length >= maxResults) break;
@@ -1505,7 +1581,7 @@ async function findFilesRecursively(
             maxResults - results.length,
             rootDir,
             depth + 1,
-            regex,
+            matcher,
             visited,
           );
           results.push(...sub);
@@ -1518,8 +1594,8 @@ async function findFilesRecursively(
           !pattern ||
           pattern === '*' ||
           pattern === '**/*' ||
-          regex.test(relPath) ||
-          regex.test(entry.name)
+          matcher.test(relPath) ||
+          matcher.test(entry.name)
         ) {
           results.push({
             name: entry.name,
@@ -1552,8 +1628,8 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
     const resolvedDir = validatePath(resolveAgentPath(searchDir, session.cwd));
     const realDir = await resolveValidatedAgentDirectory(resolvedDir);
 
-    const regex = globToPatternRegex(pattern);
-    const files = await findFilesRecursively(realDir, pattern, maxResults, realDir, 0, regex);
+    const matcher = compileGlobMatcher(pattern);
+    const files = await findFilesRecursively(realDir, pattern, maxResults, realDir, 0, matcher);
     res.json({
       dir: realDir,
       pattern,
@@ -1635,10 +1711,11 @@ router.get('/sessions/:id/project-info', async (req, res, next) => {
     const session = getSession(req, res);
     if (!session) return;
 
-    const metadata = await getProjectMetadata(session.cwd);
+    const realCwd = await resolveValidatedAgentDirectory(validatePath(session.cwd));
+    const metadata = await getProjectMetadata(realCwd);
     res.json({
       sessionId: session.id,
-      cwd: session.cwd,
+      cwd: realCwd,
       project: metadata,
     });
   } catch (err) {

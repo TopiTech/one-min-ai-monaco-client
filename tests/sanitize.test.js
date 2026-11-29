@@ -1,4 +1,9 @@
-import { sanitizeLogText, sanitizePayload } from '../utils/sanitize.js';
+import {
+  redactSecrets,
+  registerSecretProvider,
+  sanitizeLogText,
+  sanitizePayload,
+} from '../utils/sanitize.js';
 
 describe('sanitize helpers', () => {
   test('does not let a __proto__ field alter the sanitized object prototype', () => {
@@ -25,5 +30,29 @@ describe('sanitize helpers', () => {
 
     expect(text).not.toContain('secret-value');
     expect(text).toContain('[REDACTED]');
+  });
+
+  test('scrubs registered active secrets across strings, payloads, and log text', () => {
+    const dynamicSecrets = ['sk-live-secret-abcdef1234', 'sk-live-secret'];
+    registerSecretProvider(() => dynamicSecrets);
+    try {
+      expect(redactSecrets('failed with sk-live-secret-abcdef1234 inside')).toBe(
+        'failed with [REDACTED] inside',
+      );
+      expect(sanitizeLogText('upstream echoed sk-live-secret-abcdef1234 without header')).toBe(
+        'upstream echoed [REDACTED] without header',
+      );
+      expect(
+        sanitizePayload({
+          detail: 'using sk-live-secret-abcdef1234',
+          nested: ['arr-sk-live-secret'],
+        }),
+      ).toEqual({
+        detail: 'using [REDACTED]',
+        nested: ['arr-[REDACTED]'],
+      });
+    } finally {
+      dynamicSecrets.length = 0;
+    }
   });
 });

@@ -69,6 +69,13 @@ export const outputCompressionSchema = z
       .any()
       .superRefine((val, ctx) => {
         if (val === undefined) return;
+        if (typeof val !== 'number' && typeof val !== 'string') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'output_compression must be a finite number',
+          });
+          return;
+        }
         const n = Number(val);
         if (isNaN(n) || !Number.isFinite(n)) {
           ctx.addIssue({

@@ -41,7 +41,7 @@ const DEFAULT_CAPABILITIES = {
     imageEdit: true,
     videoGeneration: true,
     imageToVideo: true,
-    maxImagesPerRequest: 10,
+    maxImagesPerRequest: 4,
   },
   '1forall': {
     webSearch: false,
@@ -405,9 +405,14 @@ function initProviderAndApiKeySettings() {
           renderKeyRowStatus(providerId, _providersMeta[providerId]);
           applyProviderCapabilitiesToUi(getActiveProvider());
         }
-        toast?.success?.(
-          t('key_saved_success', { provider: providerId === '1forall' ? '1forall.ai' : '1min.ai' }),
-        );
+        const providerLabel = providerId === '1forall' ? '1forall.ai' : '1min.ai';
+        if (res?.verification?.skipped) {
+          toast?.info?.(t('key_saved_unverified', { provider: providerLabel }));
+        } else if (res?.verification && res.verification.verified === false) {
+          toast?.warning?.(t('key_saved_verification_warning', { provider: providerLabel }));
+        } else {
+          toast?.success?.(t('key_saved_success', { provider: providerLabel }));
+        }
         window.dispatchEvent(
           new CustomEvent('models-refresh-requested', { detail: { provider: providerId } }),
         );

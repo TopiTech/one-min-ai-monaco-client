@@ -12,7 +12,7 @@ import { readHeadBytes } from './utils/fs-utils.js';
 import { setStaticCacheHeaders } from './utils/static-cache.js';
 import fs from 'fs';
 import fsp from 'fs/promises';
-import { sanitizePayload } from './utils/sanitize.js';
+import { redactSecrets, sanitizePayload } from './utils/sanitize.js';
 import { createLocalAuthToken, localBffAuth } from './middlewares/auth.js';
 import {
   hostHeaderValidation,
@@ -27,6 +27,7 @@ import { startupCleanup, startPeriodicCleanup } from './services/tmp-cleanup.js'
 import { killAllActiveProcesses } from './services/command-runner.js';
 import { HttpError, ForbiddenError } from './utils/errors.js';
 import aiRoutes from './routes/ai/index.js';
+import { bindRequestAbortSignal } from './routes/ai/utils.js';
 import fsRoutes from './routes/fs.js';
 import agentRoutes, { flushPendingWriters, initAgentState, killAllSearchProcesses } from './routes/agent.js';
 import agentChatRoutes from './routes/agent-chat.js';
@@ -139,6 +140,15 @@ function trimIncompleteTrailingUtf8(buffer) {
 
 async function handleAssetUpload(req, res, next) {
   const tmpFilePath = req.file?.path;
+  let tmpCleaned = false;
+  const cleanupTmpFile = async () => {
+    if (!tmpFilePath || tmpCleaned) return;
+    tmpCleaned = true;
+    await fsp.unlink(tmpFilePath).catch(() => {
+      // Best-effort: ignore unlink errors (e.g. already removed).
+    });
+  };
+  const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
     if (!req.file) return res.status(400).json({ error: 'asset file is required' });
 
@@ -153,6 +163,7 @@ async function handleAssetUpload(req, res, next) {
           filename: req.file.originalname,
           mimetype: req.file.mimetype,
         });
+        await cleanupTmpFile();
         return res.status(415).json({
           error: `Unsupported file type or signature mismatch: ${req.file.mimetype}`,
         });
@@ -240,7 +251,11 @@ async function handleAssetUpload(req, res, next) {
     // shape in the adapters avoids a second, silently diverging 1min.ai upload
     // implementation here.
     const provider = getProvider(providerId);
-    const normalized = await provider.uploadAsset({ blob: assetBlob, filename: safeName });
+    const normalized = await provider.uploadAsset({
+      blob: assetBlob,
+      filename: safeName,
+      signal: controller.signal,
+    });
     if (!normalized.key) {
       logger.warn('Asset upload completed without a usable asset key', {
         provider: providerId,
@@ -249,18 +264,17 @@ async function handleAssetUpload(req, res, next) {
     }
 
     logger.info('Asset upload successful', { filename: req.file.originalname });
+    await cleanupTmpFile();
     res.json(normalized);
   } catch (err) {
     logger.error('Asset upload failed', { error: err.message });
+    await cleanupTmpFile();
     next(err);
   } finally {
+    cleanup();
     // Always clean up the temporary file regardless of outcome to avoid
     // filling the temp directory over time.
-    if (tmpFilePath) {
-      fsp.unlink(tmpFilePath).catch(() => {
-        // Best-effort: ignore unlink errors (e.g. already removed).
-      });
-    }
+    await cleanupTmpFile();
   }
 }
 
@@ -562,26 +576,29 @@ export function createApp(options = {}) {
     const exposeErrorText = shouldExposeErrorText(status, req);
 
     const logLevel = status >= 500 ? 'error' : 'warn';
+    const safeErrMessage = redactSecrets(String(err.message || ''));
+    const safeStack = typeof err.stack === 'string' ? redactSecrets(err.stack) : undefined;
     logger[logLevel](`API Error: ${status}`, {
-      error: err.message,
+      error: safeErrMessage,
       status,
       method: req.method,
       url: sanitizeUrlForLogging(req.originalUrl),
       payload: exposeDetails ? err.payload : undefined,
-      stack: exposeDetails ? err.stack : undefined,
+      stack: exposeDetails ? safeStack : undefined,
     });
 
     if (res.headersSent) {
       return next(err);
     }
 
+    const rawErrorText = exposeErrorText
+      ? redactSecrets(normalizePayloadError(err) || safeErrMessage || 'Internal Server Error')
+      : 'Internal Server Error';
     res.status(status).json({
-      error: exposeErrorText
-        ? normalizePayloadError(err) || err.message || 'Internal Server Error'
-        : 'Internal Server Error',
+      error: rawErrorText,
       code: err.code || 'UNKNOWN_ERROR',
       details: exposeDetails ? sanitizePayload(err.payload) || null : null,
-      stack: exposeDetails ? err.stack : undefined,
+      stack: exposeDetails ? safeStack : undefined,
     });
   });
 

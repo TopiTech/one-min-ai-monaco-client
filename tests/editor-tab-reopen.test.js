@@ -65,6 +65,7 @@ function createFakeElement() {
 }
 
 let apiMock;
+let toastMock;
 let createEditorTabManager;
 let monacoModel;
 const previousDocument = global.document;
@@ -86,6 +87,7 @@ beforeAll(async () => {
 
   ({ createEditorTabManager } = await import('../public/js/editor-tabs.js'));
   ({ api: apiMock } = await import('../public/js/api.js'));
+  ({ toast: toastMock } = await import('../public/js/toast.js'));
 });
 
 afterAll(() => {
@@ -164,5 +166,30 @@ describe('openFile on an already open tab', () => {
     expect(apiMock).toHaveBeenCalledWith('/api/fs/read?path=%2Frepo%2Fc.js');
     expect(editorState.openTabs).toContain('/repo/c.js');
     expect(editorState.activeFilePath).toBe('/repo/c.js');
+  });
+
+  test('openFile suppresses error toast for a stale superseded read failure', async () => {
+    toastMock.error.mockClear();
+    let rejectFirstRead;
+    apiMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirstRead = reject;
+          }),
+      )
+      .mockResolvedValueOnce({ content: 'second file', writable: true });
+
+    const { manager, editorState } = createManager();
+
+    const firstPromise = manager.openFile('/repo/slow-fail.js');
+    const secondPromise = manager.openFile('/repo/fast-ok.js');
+    await secondPromise;
+
+    rejectFirstRead(new Error('network timeout on stale request'));
+    await firstPromise;
+
+    expect(editorState.activeFilePath).toBe('/repo/fast-ok.js');
+    expect(toastMock.error).not.toHaveBeenCalled();
   });
 });

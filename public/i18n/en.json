@@ -361,6 +361,8 @@
   "btn_delete_key": "Delete",
   "key_input_required": "Please enter an API key",
   "key_saved_success": "Saved API key for {provider}",
+  "key_saved_unverified": "Saved API key for {provider} (verification skipped)",
+  "key_saved_verification_warning": "Saved API key for {provider}, but provider verification returned a non-OK response",
   "key_save_failed": "Failed to save API key: {error}",
   "key_deleted_success": "Removed UI-stored API key for {provider}",
   "key_delete_failed": "Failed to delete API key: {error}",

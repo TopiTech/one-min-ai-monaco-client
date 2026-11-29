@@ -471,17 +471,39 @@ export function buildOneForAllTextToImageBody({ entry, model, prompt, params = {
     size,
     text: clampPrompt(prompt),
   };
-  if (params.speed !== undefined && params.speed !== null && params.speed !== '') {
-    const speed = Number(params.speed);
-    if (!Number.isFinite(speed)) {
-      throw new HttpError(400, 'speed must be a finite number', 'INVALID_IMAGE_PARAMS');
-    }
+  const speed = parseOptionalFiniteNumber(params.speed, 'speed', 'INVALID_IMAGE_PARAMS');
+  if (speed !== undefined) {
     body.speed = speed;
   }
   if (Object.keys(additionalFields).length > 0) {
     body.additional_fields = additionalFields;
   }
   return body;
+}
+
+/**
+ * Parses an optional finite numeric parameter while rejecting booleans, objects,
+ * and whitespace strings instead of silently coercing them.
+ * @param {unknown} value
+ * @param {string} fieldName
+ * @param {string} errorCode
+ * @returns {number | undefined}
+ */
+export function parseOptionalFiniteNumber(value, fieldName, errorCode) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      throw new HttpError(400, `${fieldName} must be a finite number`, errorCode);
+    }
+    return parsed;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  throw new HttpError(400, `${fieldName} must be a finite number`, errorCode);
 }
 
 /**
@@ -515,11 +537,8 @@ export function buildOneForAllImageToImageBody({
     file_reference: fileReference,
     text: clampPrompt(prompt),
   };
-  if (params.speed !== undefined && params.speed !== null && params.speed !== '') {
-    const speed = Number(params.speed);
-    if (!Number.isFinite(speed)) {
-      throw new HttpError(400, 'speed must be a finite number', 'INVALID_IMAGE_PARAMS');
-    }
+  const speed = parseOptionalFiniteNumber(params.speed, 'speed', 'INVALID_IMAGE_PARAMS');
+  if (speed !== undefined) {
     body.speed = speed;
   }
   if (Object.keys(additionalFields).length > 0) {
@@ -538,28 +557,33 @@ export function normalizeOneForAllOutputs(data) {
     if (!urls.includes(trimmed)) urls.push(trimmed);
   };
 
-  if (typeof data?.url_file === 'string') push(data.url_file);
-
-  const rawUrls = data?.urls;
-  if (typeof rawUrls === 'string') {
-    const trimmed = rawUrls.trim();
-    if (trimmed.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (Array.isArray(parsed)) parsed.forEach(push);
-      } catch {
-        push(trimmed);
+  const pushUrls = (rawUrls) => {
+    if (typeof rawUrls === 'string') {
+      const trimmed = rawUrls.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            parsed.forEach(push);
+            return;
+          }
+        } catch {
+          push(trimmed);
+          return;
+        }
       }
-    } else if (trimmed) {
-      trimmed.split(/[\s,]+/).forEach(push);
+      if (trimmed) trimmed.split(/[\s,]+/).forEach(push);
+    } else if (Array.isArray(rawUrls)) {
+      rawUrls.forEach(push);
     }
-  } else if (Array.isArray(rawUrls)) {
-    rawUrls.forEach(push);
-  }
+  };
+
+  if (typeof data?.url_file === 'string') push(data.url_file);
+  pushUrls(data?.urls);
 
   for (const child of Array.isArray(data?.child_conversions) ? data.child_conversions : []) {
     push(child?.url_file);
-    push(child?.urls);
+    pushUrls(child?.urls);
     push(child?.uploaded_image_url);
   }
 

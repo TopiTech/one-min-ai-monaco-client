@@ -1,6 +1,57 @@
+/** @type {Set<() => string[]>} */
+const secretProviders = new Set();
+
+/**
+ * Registers a callback supplying active secret values for output scrubbing.
+ * Keeps `utils/sanitize.js` free of runtime dependencies on `services/key-store.js`.
+ * @param {() => string[]} provider
+ */
+export function registerSecretProvider(provider) {
+  if (typeof provider === 'function') {
+    secretProviders.add(provider);
+  }
+}
+
+/**
+ * Scrubs any active runtime secrets supplied by registered providers from a string.
+ * @param {string} value
+ * @param {string} [replacement='[REDACTED]']
+ * @returns {string}
+ */
+export function redactSecrets(value, replacement = '[REDACTED]') {
+  if (typeof value !== 'string' || !value) return value;
+  /** @type {string[]} */
+  const secrets = [];
+  for (const provider of secretProviders) {
+    try {
+      const items = provider();
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (typeof item === 'string' && item.length >= 8) {
+            secrets.push(item);
+          }
+        }
+      }
+    } catch {
+      // Never break logging or error handling if a secret provider throws
+    }
+  }
+  if (secrets.length === 0) return value;
+  secrets.sort((a, b) => b.length - a.length);
+  let result = value;
+  for (const secret of secrets) {
+    if (result.includes(secret)) {
+      result = result.split(secret).join(replacement);
+    }
+  }
+  return result;
+}
+
 export function sanitizePayload(payload) {
   if (!payload) return null;
-  if (typeof payload !== 'object') return payload;
+  if (typeof payload !== 'object') {
+    return typeof payload === 'string' ? redactSecrets(payload) : payload;
+  }
   try {
     const sensitiveKeys = new Set([
       'api_key',
@@ -31,7 +82,9 @@ export function sanitizePayload(payload) {
     const sensitiveValueKeys = new Set(['result', 'resultobject', 'result_object', 'raw']);
     const seen = new WeakSet();
     const walk = (obj) => {
-      if (!obj || typeof obj !== 'object') return obj;
+      if (!obj || typeof obj !== 'object') {
+        return typeof obj === 'string' ? redactSecrets(obj) : obj;
+      }
       if (seen.has(obj)) return '[Circular]';
       seen.add(obj);
       if (Array.isArray(obj)) {
@@ -55,10 +108,8 @@ export function sanitizePayload(payload) {
           assign('[MASKED]');
         } else if (sensitiveValueKeys.has(lowerKey)) {
           assign('[REDACTED]');
-        } else if (typeof obj[key] === 'object' && obj[key] !== null) {
-          assign(walk(obj[key]));
         } else {
-          assign(obj[key]);
+          assign(walk(obj[key]));
         }
       }
       return result;
@@ -89,6 +140,7 @@ export function sanitizeLogText(value, maxLength = 2048) {
     .replace(/\bBearer\s+[^\s,;"'<>\\]+/gi, 'Bearer [REDACTED]')
     .replace(/\bApi-Key\s+[^\s,;"'<>\\]+/gi, 'Api-Key [REDACTED]');
 
+  text = redactSecrets(text);
   const limit = Number.isFinite(maxLength) && maxLength > 0 ? Math.floor(maxLength) : 2048;
   return text.length > limit ? text.slice(0, limit) + '...[truncated]' : text;
 }

@@ -766,5 +766,51 @@ replaced
         await fs.rm(localTmpDir, { recursive: true, force: true });
       }
     });
+
+    test('find-files handles nested globs without ReDoS and project-info revalidates session directory', async () => {
+      const prevRoots = process.env.ALLOWED_ROOTS;
+      const localTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-glob-proj-'));
+      process.env.ALLOWED_ROOTS = localTmpDir;
+      clearAllowedRootsCache();
+
+      try {
+        await fs.mkdir(path.join(localTmpDir, 'a', 'b', 'c', 'd'), { recursive: true });
+        await fs.writeFile(path.join(localTmpDir, 'top.js'), 'export const top = 1;', 'utf-8');
+        await fs.writeFile(
+          path.join(localTmpDir, 'a', 'b', 'c', 'd', 'leaf.js'),
+          'export const leaf = 1;',
+          'utf-8',
+        );
+
+        const sessRes = await request(app).post('/api/agent/sessions').send({ cwd: localTmpDir });
+        const localSessionId = sessRes.body.session.id;
+
+        const matchAllJs = await request(app)
+          .get(`/api/agent/sessions/${localSessionId}/find-files`)
+          .query({ pattern: '**/*.JS' });
+        expect(matchAllJs.status).toBe(200);
+        expect(matchAllJs.body.files.map((f) => f.relativePath).sort()).toEqual([
+          'a/b/c/d/leaf.js',
+          'top.js',
+        ]);
+
+        const nestedWildcardStart = Date.now();
+        const nestedRes = await request(app)
+          .get(`/api/agent/sessions/${localSessionId}/find-files`)
+          .query({ pattern: '**/**/**/**/**/**/*/*/*/*.nevermatch' });
+        expect(nestedRes.status).toBe(200);
+        expect(nestedRes.body.files).toEqual([]);
+        expect(Date.now() - nestedWildcardStart).toBeLessThan(2000);
+
+        await fs.rm(localTmpDir, { recursive: true, force: true });
+        const missingDirRes = await request(app).get(`/api/agent/sessions/${localSessionId}/project-info`);
+        expect(missingDirRes.status).toBe(404);
+      } finally {
+        if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
+        else process.env.ALLOWED_ROOTS = prevRoots;
+        clearAllowedRootsCache();
+        await fs.rm(localTmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });

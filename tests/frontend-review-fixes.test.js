@@ -1061,4 +1061,217 @@ describe('agent-core raw command error handling', () => {
       global.DOMParser = prevDOMParser;
     }
   });
+
+  test('image.js restores textToImageParams on provider-changed and agent-core reads dom.codeModel dynamically', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    const prevDOMParser = global.DOMParser;
+
+    let provider = '1min';
+    const doc = installDom();
+    const imageFeature = makeElement('select', 'imageFeature');
+    imageFeature.value = 'IMAGE_GENERATOR';
+    const textToImageParams = makeElement('div', 'textToImageParams');
+    const imageToImageParams = makeElement('div', 'imageToImageParams');
+    doc.getElementById = (id) => {
+      if (id === 'csp-dynamic-styles') return styleEl;
+      if (id === 'imageFeature') return imageFeature;
+      if (id === 'textToImageParams') return textToImageParams;
+      if (id === 'imageToImageParams') return imageToImageParams;
+      return null;
+    };
+
+    const windowListeners = new Map();
+    global.window = {
+      addEventListener: (ev, cb) => {
+        if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+        windowListeners.get(ev).push(cb);
+      },
+      dispatchEvent: (evt) => {
+        for (const cb of windowListeners.get(evt.type) || []) cb(evt);
+      },
+      matchMedia: () => ({ matches: false }),
+    };
+    global.localStorage = {
+      getItem: (key) => (key === 'monaco_client_active_provider' ? provider : null),
+      setItem: (key, val) => {
+        if (key === 'monaco_client_active_provider') provider = String(val);
+      },
+      removeItem: () => {},
+    };
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: { tagName: 'svg', querySelector: () => null } };
+      }
+    };
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        jsonResponse({ capabilities: { features: ['IMAGE_GENERATOR'] }, params: [], sizes: [] }),
+      ),
+    );
+
+    try {
+      const { createImageManager } = await import('../public/js/image.js');
+      const dom = createImageDom();
+      dom.imageModel.value = 'gpt-image-2';
+      createImageManager(dom);
+
+      imageFeature.value = 'BACKGROUND_REMOVER';
+      imageFeature.dispatchEvent({ type: 'change', target: imageFeature });
+      expect(textToImageParams.classList.contains('is-hidden')).toBe(true);
+
+      provider = '1forall';
+      global.window.dispatchEvent({ type: 'provider-changed', detail: { provider: '1forall' } });
+      expect(imageFeature.value).toBe('IMAGE_GENERATOR');
+      expect(textToImageParams.classList.contains('is-hidden')).toBe(false);
+
+      // agent-core must pick up model updates across loop turns
+      const { createAgentRuntime } = await import('../public/js/agent-core.js');
+      const sentModels = [];
+      const agentDom = {
+        explorerPath: { value: '/workspace' },
+        codeModel: { value: 'qwen3-coder-plus' },
+        startAgentBtn: makeElement('button'),
+        sendAgentFeedbackBtn: makeElement('button'),
+        stopAgentBtn: makeElement('button'),
+        resetAgentBtn: makeElement('button'),
+        agentInstruction: makeElement('textarea'),
+        agentStatus: makeElement('span'),
+      };
+      const agentState = {
+        agent: { active: true, sessionId: null, history: [], abortController: null },
+        editor: { activeFilePath: null },
+      };
+      let turn = 0;
+      const runtime = createAgentRuntime({
+        dom: agentDom,
+        state: agentState,
+        api: (url, opts = {}) => {
+          if (url === '/api/agent/sessions') return Promise.resolve({ session: { id: 'sess-dyn' } });
+          if (url === '/api/agent/config') return Promise.resolve({ maxLoops: 4 });
+          if (url.endsWith('/project-info')) return Promise.resolve({ project: null });
+          if (url.startsWith('/api/fs/list')) return Promise.resolve({ dir: '/workspace', items: [] });
+          if (url.includes('/find-files')) return Promise.resolve({ files: [] });
+          if (url === '/api/agent/tokenize') return Promise.resolve({ counts: [], total: 0 });
+          if (url === '/api/agent/chat') {
+            sentModels.push(JSON.parse(opts.body).model);
+            turn += 1;
+            if (turn === 1) {
+              agentDom.codeModel.value = 'gpt-4o';
+              return Promise.resolve({ text: '<thought>next</thought><find_files>*</find_files>' });
+            }
+            return Promise.resolve({ text: '<finish>done</finish>' });
+          }
+          return Promise.resolve({});
+        },
+        t: (key) => key,
+        parseXMLTags: (txt) =>
+          txt.includes('finish') ? { finish: 'done' } : { thought: 'next', find_files: '*' },
+        setAgentStatus: () => {},
+        addAgentTimelineStep: () => {},
+        addAgentApprovalStep: () => {},
+      });
+
+      await runtime.runAgentLoop('switch model mid-loop');
+      expect(sentModels).toEqual(['qwen3-coder-plus', 'gpt-4o']);
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+      global.DOMParser = prevDOMParser;
+    }
+  });
+
+  test('settings defaults 1min maxImagesPerRequest to 4 and distinguishes key verification states', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    const prevDOMParser = global.DOMParser;
+
+    jest.resetModules();
+    const doc = installDom();
+    doc.documentElement.classList = { toggle: () => {} };
+    const keyInput = makeElement('input', 'oneMinApiKeyInput');
+    const saveBtn = makeElement('button', 'saveOneMinKeyBtn');
+    const verifyCheck = makeElement('input', 'verifyApiKeyOnSave');
+    verifyCheck.checked = true;
+
+    doc.getElementById = (id) => {
+      if (id === 'csp-dynamic-styles') return styleEl;
+      if (id === 'oneMinApiKeyInput') return keyInput;
+      if (id === 'saveOneMinKeyBtn') return saveBtn;
+      if (id === 'verifyApiKeyOnSave') return verifyCheck;
+      return null;
+    };
+    global.window = { dispatchEvent: () => {}, matchMedia: () => ({ matches: false }) };
+    global.localStorage = {
+      getItem: () => '1min',
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: { tagName: 'svg', querySelector: () => null } };
+      }
+    };
+
+    let nextVerification = { verified: false, skipped: true };
+    global.fetch = jest.fn((url, opts = {}) => {
+      if (url === '/api/settings/providers') {
+        return Promise.resolve(jsonResponse({ providers: {} }));
+      }
+      if (url === '/api/settings/keys' && opts.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({
+            ok: true,
+            provider: { id: '1min', configured: true, source: 'ui', masked: 'sk-...1234' },
+            verification: nextVerification,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ ok: true }));
+    });
+
+    try {
+      const { toast } = await import('../public/js/toast.js');
+      const infoSpy = jest.spyOn(toast, 'info').mockImplementation(() => {});
+      const warnSpy = jest.spyOn(toast, 'warning').mockImplementation(() => {});
+      const successSpy = jest.spyOn(toast, 'success').mockImplementation(() => {});
+      const { bootstrapSettings, getProviderCapabilities } = await import('../public/js/settings.js');
+
+      expect(getProviderCapabilities('1min').maxImagesPerRequest).toBe(4);
+      bootstrapSettings();
+
+      keyInput.value = 'sk-valid-key-1';
+      saveBtn.dispatchEvent({ type: 'click', preventDefault: () => {}, stopPropagation: () => {} });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+
+      nextVerification = { verified: false, skipped: false };
+      keyInput.value = 'sk-valid-key-2';
+      saveBtn.dispatchEvent({ type: 'click', preventDefault: () => {}, stopPropagation: () => {} });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      nextVerification = { verified: true, skipped: false };
+      keyInput.value = 'sk-valid-key-3';
+      saveBtn.dispatchEvent({ type: 'click', preventDefault: () => {}, stopPropagation: () => {} });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(successSpy).toHaveBeenCalledTimes(1);
+
+      infoSpy.mockRestore();
+      warnSpy.mockRestore();
+      successSpy.mockRestore();
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+      global.DOMParser = prevDOMParser;
+    }
+  });
 });

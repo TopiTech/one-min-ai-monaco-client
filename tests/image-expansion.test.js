@@ -585,6 +585,45 @@ describe('Image generation expansion', () => {
       expect(res.body.status).toBe('completed');
       expect(res.body.urls).toEqual(['images/a.png', 'images/b.png', 'images/c.png', 'images/d.png']);
     });
+
+    test('validateParamValues rejects non-scalar/boolean coercions and whitespace-as-zero in image params', async () => {
+      const { validateParamValues } = await import('../services/image-schema.js');
+      const descriptors = [
+        { key: 'steps', type: 'number', min: 0, max: 50, integer: true, required: true },
+        { key: 'mask_image', type: 'image', required: true },
+        { key: 'quality', type: 'select', options: ['low', 'high'], required: false },
+        { key: 'negative_prompt', type: 'text', required: false },
+        { key: 'image_list', type: 'array', required: false },
+      ];
+
+      const coercedBad = validateParamValues(descriptors, {
+        steps: true,
+        mask_image: { url: 'x' },
+        quality: { option: 'high' },
+        negative_prompt: ['not-a-string'],
+        image_list: { bad: 1 },
+      });
+      expect(coercedBad.issues).toEqual(
+        expect.arrayContaining([
+          'steps must be a finite number',
+          'mask_image must be a non-empty image reference',
+          'quality must be a string or number option',
+          'negative_prompt must be a string value',
+          'image_list entries must be primitive strings or numbers',
+        ]),
+      );
+
+      const whitespaceRequired = validateParamValues(descriptors, {
+        steps: '   ',
+        mask_image: '   ',
+        quality: '   ',
+        negative_prompt: '   ',
+      });
+      expect(whitespaceRequired.issues).toEqual(
+        expect.arrayContaining(['steps is required', 'mask_image must be a non-empty image reference']),
+      );
+      expect(whitespaceRequired.values).toEqual({});
+    });
   });
 
   describe('docs transcription integrity', () => {

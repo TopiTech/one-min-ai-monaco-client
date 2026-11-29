@@ -228,6 +228,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
         renderTabs();
       }
     } catch (e) {
+      if (requestSeq !== _openFileSeq) return;
       toast.error(t('file_load_failed', { error: e.message }));
     }
   }

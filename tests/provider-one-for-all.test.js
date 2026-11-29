@@ -8,6 +8,7 @@ import {
 } from '../providers/one-for-all/index.js';
 import { consumeOpenAiSseStream } from '../utils/sse.js';
 import { isTrustedAssetUrl } from '../services/asset-proxy.js';
+import { normalizeOneForAllOutputs } from '../providers/one-for-all/images.js';
 
 describe('1forall.ai provider adapter and SSE/Asset handling', () => {
   let originalFetch;
@@ -358,5 +359,84 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
       status: 'pending',
       urls: [],
     });
+  });
+
+  test('normalizeOneForAllOutputs extracts array and string child_conversions.urls', () => {
+    const urls = normalizeOneForAllOutputs({
+      url_file: 'https://cdn.example/top.png',
+      child_conversions: [
+        { urls: ['https://cdn.example/child-1.png', 'https://cdn.example/child-2.png'] },
+        { urls: 'https://cdn.example/child-3.png, https://cdn.example/child-4.png' },
+        { urls: '["https://cdn.example/child-5.png"]' },
+      ],
+    });
+    expect(urls).toEqual([
+      'https://cdn.example/top.png',
+      'https://cdn.example/child-1.png',
+      'https://cdn.example/child-2.png',
+      'https://cdn.example/child-3.png',
+      'https://cdn.example/child-4.png',
+      'https://cdn.example/child-5.png',
+    ]);
+  });
+
+  test('openChatStream parses uppercase JSON content-type and throws 502 UPSTREAM_INVALID_JSON on bad JSON', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response('{bad json', {
+        status: 200,
+        headers: { 'Content-Type': 'APPLICATION/JSON; charset=utf-8' },
+      });
+    });
+
+    await expect(oneForAllProvider.openChatStream({ prompt: 'hi', model: 'gpt-4o' })).rejects.toMatchObject({
+      status: 502,
+      code: 'UPSTREAM_INVALID_JSON',
+    });
+  });
+
+  test('generateVideo validates speed, resolves bare asset keys, and uploads data URIs', async () => {
+    await expect(oneForAllProvider.generateVideo({ prompt: 'drone', speed: true })).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_VIDEO_PARAMS',
+    });
+
+    const seenBodies = [];
+    globalThis.fetch = jest.fn(async (url, opts) => {
+      seenBodies.push({ url: String(url), opts });
+      if (String(url).endsWith('/v1/external/image/upload/')) {
+        return new Response(
+          JSON.stringify({ uploaded_image_url: 'https://voicegen-storage.s3.amazonaws.com/video-src.png' }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ code_ref: 'vid_99', status: 'processing' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await oneForAllProvider.generateVideo({
+      prompt: 'drone',
+      imageUrl: 'images/frame.png',
+      speed: '1.5',
+    });
+    const bareSent = JSON.parse(seenBodies[0].opts.body);
+    expect(bareSent.source_image_path).toMatch(/\/images\/frame\.png$/);
+    expect(bareSent.speed).toBe(1.5);
+
+    const pngBase64 =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABDQottAAAAABJRU5ErkJggg==';
+    await oneForAllProvider.generateVideo({
+      prompt: 'animate',
+      imageUrl: pngBase64,
+    });
+    const uploadCall = seenBodies.find((entry) => entry.url.endsWith('/v1/external/image/upload/'));
+    const dataVideoCall = seenBodies
+      .filter((entry) => entry.url.endsWith('/v1/external/video/convert-to-video/'))
+      .at(-1);
+    expect(uploadCall).toBeDefined();
+    expect(JSON.parse(dataVideoCall.opts.body).source_image_path).toBe(
+      'https://voicegen-storage.s3.amazonaws.com/video-src.png',
+    );
   });
 });

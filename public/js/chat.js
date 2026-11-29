@@ -386,6 +386,7 @@ export function createChatManager(dom, state) {
     aiContentDiv.appendChild(streamingIndicator);
     aiMsgDiv.appendChild(aiContentDiv);
     dom.chatLog.appendChild(aiMsgDiv);
+    dom.chatLog.setAttribute('aria-busy', 'true');
     // F-6: Only auto-scroll if the user was already near the bottom when they
     // sent the message. This prevents yanking users who had scrolled up to
     // read history back down to the bottom.

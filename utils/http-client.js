@@ -249,6 +249,12 @@ export function createHttpClient({
 
     const baseHeaders = { ...authHeaders };
     for (const k of Object.keys(headers)) {
+      const lowerKey = k.toLowerCase();
+      for (const existingKey of Object.keys(baseHeaders)) {
+        if (existingKey !== k && existingKey.toLowerCase() === lowerKey) {
+          delete baseHeaders[existingKey];
+        }
+      }
       baseHeaders[k] = headers[k];
     }
 
@@ -340,12 +346,16 @@ export function createHttpClient({
       } catch (error) {
         lastError = error;
         const err = /** @type {any} */ (lastError);
+        const rawCode = err && typeof err === 'object' ? err.code || err.cause?.code : undefined;
         if (err && typeof err === 'object' && !err.status && err.name !== 'AbortError') {
           safeDefineProperty(err, 'status', 502);
-          safeDefineProperty(err, 'code', 'UPSTREAM_NETWORK_ERROR');
+          if (!err.code) {
+            safeDefineProperty(err, 'code', rawCode || 'UPSTREAM_NETWORK_ERROR');
+          }
         }
         if (error?.code === 'UPSTREAM_INVALID_JSON') throw error;
-        const isRetryableNetworkError = error?.code && RETRYABLE_NETWORK_CODES.has(error.code);
+        const networkCode = error && typeof error === 'object' ? error.code || error.cause?.code : undefined;
+        const isRetryableNetworkError = Boolean(networkCode && RETRYABLE_NETWORK_CODES.has(networkCode));
         const isNonRetryableHttpError =
           error?.status && error.status >= 400 && error.status < 500 && error.status !== 429;
         if (isNonRetryableHttpError && !isRetryableNetworkError) throw error;

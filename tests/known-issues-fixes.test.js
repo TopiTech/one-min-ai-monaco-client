@@ -176,6 +176,20 @@ describe('known-issues.md regression fixes', () => {
       const sentBody = JSON.parse(callOneMin.mock.calls[0][1].body);
       expect(sentBody.promptObject.output_compression).toBe(50);
     });
+
+    test('/api/images/generate rejects boolean, array, and object output_compression', async () => {
+      callOneMin.mockResolvedValue({ aiRecord: { status: 'SUCCESS' } });
+      const app = createApp({ requireLocalAuth: false, enableRateLimit: false });
+
+      for (const bad of [true, false, [50], {}]) {
+        const res = await request(app)
+          .post('/api/images/generate')
+          .send({ prompt: 'a cat', model: 'gpt-image-2', output_compression: bad });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/output_compression must be a finite number/);
+      }
+      expect(callOneMin).not.toHaveBeenCalled();
+    });
   });
 
   // ----------------------------------------------------------------

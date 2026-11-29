@@ -298,13 +298,17 @@ export const oneMinProvider = {
     return normalizeOneMinJobStatus(data, jobId, kind);
   },
 
-  async uploadAsset({ blob, filename }) {
+  /**
+   * @param {{ blob: Blob, filename: string, signal?: AbortSignal }} options
+   */
+  async uploadAsset({ blob, filename, signal }) {
     const formData = new FormData();
     formData.append('asset', blob, filename);
     const data = await callOneMin('/api/assets', {
       method: 'POST',
       body: formData,
       idempotent: false,
+      signal,
     });
     const normalized = normalizeAssetResponse(data);
     delete normalized.raw;

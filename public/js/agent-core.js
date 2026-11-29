@@ -856,7 +856,6 @@ export function createAgentRuntime({
       }
 
       const sessionId = state.agent.sessionId;
-      const modelSelected = dom.codeModel?.value || 'qwen3-coder-plus';
       if (state.agent.history.length === 0) {
         // System prompt is now injected fresh on each loop iteration,
         // so we only store the user instruction in history.
@@ -942,7 +941,7 @@ export function createAgentRuntime({
               body: JSON.stringify({
                 provider: getActiveProvider(),
                 messages: messagesForApi,
-                model: modelSelected,
+                model: dom.codeModel?.value || 'qwen3-coder-plus',
                 webSearch: useWebSearch,
                 ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
                 ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),

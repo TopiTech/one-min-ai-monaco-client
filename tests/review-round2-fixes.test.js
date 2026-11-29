@@ -748,4 +748,39 @@ describe('chat attachment retention on abort', () => {
     // attachments must stay in the composer.
     expect(state.chat.attachments).toHaveLength(2);
   });
+
+  test('sendChat toggles aria-busy on chatLog symmetrically for text-only sends', async () => {
+    jest.clearAllMocks();
+    const chatPrompt = createFakeElement();
+    const chatLog = createFakeElement();
+    const busyStates = [];
+    chatLog.setAttribute = (name, val) => {
+      if (name === 'aria-busy') busyStates.push(val);
+    };
+    const dom = {
+      chatPrompt,
+      chatLog,
+      sendChatBtn: createFakeElement(),
+      abortChatBtn: createFakeElement(),
+      attachmentPreviews: createFakeElement(),
+      chatAttachments: createFakeElement(),
+      chatModel: { value: 'gpt-4o-mini' },
+      conversationId: { value: '' },
+      webSearch: { checked: false },
+    };
+    const state = { chat: createChatState() };
+    const manager = createChatManager(dom, state);
+    chatPrompt.value = 'hi there';
+
+    apiMock.mockImplementationOnce(
+      async () =>
+        new Response('data: {"result":"Hello!"}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+    );
+
+    await manager.sendChat(() => {});
+    expect(busyStates).toEqual(['true', 'false']);
+  });
 });
