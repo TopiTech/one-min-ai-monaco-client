@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import {
   buildOneForAllTitle,
   normalizeOneForAllJobStatus,
+  ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS,
   oneForAllProvider,
   registerOneForAllModelLimits,
   resolveOneForAllMaxTokens,
@@ -334,6 +335,63 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
     });
     const sent = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
     expect(sent.messages).toEqual([{ role: 'user', content: 'Actual user prompt' }]);
+  });
+
+  test('merges multiple system messages into one when the combined prompt fits the 5000 character limit', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await oneForAllProvider.chat({
+      model: 'openai/gpt-4o',
+      messages: [
+        { role: 'system', content: 'Protocol instructions' },
+        { role: 'system', content: 'Workspace context' },
+        { role: 'user', content: 'Do the task' },
+      ],
+    });
+
+    const sent = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+    expect(sent.messages).toEqual([
+      { role: 'system', content: 'Protocol instructions\n\nWorkspace context' },
+      { role: 'user', content: 'Do the task' },
+    ]);
+  });
+
+  test('keeps the system prompt within 5000 chars and moves the overflow into the user turn', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const protocol = 'P'.repeat(1500);
+    const workspace = 'W'.repeat(7000);
+    await oneForAllProvider.chat({
+      model: 'openai/gpt-4o',
+      messages: [
+        { role: 'system', content: protocol },
+        { role: 'system', content: workspace },
+        { role: 'user', content: 'Do the task' },
+      ],
+    });
+
+    const sent = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+    const systemMessages = sent.messages.filter((m) => m.role === 'system');
+    expect(systemMessages).toHaveLength(1);
+    expect(systemMessages[0].content.length).toBeLessThanOrEqual(ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS);
+
+    const userMessage = sent.messages.find((m) => m.role === 'user');
+    expect(userMessage.content.endsWith('Do the task')).toBe(true);
+
+    // No instruction text is dropped: system + user carry the whole prompt.
+    const combined = systemMessages[0].content + userMessage.content;
+    expect(combined).toContain('P'.repeat(1500));
+    expect((combined.match(/W/g) || []).length).toBe(7000);
   });
 
   test('normalizeOneForAllJobStatus treats cancelled, expired, timeout, aborted, and error payloads as failed', () => {

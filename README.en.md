@@ -76,11 +76,11 @@ http://localhost:3000
 | `DEFAULT_IMAGE_MODEL`               | No       | `gpt-image-2`                    | Default model for 1min image generation.                                                         |
 | `DEFAULT_IMAGE_EDITOR_MODEL`        | No       | `gpt-image-2`                    | Default model for 1min image text editor.                                                        |
 | `DEFAULT_VIDEO_MODEL`               | No       | `kling`                          | Default model for 1min video generation.                                                         |
-| `DEFAULT_CHAT_MODEL_1FORALL`        | No       | `gpt-4o-mini`                    | Default model for 1forall chat.                                                                  |
-| `DEFAULT_CODE_MODEL_1FORALL`        | No       | `gpt-4o`                         | Default model for 1forall code/agent.                                                            |
+| `DEFAULT_CHAT_MODEL_1FORALL`        | No       | `openai/gpt-4o-mini`             | Default model for 1forall chat (namespaced model id).                                           |
+| `DEFAULT_CODE_MODEL_1FORALL`        | No       | `openai/gpt-4o`                  | Default model for 1forall code/agent (namespaced model id).                                     |
 | `DEFAULT_IMAGE_MODEL_1FORALL`       | No       | `black-forest-labs/flux-schnell` | Default model for 1forall image generation.                                                      |
 | `DEFAULT_IMAGE_EDITOR_MODEL_1FORALL` | No      | `stable-diffusion-image`         | Default model for 1forall image-to-image editing.                                                |
-| `DEFAULT_VIDEO_MODEL_1FORALL`       | No       | `google-veo3`                    | Default model for 1forall video generation.                                                      |
+| `DEFAULT_VIDEO_MODEL_1FORALL`       | No       | `google/veo-3`                   | Default model for 1forall video generation.                                                      |
 | `ONE_MIN_AI_API_BASE_URL`     | No       | `https://api.1min.ai` | 1min.ai API base URL. For mock servers or staging.                      |
 | `ASSET_PROXY_TIMEOUT_MS`      | No       | `30000`               | Asset proxy timeout in milliseconds.                                    |
 | `ASSET_PROXY_MAX_SIZE`        | No       | `50mb`                | Max proxied asset response size (supports `b`/`kb`/`mb`/`gb` suffixes). |

@@ -1293,22 +1293,55 @@
   ],
   "oneForAll": {
     "chatModels": [
-      { "id": "gpt-4o-mini", "label": "GPT-4o mini", "provider": "OpenAI", "tags": ["fast"] },
-      { "id": "gpt-4o", "label": "GPT-4o", "provider": "OpenAI", "tags": ["flagship"] },
-      { "id": "gpt-4.1", "label": "GPT-4.1", "provider": "OpenAI", "tags": ["flagship"] },
-      { "id": "gpt-4.1-mini", "label": "GPT-4.1 mini", "provider": "OpenAI", "tags": ["fast"] },
-      { "id": "o3-mini", "label": "o3-mini", "provider": "OpenAI", "tags": ["reasoning"] },
-      { "id": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "provider": "Anthropic", "tags": ["flagship"] },
-      { "id": "deepseek-chat", "label": "DeepSeek Chat", "provider": "DeepSeek", "tags": ["fast"] },
-      { "id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "provider": "Google", "tags": ["fast"] }
+      {
+        "id": "openai/gpt-4o-mini",
+        "label": "GPT-4o mini",
+        "provider": "OpenAI",
+        "tags": ["fast"]
+      },
+      { "id": "openai/gpt-4o", "label": "GPT-4o", "provider": "OpenAI", "tags": ["flagship"] },
+      { "id": "openai/gpt-4.1", "label": "GPT-4.1", "provider": "OpenAI", "tags": ["flagship"] },
+      {
+        "id": "openai/gpt-4.1-mini",
+        "label": "GPT-4.1 mini",
+        "provider": "OpenAI",
+        "tags": ["fast"]
+      },
+      {
+        "id": "openai/gpt-5-mini",
+        "label": "GPT-5 mini",
+        "provider": "OpenAI",
+        "tags": ["flagship"]
+      },
+      {
+        "id": "anthropic/claude-4.5-sonnet",
+        "label": "Claude 4.5 Sonnet",
+        "provider": "Anthropic",
+        "tags": ["flagship"]
+      },
+      {
+        "id": "anthropic/claude-4.5-haiku",
+        "label": "Claude 4.5 Haiku",
+        "provider": "Anthropic",
+        "tags": ["fast"]
+      }
     ],
     "codeModels": [
-      { "id": "gpt-4o", "label": "GPT-4o", "provider": "OpenAI", "tags": ["code", "flagship"] },
-      { "id": "gpt-4o-mini", "label": "GPT-4o mini", "provider": "OpenAI", "tags": ["code", "fast"] },
-      { "id": "gpt-4.1", "label": "GPT-4.1", "provider": "OpenAI", "tags": ["code", "flagship"] },
-      { "id": "o3-mini", "label": "o3-mini", "provider": "OpenAI", "tags": ["code", "reasoning"] },
-      { "id": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "provider": "Anthropic", "tags": ["code", "flagship"] },
-      { "id": "deepseek-chat", "label": "DeepSeek Chat", "provider": "DeepSeek", "tags": ["code", "fast"] }
+      { "id": "openai/gpt-4o", "label": "GPT-4o", "provider": "OpenAI", "tags": ["code", "flagship"] },
+      { "id": "openai/gpt-4.1", "label": "GPT-4.1", "provider": "OpenAI", "tags": ["code", "flagship"] },
+      { "id": "openai/gpt-5", "label": "GPT-5", "provider": "OpenAI", "tags": ["code", "flagship"] },
+      {
+        "id": "anthropic/claude-sonnet-5",
+        "label": "Claude Sonnet 5",
+        "provider": "Anthropic",
+        "tags": ["code", "flagship"]
+      },
+      {
+        "id": "ibm-granite/granite-8b-code-instruct-128k",
+        "label": "Granite 8B Code Instruct",
+        "provider": "IBM",
+        "tags": ["code", "fast"]
+      }
     ],
     "imageModels": [
       {
@@ -1338,16 +1371,16 @@
     ],
     "videoModels": [
       {
-        "id": "google-veo3",
+        "id": "google/veo-3",
         "label": "Google Veo 3",
         "provider": "Google",
         "tags": ["video", "flagship"],
         "meta": { "mode": "TEXT_TO_VIDEO" }
       },
       {
-        "id": "kling_standard",
-        "label": "Kling Standard (Image to Video)",
-        "provider": "Kling",
+        "id": "wan-video/wan-2.5-i2v",
+        "label": "Wan 2.5 (Image to Video)",
+        "provider": "Alibaba",
         "tags": ["video", "image-to-video"],
         "meta": { "mode": "IMAGE_TO_VIDEO" }
       }

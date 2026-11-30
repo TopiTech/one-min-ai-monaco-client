@@ -39,7 +39,8 @@
 ### Chat Completions (`POST /v1/chat/completions`)
 
 - リクエスト形式は標準 OpenAI Chat Completions 準拠（`model`, `messages`, `max_tokens`, `stream`, `stream_options: { include_usage: true }`）。
-- 1forall 固有モデル名に加え、`gpt-4o-mini` / `gpt-4o` 等 OpenAI 名も同等モデルへ自動マッピングされます。サーバー側にスレッド状態は持たないため、マルチターン会話ではフロントエンド側で保持している `messages` 履歴を毎回送信します。
+- モデル ID はカタログ（`GET /v1/external/llm/models/`）の **名前空間付き ID** を指定します（例: `openai/gpt-4o`, `anthropic/claude-4.5-sonnet`）。旧来の接頭辞なし名（`gpt-4o`, `gpt-4o-mini` など）は `404`「The model ... is no longer available.」で拒否されます（一部の旧名は今も通りますが依存しないでください）。サーバー側にスレッド状態は持たないため、マルチターン会話ではフロントエンド側で保持している `messages` 履歴を毎回送信します。
+- **system プロンプト長の上限**: リクエスト内の `role: "system"` メッセージの**合計**は 5000 文字までです。超えると `400 Invalid system prompt length.` を返します（user メッセージ側はこれより長くても受け付けられます）。本アプリは 5000 文字を超える分を最初の user メッセージへ `[ADDITIONAL SYSTEM INSTRUCTIONS]` として繰り越します。
 - **非ストリーミングモデルへのフォールバック**: 一部モデルは SSE ストリーミングに非対応であり、`stream: true` でリクエストすると HTTP `400`（`error.param === "model"` 等）を返します。本アプリ（`providers/one-for-all/index.js`）はこれを検知すると自動で `stream: false` で再試行し、クライアント向けの SSE 形式で返却します。
 
 ### Images Generations (`POST /v1/images/generations`)

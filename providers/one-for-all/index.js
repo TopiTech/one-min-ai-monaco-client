@@ -51,6 +51,60 @@ function mergeDefined(base, overrides = {}) {
   return merged;
 }
 
+/**
+ * 1forall rejects a request whose combined system messages exceed 5000
+ * characters with HTTP 400 `Invalid system prompt length.` (verified against
+ * /v1/chat/completions); user content may be far longer.
+ */
+export const ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS = 5000;
+
+/**
+ * Collapses the system messages into one and, when the combined text is over
+ * the upstream limit, moves the overflow into the first user turn so no agent
+ * instructions are lost.
+ * @param {Array<{role: string, content: string}>} messages
+ */
+function applySystemPromptLimit(messages) {
+  const systemIndexes = [];
+  messages.forEach((message, index) => {
+    if (message.role === 'system') systemIndexes.push(index);
+  });
+  if (systemIndexes.length === 0) return messages;
+
+  const merged = systemIndexes.map((index) => messages[index].content).join('\n\n');
+  const firstSystemIndex = systemIndexes[0];
+  const extraSystemIndexes = new Set(systemIndexes.slice(1));
+  const result = messages.filter((_, index) => !extraSystemIndexes.has(index));
+
+  let head = merged;
+  let overflow = '';
+  if (merged.length > ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS) {
+    const max = ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS;
+    const lastNewline = merged.lastIndexOf('\n', max);
+    const cut = lastNewline > max / 2 ? lastNewline : max;
+    head = merged.slice(0, cut);
+    overflow = merged.slice(cut).replace(/^\s+/, '');
+  }
+  result[firstSystemIndex] = { role: 'system', content: head };
+
+  if (overflow.trim()) {
+    const overflowText = `[ADDITIONAL SYSTEM INSTRUCTIONS]\n${overflow}`;
+    const userIndex = result.findIndex(
+      (message, index) => index > firstSystemIndex && message.role === 'user',
+    );
+    if (userIndex === -1) {
+      result.push({ role: 'user', content: overflowText });
+    } else {
+      result[userIndex] = {
+        ...result[userIndex],
+        content: `${overflowText}\n\n${result[userIndex].content}`,
+      };
+    }
+  }
+
+  return result;
+}
+
 function normalizeOpenAiMessages({ prompt, messages, systemPrompt }) {
   const allowedRoles = new Set(['system', 'user', 'assistant']);
   /** @type {Array<{role: string, content: string}>} */
@@ -74,7 +128,7 @@ function normalizeOpenAiMessages({ prompt, messages, systemPrompt }) {
     out.push({ role: 'user', content: prompt });
   }
 
-  return out;
+  return applySystemPromptLimit(out);
 }
 
 function extractOpenAiErrorDetail(payload, fallbackStatus) {

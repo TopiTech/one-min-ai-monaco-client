@@ -144,7 +144,7 @@ function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notif
       inputId: 'codeModel',
       labelId: 'codeModelLabel',
       models: _allCodeModels,
-      fallbackId: providerId === '1forall' ? 'gpt-4o' : 'qwen3-coder-plus',
+      fallbackId: providerId === '1forall' ? 'openai/gpt-4o' : 'qwen3-coder-plus',
     },
     {
       inputId: 'imageModel',
@@ -157,7 +157,7 @@ function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notif
       inputId: 'videoModel',
       labelId: 'videoModelLabel',
       models: _allVideoModels,
-      fallbackId: providerId === '1forall' ? 'google-veo3' : 'kling',
+      fallbackId: providerId === '1forall' ? 'google/veo-3' : 'kling',
     },
   ];
 

@@ -76,11 +76,11 @@ http://localhost:3000
 | `DEFAULT_IMAGE_MODEL`             | いいえ | `gpt-image-2`            | 画像生成のデフォルトモデル。                                                                          |
 | `DEFAULT_IMAGE_EDITOR_MODEL`      | いいえ | `gpt-image-2`            | 画像テキストエディタのデフォルトモデル。                                                              |
 | `DEFAULT_VIDEO_MODEL`             | いいえ | `kling`                  | 1min.ai 動画生成のデフォルトモデル。                                                                   |
-| `DEFAULT_CHAT_MODEL_1FORALL`      | いいえ | `gpt-4o-mini`            | 1forall チャット既定モデル。                                                                           |
-| `DEFAULT_CODE_MODEL_1FORALL`      | いいえ | `gpt-4o`                 | 1forall コード既定モデル。                                                                             |
+| `DEFAULT_CHAT_MODEL_1FORALL`      | いいえ | `openai/gpt-4o-mini`     | 1forall チャット既定モデル（名前空間付きモデルID）。                                                    |
+| `DEFAULT_CODE_MODEL_1FORALL`      | いいえ | `openai/gpt-4o`          | 1forall コード既定モデル（名前空間付きモデルID）。                                                      |
 | `DEFAULT_IMAGE_MODEL_1FORALL`     | いいえ | `black-forest-labs/flux-schnell` | 1forall 画像生成既定モデル。                                                                   |
 | `DEFAULT_IMAGE_EDITOR_MODEL_1FORALL` | いいえ | `stable-diffusion-image` | 1forall 画像編集既定モデル。                                                                       |
-| `DEFAULT_VIDEO_MODEL_1FORALL`     | いいえ | `google-veo3`            | 1forall 動画生成既定モデル。                                                                           |
+| `DEFAULT_VIDEO_MODEL_1FORALL`     | いいえ | `google/veo-3`           | 1forall 動画生成既定モデル。                                                                           |
 | `ONE_MIN_AI_API_BASE_URL`         | いいえ | `https://api.1min.ai`    | 1min.ai APIのベースURL。モックサーバーやステージング向け。                                            |
 | `ASSET_PROXY_TIMEOUT_MS`          | いいえ | `30000`                  | アセットプロキシのタイムアウト（ミリ秒）。                                                            |
 | `ASSET_PROXY_MAX_SIZE`            | いいえ | `50mb`                   | プロキシ済みアセットの最大レスポンスサイズ（`b`/`kb`/`mb`/`gb`接尾辞可）。                            |

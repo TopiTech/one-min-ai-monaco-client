@@ -203,8 +203,11 @@ export const serverConfig = {
   oneForAllMaxTokensAutocomplete: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_AUTOCOMPLETE, 32, 32768, 256),
   oneForAllMaxTokensInline: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_INLINE, 64, 32768, 1024),
   oneForAllMaxTokensChat: intInRange(process.env.ONE_FOR_ALL_MAX_TOKENS_CHAT, 128, 32768, 4096),
-  defaultChatModel1ForAll: parseModelString(process.env.DEFAULT_CHAT_MODEL_1FORALL, 'gpt-4o-mini'),
-  defaultCodeModel1ForAll: parseModelString(process.env.DEFAULT_CODE_MODEL_1FORALL, 'gpt-4o'),
+  // 1forall's LLM catalog exposes namespaced ids (`openai/gpt-4o`); the legacy
+  // unprefixed names (`gpt-4o`, `gpt-4o-mini`) are rejected with HTTP 404
+  // "The model ... is no longer available."
+  defaultChatModel1ForAll: parseModelString(process.env.DEFAULT_CHAT_MODEL_1FORALL, 'openai/gpt-4o-mini'),
+  defaultCodeModel1ForAll: parseModelString(process.env.DEFAULT_CODE_MODEL_1FORALL, 'openai/gpt-4o'),
   defaultImageModel1ForAll: parseModelString(
     process.env.DEFAULT_IMAGE_MODEL_1FORALL,
     'black-forest-labs/flux-schnell',
@@ -213,7 +216,7 @@ export const serverConfig = {
     process.env.DEFAULT_IMAGE_EDITOR_MODEL_1FORALL,
     'stable-diffusion-image',
   ),
-  defaultVideoModel1ForAll: parseModelString(process.env.DEFAULT_VIDEO_MODEL_1FORALL, 'google-veo3'),
+  defaultVideoModel1ForAll: parseModelString(process.env.DEFAULT_VIDEO_MODEL_1FORALL, 'google/veo-3'),
 
   // API base URL override (1min.ai production by default; useful for
   // local mock servers or staging environments).
