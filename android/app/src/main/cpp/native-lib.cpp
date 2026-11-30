@@ -63,7 +63,9 @@ void start_redirecting_stdout_stderr() {
     setvbuf(stderr, nullptr, _IONBF, 0);
 
     if (pipe(pfd_stdout) == 0) {
+        int saved_stdout = dup(STDOUT_FILENO);
         if (dup2(pfd_stdout[1], STDOUT_FILENO) == -1) {
+            if (saved_stdout != -1) close(saved_stdout);
             close(pfd_stdout[0]);
             close(pfd_stdout[1]);
             pfd_stdout[0] = -1;
@@ -74,8 +76,13 @@ void start_redirecting_stdout_stderr() {
                 pfd_stdout[1] = -1;
             }
             if (pthread_create(&thread_stdout, nullptr, thread_stdout_func, nullptr) == 0) {
+                if (saved_stdout != -1) close(saved_stdout);
                 pthread_detach(thread_stdout);
             } else {
+                if (saved_stdout != -1) {
+                    dup2(saved_stdout, STDOUT_FILENO);
+                    close(saved_stdout);
+                }
                 close(pfd_stdout[0]);
                 pfd_stdout[0] = -1;
             }
@@ -83,7 +90,9 @@ void start_redirecting_stdout_stderr() {
     }
 
     if (pipe(pfd_stderr) == 0) {
+        int saved_stderr = dup(STDERR_FILENO);
         if (dup2(pfd_stderr[1], STDERR_FILENO) == -1) {
+            if (saved_stderr != -1) close(saved_stderr);
             close(pfd_stderr[0]);
             close(pfd_stderr[1]);
             pfd_stderr[0] = -1;
@@ -94,8 +103,13 @@ void start_redirecting_stdout_stderr() {
                 pfd_stderr[1] = -1;
             }
             if (pthread_create(&thread_stderr, nullptr, thread_stderr_func, nullptr) == 0) {
+                if (saved_stderr != -1) close(saved_stderr);
                 pthread_detach(thread_stderr);
             } else {
+                if (saved_stderr != -1) {
+                    dup2(saved_stderr, STDERR_FILENO);
+                    close(saved_stderr);
+                }
                 close(pfd_stderr[0]);
                 pfd_stderr[0] = -1;
             }

@@ -50,7 +50,10 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
   }
 
   const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
-  const { payload, jsonParseError, rawText } = await parseResponsePayloadWithInfo(response);
+  const { payload, jsonParseError, readError, rawText } = await parseResponsePayloadWithInfo(response);
+  if (readError) {
+    throw readError;
+  }
 
   if (!jsonParseError && contentType.includes('application/json')) {
     return payload;
@@ -122,9 +125,11 @@ function parseSseResponseText(text, options = {}) {
       continue;
     }
 
+    const isPlainObj = data !== null && typeof data === 'object' && !Array.isArray(data);
+
     if (currentEvent === 'error') {
-      const streamError = data?.error ?? data?.message ?? 'Stream error';
-      return { ...data, status: 'FAILED', error: streamError };
+      const streamError = typeof data === 'string' ? data : (data?.error ?? data?.message ?? 'Stream error');
+      return { ...(isPlainObj ? data : {}), status: 'FAILED', error: streamError };
     }
 
     if (currentEvent === 'result' || currentEvent === 'final-result') {
@@ -144,9 +149,11 @@ function parseSseResponseText(text, options = {}) {
 
   const resultPayload = resultPayloads.at(-1);
   if (resultPayload) {
+    const isPlainObj =
+      resultPayload !== null && typeof resultPayload === 'object' && !Array.isArray(resultPayload);
     const extracted = extractTextFromOneMinResponse(resultPayload?.aiRecord || resultPayload);
     return {
-      ...resultPayload,
+      ...(isPlainObj ? resultPayload : {}),
       ...(extracted ? { result: extracted, text: extracted } : {}),
     };
   }

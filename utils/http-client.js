@@ -192,19 +192,19 @@ async function readSafeResponseText(response) {
 
 export async function parseResponsePayloadWithInfo(response) {
   if (!response || (typeof response.text !== 'function' && typeof response.body?.getReader !== 'function')) {
-    return { payload: {}, jsonParseError: null, rawText: '' };
+    return { payload: {}, jsonParseError: null, readError: null, rawText: '' };
   }
   let text;
   try {
     text = await readSafeResponseText(response);
   } catch (err) {
-    return { payload: {}, jsonParseError: err, rawText: '' };
+    return { payload: {}, jsonParseError: null, readError: err, rawText: '' };
   }
-  if (!text) return { payload: {}, jsonParseError: null, rawText: '' };
+  if (!text) return { payload: {}, jsonParseError: null, readError: null, rawText: '' };
   try {
-    return { payload: JSON.parse(text), jsonParseError: null, rawText: text };
+    return { payload: JSON.parse(text), jsonParseError: null, readError: null, rawText: text };
   } catch (err) {
-    return { payload: { message: text }, jsonParseError: err, rawText: text };
+    return { payload: { message: text }, jsonParseError: err, readError: null, rawText: text };
   }
 }
 
@@ -358,9 +358,22 @@ export function createHttpClient({
         const contentType = response.headers.get('content-type') || '';
         const mimeType = contentType.split(';')[0].trim().toLowerCase();
         if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
+          if (typeof response?.body?.getReader === 'function' || typeof response?.text === 'function') {
+            const text = await readSafeResponseText(response);
+            try {
+              return JSON.parse(text);
+            } catch {
+              throw new HttpError(
+                502,
+                `${providerLabel} returned invalid JSON response`,
+                'UPSTREAM_INVALID_JSON',
+              );
+            }
+          }
           try {
             return await response.json();
-          } catch {
+          } catch (err) {
+            if (err?.name === 'AbortError') throw err;
             throw new HttpError(
               502,
               `${providerLabel} returned invalid JSON response`,
@@ -379,7 +392,11 @@ export function createHttpClient({
             safeDefineProperty(err, 'code', rawCode || 'UPSTREAM_NETWORK_ERROR');
           }
         }
-        if (error?.code === 'UPSTREAM_INVALID_JSON' || error?.code === 'UPSTREAM_RESPONSE_TOO_LARGE') {
+        if (
+          error?.name === 'AbortError' ||
+          error?.code === 'UPSTREAM_INVALID_JSON' ||
+          error?.code === 'UPSTREAM_RESPONSE_TOO_LARGE'
+        ) {
           throw error;
         }
         const networkCode = error && typeof error === 'object' ? error.code || error.cause?.code : undefined;

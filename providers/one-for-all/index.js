@@ -245,8 +245,10 @@ export function normalizeOneForAllJobStatus(data, codeRef, kind = 'image') {
   }
 
   if (ONE_FOR_ALL_FAILED_STATUSES.has(rawStatus) || Boolean(data?.error)) {
+    const rawError =
+      typeof data?.error === 'string' ? data.error : data?.error?.message || data?.error?.detail || null;
     const errText = translateErrorMessage(
-      String(data?.error || (rawStatus ? `1forall.ai job ${rawStatus}` : '1forall.ai job failed')),
+      String(rawError || (rawStatus ? `1forall.ai job ${rawStatus}` : '1forall.ai job failed')),
     );
     return {
       status: 'failed',

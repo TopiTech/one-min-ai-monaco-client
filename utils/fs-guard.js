@@ -236,8 +236,8 @@ function hasWindowsReservedName(targetPath) {
   if (process.platform !== 'win32') return false;
   const parts = targetPath.split(/[\\/]/);
   for (const part of parts) {
-    // Strip all extensions (e.g. "CON.tar.gz" → "CON")
-    const base = part.split('.')[0].toUpperCase();
+    // Strip all extensions and trailing spaces (e.g. "CON.tar.gz" or "CON .txt" → "CON")
+    const base = part.split('.')[0].trimEnd().toUpperCase();
     if (WINDOWS_RESERVED_NAMES.has(base)) return true;
   }
   return false;
@@ -355,9 +355,9 @@ function resolvePathWithAncestors(resolvedPath) {
   try {
     return { realPath: fs.realpathSync(resolvedPath), needsRevalidation: false };
   } catch {
-    // Path does not exist. Walk up to find the deepest existing ancestor,
-    // then reconstruct the full path. Callers must validate the reconstructed
-    // path against allowed real roots.
+    // Path does not exist (or is a dangling symlink). Walk up to find the
+    // deepest existing ancestor, rejecting any dangling symbolic links
+    // encountered along the way so they cannot bypass realpath containment.
     let current = resolvedPath;
     let existingAncestor = null;
     while (current !== path.dirname(current)) {
@@ -365,6 +365,16 @@ function resolvePathWithAncestors(resolvedPath) {
         existingAncestor = fs.realpathSync(current);
         break;
       } catch {
+        try {
+          const stat = fs.lstatSync(current);
+          if (stat.isSymbolicLink()) {
+            throw new ForbiddenError(
+              'Access denied: Path traverses a symbolic link with an unresolved target',
+            );
+          }
+        } catch (lstatErr) {
+          if (lstatErr instanceof ForbiddenError) throw lstatErr;
+        }
         current = path.dirname(current);
       }
     }

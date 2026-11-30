@@ -1075,10 +1075,18 @@ function initFolderPicker() {
 
 function selectModelForPicker(inputId, modelObj) {
   const hiddenInput = document.getElementById(inputId);
+  const previousValue = hiddenInput?.value;
   if (hiddenInput) hiddenInput.value = modelObj.id;
   const btn = document.querySelector(`button[data-target-input="${inputId}"]`);
   const labelSpan = btn?.querySelector('span:first-of-type');
   if (labelSpan) labelSpan.textContent = modelObj.label;
+  if (inputId === 'imageModel' && previousValue !== modelObj.id) {
+    window.dispatchEvent(
+      new CustomEvent('model-selected', {
+        detail: { type: 'image', id: modelObj.id, label: modelObj.label },
+      }),
+    );
+  }
 }
 
 const STORAGE_KEY_CREDIT_SAVING = 'monaco_client_credit_saving';
@@ -1246,7 +1254,7 @@ initCreditSavingMode();
 // Listen to custom events from agent-core.js to decoupled editor UI
 document.addEventListener('editor:open-file', (e) => {
   if (e.detail?.path) {
-    openFile(e.detail.path);
+    openFile(e.detail.path, { reload: Boolean(e.detail?.reload) });
   }
 });
 

@@ -25,7 +25,7 @@ import { assetProxyHandler } from './services/asset-proxy.js';
 import { upload, mapMulterError, UPLOAD_TMP_DIR } from './middlewares/upload.js';
 import { startupCleanup, startPeriodicCleanup } from './services/tmp-cleanup.js';
 import { killAllActiveProcesses } from './services/command-runner.js';
-import { HttpError, ForbiddenError } from './utils/errors.js';
+import { HttpError, ForbiddenError, BadRequestError } from './utils/errors.js';
 import aiRoutes from './routes/ai/index.js';
 import { bindRequestAbortSignal } from './routes/ai/utils.js';
 import fsRoutes from './routes/fs.js';
@@ -514,7 +514,13 @@ export function createApp(options = {}) {
 
   // #1: Block source map files before they reach express.static
   app.use((req, _res, next) => {
-    if (req.path.endsWith('.map')) {
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(req.path);
+    } catch {
+      return next(new BadRequestError('Malformed request path'));
+    }
+    if (decodedPath.toLowerCase().endsWith('.map')) {
       return next(new ForbiddenError('Source map access denied'));
     }
     next();
@@ -533,10 +539,6 @@ export function createApp(options = {}) {
     authToken: localAuthToken,
   });
 
-  // Apply express.json() after the asset upload route (which uses multer)
-  // so it never consumes multipart body streams (Q-9).
-  app.use(express.json({ limit: serverConfig.maxJsonBodySize }));
-
   // B-5: Single auth layer at /api level. Sub-routes are mounted inside one protected router
   // to avoid double invocation of protectedApiAuth.
   const protectedRouter = express.Router();
@@ -551,6 +553,11 @@ export function createApp(options = {}) {
       handleAssetUpload(req, res, next);
     });
   });
+
+  // Apply express.json() after the asset upload route (which uses multer)
+  // and inside the authenticated router so unauthenticated requests cannot
+  // trigger JSON body buffering/parsing (Q-9).
+  protectedRouter.use(express.json({ limit: serverConfig.maxJsonBodySize }));
 
   protectedRouter.get('/assets/proxy', assetProxyHandler);
 

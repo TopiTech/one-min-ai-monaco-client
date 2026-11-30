@@ -7,17 +7,20 @@ import { serverConfig } from '../config/server.js';
 import { TMP_DIR } from '../config/paths.js';
 import { UnsupportedMediaTypeError, PayloadTooLargeError, BadRequestError } from '../utils/errors.js';
 
-const ALLOWED_MIME_TYPES = [
+const ALLOWED_MIME_PREFIXES = [
   'image/',
   'video/',
   'audio/',
-  'application/pdf',
   'text/',
+  'application/vnd.openxmlformats-officedocument.',
+];
+
+const ALLOWED_EXACT_MIME_TYPES = new Set([
+  'application/pdf',
   'application/json',
   'application/xml',
   'application/msword',
-  'application/vnd.openxmlformats-officedocument',
-];
+]);
 
 // S-1: Switched from multer.memoryStorage() to diskStorage to avoid OOM
 // when several large uploads arrive concurrently. Each file lands in an
@@ -51,10 +54,16 @@ export const upload = multer({
   defParamCharset: 'utf8',
   limits: { fileSize: serverConfig.maxFileSize },
   fileFilter: (_req, file, cb) => {
-    const allowed = ALLOWED_MIME_TYPES.some((t) => file.mimetype.startsWith(t));
+    const mime = String(file.mimetype || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const allowed =
+      ALLOWED_EXACT_MIME_TYPES.has(mime) || ALLOWED_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
     if (!allowed) {
+      const allowedList = [...ALLOWED_EXACT_MIME_TYPES, ...ALLOWED_MIME_PREFIXES].join(', ');
       const err = new UnsupportedMediaTypeError(
-        `Unsupported file type: ${file.mimetype}. Allowed types: ${ALLOWED_MIME_TYPES.join(', ')}`,
+        `Unsupported file type: ${file.mimetype}. Allowed types: ${allowedList}`,
       );
       return cb(err, false);
     }

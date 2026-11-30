@@ -459,8 +459,12 @@ export function createAgentRuntime({
   addAgentTimelineStep,
   addAgentApprovalStep,
 }) {
-  const openFileEvent = (filePath) => {
-    document.dispatchEvent(new CustomEvent('editor:open-file', { detail: { path: filePath } }));
+  const openFileEvent = (filePath, options = {}) => {
+    document.dispatchEvent(
+      new CustomEvent('editor:open-file', {
+        detail: { path: filePath, reload: Boolean(options.reload) },
+      }),
+    );
   };
 
   const showDiffDialogEvent = (displayPath, oldContent, content, signal) => {
@@ -545,7 +549,7 @@ export function createAgentRuntime({
       body: JSON.stringify({ path: fullPath, content }),
     });
     invalidateFileListCache(workspaceRoot);
-    await openFileEvent(fullPath);
+    await openFileEvent(fullPath, { reload: true });
 
     return {
       success: true,
@@ -561,8 +565,12 @@ export function createAgentRuntime({
       if (!filePath) throw new Error('path パラメータが必要です');
       const fullPath = resolvePathRelativeToWorkspace(workspaceRoot, filePath);
       let url = `/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(fullPath)}`;
-      if (startLine !== undefined) url += `&startLine=${startLine}`;
-      if (endLine !== undefined) url += `&endLine=${endLine}`;
+      if (startLine !== undefined && startLine !== null && startLine !== '') {
+        url += `&startLine=${encodeURIComponent(String(startLine))}`;
+      }
+      if (endLine !== undefined && endLine !== null && endLine !== '') {
+        url += `&endLine=${encodeURIComponent(String(endLine))}`;
+      }
       const data = await api(url, { signal });
       await openFileEvent(fullPath);
       return { text: data.content, success: true };
@@ -608,7 +616,7 @@ export function createAgentRuntime({
           body: JSON.stringify({ path: fullPath, diff, startLine }),
         });
         invalidateFileListCache(workspaceRoot);
-        await openFileEvent(fullPath);
+        await openFileEvent(fullPath, { reload: true });
         return { text: res.message || '置換成功', success: true };
       }
       return { text: 'ユーザーによって拒否されました', success: false };
@@ -764,6 +772,7 @@ export function createAgentRuntime({
           workspaceRoot,
           runRes.approvalToken,
           async () => {
+            state.agent.resolver = null;
             setAgentStatus(t('agent_status_executing') || '実行中...', 'executing');
             try {
               const resRaw = await api(`/api/agent/sessions/${sessionId}/approve?stream=true`, {

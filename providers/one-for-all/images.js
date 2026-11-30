@@ -183,7 +183,11 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
   } else {
     signal?.addEventListener?.('abort', onAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, DOWNLOAD_TIMEOUT_MS);
   try {
     let currentUrl = parsed;
     let redirectCount = 0;
@@ -243,6 +247,17 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
     }
     const payload = await readBoundedUploadBytes(response, MAX_UPLOAD_BYTES);
     return new Blob([payload], { type: contentType });
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (signal?.aborted) {
+      const abortErr = new HttpError(499, 'Request aborted by client', 'REQUEST_ABORTED');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (timedOut) {
+      throw new HttpError(504, 'Timed out downloading source image', 'IMAGE_FETCH_TIMEOUT');
+    }
+    throw new HttpError(502, 'Failed to download source image', 'IMAGE_FETCH_FAILED');
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener?.('abort', onAbort);
@@ -403,6 +418,9 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
     const targetKey = targets.find((key) => byKey.has(key));
     if (targetKey) {
       nested[targetKey] = rawValue;
+      continue;
+    }
+    if (canonicalKey === 'num_outputs') {
       continue;
     }
     throw invalidRequestError(

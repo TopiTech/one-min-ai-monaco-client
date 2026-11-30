@@ -128,9 +128,13 @@ export function shouldUseOneMinOpenAiCompat({
   const msgCount = Array.isArray(messages) ? messages.length : 1;
   if (msgCount > 200) return false;
 
-  const totalChars = Array.isArray(messages)
+  const hasNonSystemMessage =
+    Array.isArray(messages) && messages.some((m) => String(m?.role || 'user').toLowerCase() !== 'system');
+  const messagesChars = Array.isArray(messages)
     ? messages.reduce((sum, m) => sum + String(m?.content || '').length, 0)
-    : String(prompt || '').length;
+    : 0;
+  const promptChars = hasNonSystemMessage ? 0 : String(prompt || '').length;
+  const totalChars = messagesChars + promptChars;
   if (totalChars > 100_000) return false;
 
   if (useOpenAiCompat === true || mode === 'force') return true;

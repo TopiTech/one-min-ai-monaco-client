@@ -21,6 +21,10 @@ export async function* readSseBlocks(response, { maxBytes = DEFAULT_MAX_SSE_BYTE
   let totalBytes = 0;
   let truncated = false;
   let reachedEof = false;
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener?.('abort', onAbort, { once: true });
 
   try {
     while (true) {
@@ -49,6 +53,7 @@ export async function* readSseBlocks(response, { maxBytes = DEFAULT_MAX_SSE_BYTE
       yield carry.trim();
     }
   } finally {
+    signal?.removeEventListener?.('abort', onAbort);
     if (!reachedEof) {
       try {
         await reader.cancel();
@@ -201,6 +206,17 @@ export async function consumeOpenAiSseStream(
       }
     }
     if (sawDone) break;
+  }
+
+  if (!sawDone && signal?.aborted) {
+    return {
+      text: fullChunks.join(''),
+      sawDone: false,
+      sawError: false,
+      aborted: true,
+      finishReason,
+      usage,
+    };
   }
 
   if (!sawDone && !signal?.aborted) {

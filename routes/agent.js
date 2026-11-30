@@ -612,10 +612,9 @@ router.post('/sessions', async (req, res, next) => {
     let validatedCwd;
     if (cwd) {
       try {
-        validatedCwd = validatePath(path.resolve(cwd));
-        assertNotProtectedPath(validatedCwd);
+        validatedCwd = await resolveValidatedAgentDirectory(validatePath(cwd));
       } catch (err) {
-        return res.status(400).json({ error: `Invalid working directory: ${err.message}` });
+        return res.status(err.status || 400).json({ error: `Invalid working directory: ${err.message}` });
       }
     } else {
       validatedCwd = getDefaultRoot();
@@ -699,7 +698,7 @@ router.get('/sessions/:id', (req, res) => {
 /**
  * Tokenize text using js-tiktoken for accurate context management.
  */
-router.post('/tokenize', (req, res) => {
+router.post('/tokenize', (req, res, next) => {
   try {
     // Bound the input so a large `texts` array cannot trigger unbounded
     // tokenizer work. Legitimate agent batches stay far below these caps
@@ -714,7 +713,7 @@ router.post('/tokenize', (req, res) => {
     const counts = countTokensMultiple(texts);
     res.json({ counts, total: counts.reduce((a, b) => a + b, 0) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
@@ -1194,8 +1193,12 @@ async function checkRgAvailable() {
   });
 }
 
-async function searchWithRg(dir, query, maxResults) {
+async function searchWithRg(dir, query, maxResults, signal) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     const args = [
       '--line-number',
       '--no-heading',
@@ -1228,15 +1231,27 @@ async function searchWithRg(dir, query, maxResults) {
     activeSearchProcesses.add(child);
     let settled = false;
     let forceKillTimeoutId = null;
+    let timedOut = false;
+    let stopped = false;
+    let aborted = false;
+    let sawError = false;
+    const onAbort = () => {
+      aborted = true;
+      stopped = true;
+      killProcessTree(child, false);
+      child.stdout?.destroy?.();
+      finish(null);
+    };
     const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(searchTimeoutId);
       clearTimeout(forceKillTimeoutId);
+      signal?.removeEventListener?.('abort', onAbort);
       activeSearchProcesses.delete(child);
       resolve(value);
     };
-    let timedOut = false;
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     const searchTimeoutId = setTimeout(() => {
       timedOut = true;
       killProcessTree(child, false);
@@ -1255,8 +1270,6 @@ async function searchWithRg(dir, query, maxResults) {
     // the child process to free CPU and IO on large codebases.
     const results = [];
     let carry = '';
-    let stopped = false;
-    let sawError = false;
     const decoder = new StringDecoder('utf-8');
 
     function processLine(rawLine) {
@@ -1288,7 +1301,8 @@ async function searchWithRg(dir, query, maxResults) {
         const keepGoing = processLine(line);
         if (!keepGoing) {
           stopped = true;
-          child.kill();
+          killProcessTree(child, false);
+          child.stdout?.destroy?.();
           return;
         }
       }
@@ -1302,7 +1316,7 @@ async function searchWithRg(dir, query, maxResults) {
 
     child.on('close', (code) => {
       // code 1 means "no matches" in ripgrep, which is a successful result unless timed out.
-      if (timedOut || (code !== 0 && code !== 1 && !stopped)) {
+      if ((!stopped && timedOut) || aborted || (code !== 0 && code !== 1 && !stopped)) {
         sawError = true;
       }
       if (sawError) {
@@ -1339,6 +1353,7 @@ async function resolveValidatedAgentDirectory(resolvedDir) {
  * Search files within session context.
  */
 router.get('/sessions/:id/search', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req, res);
     if (!session) return;
@@ -1357,7 +1372,8 @@ router.get('/sessions/:id/search', async (req, res, next) => {
     let results = null;
     const rgAvailable = await checkRgAvailable();
     if (rgAvailable) {
-      results = await searchWithRg(realSearchDir, query, limit);
+      results = await searchWithRg(realSearchDir, query, limit, requestAbort.signal);
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
       if (results === null) {
         // Ripgrep was available, so a process error/timeout is not equivalent
         // to "no matches". Falling back to a recursive JS scan here can turn
@@ -1375,6 +1391,8 @@ router.get('/sessions/:id/search', async (req, res, next) => {
     });
   } catch (err) {
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 

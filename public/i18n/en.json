@@ -377,7 +377,6 @@
   "health_check_failed_detail": "Server health check failed: {error}",
   "health_status_title": "System Status",
   "folder_browse_option": "📂 Choose Folder...",
-  "folder_loading": "Loading folders...",
   "folder_empty": "No folders to display",
   "folder_load_failed": "Failed to load folder: {error}",
   "unknown_error": "Unknown error"

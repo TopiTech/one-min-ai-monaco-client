@@ -77,12 +77,34 @@ function safeDiscard(dirPath) {
   }
 }
 
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function renameWithRetry(from, to, maxAttempts = 5, delayMs = 100) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if (attempt === maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        throw err;
+      }
+      Atomics.wait(sleepBuffer, 0, 0, delayMs);
+    }
+  }
+}
+
 try {
   discard(staging);
   cpSync(src, staging, { recursive: true });
   writeFileSync(join(staging, VERSION_MARKER_FILE), `${monacoVersion}\n`, 'utf8');
+  if (hasCurrentCopy()) {
+    safeDiscard(staging);
+    console.log(`Monaco Editor ${monacoVersion} assets were installed concurrently, skipping copy.`);
+    process.exit(0);
+  }
   discard(dest);
-  renameSync(staging, dest);
+  renameWithRetry(staging, dest);
 } catch (err) {
   safeDiscard(staging);
   if (hasCurrentCopy()) {

@@ -225,12 +225,21 @@ export async function assetProxyHandler(req, res, next) {
                     res.off?.('drain', doneWait);
                     res.off?.('close', doneWait);
                     res.off?.('error', doneWait);
+                    abort.signal?.removeEventListener?.('abort', doneWait);
                     resolve(undefined);
                   };
                   res.once('drain', doneWait);
                   res.once('close', doneWait);
                   res.once('error', doneWait);
+                  abort.signal?.addEventListener?.('abort', doneWait, { once: true });
                 });
+                if (abort.signal?.aborted || clientClosed || res.destroyed || res.writableEnded) {
+                  await reader.cancel().catch(() => {});
+                  if (abort.signal?.aborted && !res.destroyed && !res.writableEnded) {
+                    res.destroy();
+                  }
+                  return;
+                }
               }
             }
           }
@@ -255,6 +264,7 @@ export async function assetProxyHandler(req, res, next) {
       res.removeHeader?.('Content-Disposition');
       res.removeHeader?.('Content-Range');
       res.removeHeader?.('Accept-Ranges');
+      res.removeHeader?.('Cache-Control');
     };
     if (err?.name === 'ProxySizeLimitError') {
       if (!res.headersSent) {

@@ -425,7 +425,7 @@ router.post('/create', async (req, res, next) => {
  * directory is removed with recursive: true.
  */
 async function assertNoProtectedChildren(dirPath, maxDepth = 20) {
-  if (maxDepth <= 0) throw new Error('Directory is too deep to validate');
+  if (maxDepth <= 0) throw new BadRequestError('Directory is too deep to validate');
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = path.join(dirPath, entry.name);
@@ -436,19 +436,26 @@ async function assertNoProtectedChildren(dirPath, maxDepth = 20) {
   }
 }
 
-async function countDirectoryEntries(dirPath, maxDepth = 20, limit = serverConfig.fsMaxDeleteEntries) {
-  if (maxDepth <= 0 || limit <= 0) return 0;
-  let count = 0;
+async function countDirectoryEntries(
+  dirPath,
+  maxDepth = 20,
+  limit = serverConfig.fsMaxDeleteEntries,
+  state = { count: 0 },
+) {
+  if (maxDepth <= 0) {
+    state.count = limit + 1;
+    return state.count;
+  }
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
   for (const entry of entries) {
-    count++;
-    if (count > limit) return count;
+    state.count++;
+    if (state.count > limit) return state.count;
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
-      count += await countDirectoryEntries(path.join(dirPath, entry.name), maxDepth - 1, limit - count);
-      if (count > limit) return count;
+      await countDirectoryEntries(path.join(dirPath, entry.name), maxDepth - 1, limit, state);
+      if (state.count > limit) return state.count;
     }
   }
-  return count;
+  return state.count;
 }
 
 /**

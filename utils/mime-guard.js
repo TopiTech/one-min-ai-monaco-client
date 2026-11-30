@@ -38,7 +38,8 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     mime.startsWith('text/') ||
     mime === 'application/json' ||
     mime === 'application/xml' ||
-    mime === 'application/javascript';
+    mime === 'application/javascript' ||
+    mime === 'image/svg+xml';
 
   // S-4 Fix: Regardless of the declared MIME type, block dangerous binary executable signatures
   // (MZ for PE/COFF, ELF) to prevent executing malicious binaries disguised as allowed formats.
@@ -97,9 +98,18 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     return hex.startsWith('25504446');
   }
 
-  // ZIP: PK\x03\x04 (50 4B 03 04)
-  if (mime === 'application/zip' || mime === 'application/x-zip-compressed') {
+  // ZIP / OOXML: PK\x03\x04 (50 4B 03 04)
+  if (
+    mime === 'application/zip' ||
+    mime === 'application/x-zip-compressed' ||
+    mime.startsWith('application/vnd.openxmlformats-officedocument.')
+  ) {
     return hex.startsWith('504B0304');
+  }
+
+  // Legacy MS Word (.doc): OLE2 Compound File (D0 CF 11 E0 A1 B1 1A E1)
+  if (mime === 'application/msword') {
+    return hex.startsWith('D0CF11E0A1B11AE1');
   }
 
   // MP4: offset 4 ftyp (66 74 79 70)
@@ -116,17 +126,6 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
   // WAV: RIFF (52 49 46 46) ... WAVE (57 41 56 45) at offset 8
   if (mime === 'audio/wav' || mime === 'audio/x-wav') {
     return hex.startsWith('52494646') && buffer.toString('utf8', 8, 12) === 'WAVE';
-  }
-
-  // Fallback for other allowed mime prefixes (video/, audio/, image/, etc.)
-  // If we don't have a specific magic byte check, at least prevent null byte injection
-  // for text-like formats, and allow others but flag if they contain common executable headers.
-  if (mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
-    // Check if it is a PE binary (MZ header: 4D 5A)
-    const isPE = hex.startsWith('4D5A');
-    // ELF header (7F 45 4C 46)
-    const isELF = hex.startsWith('7F454C46');
-    return !isPE && !isELF;
   }
 
   return true;
@@ -209,7 +208,7 @@ const MIME_TO_EXTENSION = {
 export function getExtensionFromMimeType(declaredMimeType) {
   const mime = normalizeMimeType(declaredMimeType);
   if (!mime) return '.bin';
-  if (MIME_TO_EXTENSION[mime]) {
+  if (Object.hasOwn(MIME_TO_EXTENSION, mime)) {
     return MIME_TO_EXTENSION[mime];
   }
   if (mime.startsWith('text/')) {

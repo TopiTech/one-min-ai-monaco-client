@@ -104,13 +104,15 @@ function buildDescriptor({ key, source, meta = {}, fallbackDescription = '' }) {
   if (ui === 'number') {
     if (min !== undefined) descriptor.min = min;
     if (max !== undefined) descriptor.max = max;
+    const explicitStep =
+      meta.step !== undefined ? toNumberOrUndefined(meta.step) : toNumberOrUndefined(source.step);
     descriptor.step =
-      meta.step !== undefined ? meta.step : Number.isInteger(source.step) ? source.step : undefined;
-    if (descriptor.step === undefined) {
-      descriptor.step = min !== undefined || max !== undefined ? 1 : undefined;
-    }
+      explicitStep !== undefined ? explicitStep : min !== undefined || max !== undefined ? 1 : undefined;
     const rawType = String(source.type || '').toLowerCase();
-    descriptor.integer = Boolean(meta.integer) || rawType === 'integer' || descriptor.step === 1;
+    descriptor.integer =
+      Boolean(meta.integer) ||
+      rawType === 'integer' ||
+      (explicitStep !== undefined && Number.isInteger(explicitStep));
   }
 
   if (ui === 'select' && Array.isArray(meta.options) && meta.options.length > 0) {
@@ -430,7 +432,8 @@ export function describeOneForAllParams(entry) {
         if (max !== undefined) descriptor.max = max;
         descriptor.step = step !== undefined ? step : rawFieldType === 'FLOAT' ? 0.1 : 1;
         descriptor.integer =
-          rawFieldType === 'INTEGER' || (rawFieldType !== 'FLOAT' && Number.isInteger(descriptor.step));
+          rawFieldType === 'INTEGER' ||
+          (step !== undefined && rawFieldType !== 'FLOAT' && Number.isInteger(step));
       }
       if (field.default_value !== undefined && field.default_value !== null && field.default_value !== '') {
         descriptor.default = /^-?\d+(?:\.\d+)?$/.test(String(field.default_value))

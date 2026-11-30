@@ -119,7 +119,10 @@ const chatRequestSchema = z
     const hasPrompt = data.prompt.trim().length > 0;
     const hasMessages =
       Array.isArray(data.messages) && data.messages.some((m) => String(m.content || '').trim().length > 0);
-    if (!hasPrompt && !hasMessages) {
+    const hasAttachments = Boolean(
+      data.attachments && (data.attachments.images?.length || data.attachments.files?.length),
+    );
+    if (!hasPrompt && !hasMessages && !hasAttachments) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'prompt is required',
@@ -151,12 +154,14 @@ function buildChatPayload({
             .map((m) => `${m.role}: ${m.content}`)
             .join('\n\n')
         : '';
+  const hasAttachments = Boolean(attachments && (attachments.images?.length || attachments.files?.length));
+  const finalPrompt = effectivePrompt || (hasAttachments ? 'Please analyze the attached file(s).' : '');
 
   return {
     type: 'UNIFY_CHAT_WITH_AI',
     model: model || getDefaultModel('CHAT'),
     promptObject: {
-      prompt: effectivePrompt,
+      prompt: finalPrompt,
       settings: {
         webSearchSettings: {
           webSearch: Boolean(webSearch),

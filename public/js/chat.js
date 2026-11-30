@@ -8,7 +8,7 @@ import { renderMarkdownSafely } from './utils.js';
 import { t } from './i18n.js';
 import { findTextCandidate } from './one-min-response.js';
 import { toast } from './toast.js';
-import { getActiveProvider } from './settings.js';
+import { getActiveProvider, getProviderCapabilities } from './settings.js';
 
 const MAX_MESSAGES = 200;
 const MAX_STREAM_MS = 5 * 60 * 1000;
@@ -194,6 +194,11 @@ export function createChatManager(dom, state) {
     const attachmentsArea = dom.chatAttachments;
     const attachments = state.chat.attachments;
 
+    if (dom.attachImageBtn) {
+      dom.attachImageBtn.disabled =
+        Boolean(state.chat.abortController) || !getProviderCapabilities().chatAttachments;
+    }
+
     if (!container || !attachmentsArea) return;
 
     if (attachments.length === 0) {
@@ -265,9 +270,6 @@ export function createChatManager(dom, state) {
       };
     });
 
-    if (dom.attachImageBtn) {
-      dom.attachImageBtn.disabled = Boolean(state.chat.abortController);
-    }
     updateSendButton();
   }
 

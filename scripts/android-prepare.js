@@ -158,7 +158,15 @@ function extractZip(zipPath, destDir) {
   }
   const unzipRes = spawnSync('unzip', ['-o', '-q', zipPath, '-d', destDir], { stdio: 'inherit' });
   if (unzipRes.status === 0) return;
-  runChecked('tar', ['-xf', zipPath, '-C', destDir], destDir);
+  const pyRes = spawnSync('python3', ['-m', 'zipfile', '-e', zipPath, destDir], { stdio: 'inherit' });
+  if (pyRes.status === 0) return;
+  const jarRes = spawnSync('jar', ['xf', zipPath], { cwd: destDir, stdio: 'inherit' });
+  if (jarRes.status === 0) return;
+  const tarRes = spawnSync('tar', ['-xf', zipPath, '-C', destDir], { stdio: 'inherit' });
+  if (tarRes.status === 0) return;
+  throw new Error(
+    `Failed to extract zip archive ${zipPath}. Install "unzip", "python3", or a JDK providing "jar".`,
+  );
 }
 
 export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {

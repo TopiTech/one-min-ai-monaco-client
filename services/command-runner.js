@@ -482,7 +482,9 @@ function hasDangerousInterpreterInvocation(tokens) {
       if (arg === '--') break;
       if (expectValueForPrevFlag) {
         expectValueForPrevFlag = false;
-        continue;
+        if (!arg.startsWith('-')) {
+          continue;
+        }
       }
       if (arg.startsWith('-')) {
         flags.push(arg);
@@ -505,7 +507,7 @@ function hasDangerousInterpreterInvocation(tokens) {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:[cm]?js|ts)$/i, /^-[Cr]$/)) {
       const head = flag.toLowerCase().split('=')[0];
       if (
-        /^--(?:eval|print|require|import|input-type|experimental.*|inspect.*|loader|conditions)$/.test(
+        /^--(?:eval|print|require|import|input-type|experimental.*|inspect.*|loader|conditions|env-file.*)$/.test(
           head,
         ) ||
         (/^-[a-z]+$/i.test(head) && /[epr]/i.test(head.slice(1)))

@@ -82,13 +82,27 @@ export function validateCodeSyntax(code, language = 'javascript') {
 
   // JavaScript Validation (ES module and script parsing via Node V8 AST check without executing)
   if (['javascript', 'js', 'mjs', 'cjs', 'node'].includes(lang)) {
-    try {
-      const res = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+    const runNodeCheck = (args) =>
+      spawnSync(process.execPath, args, {
         input: code,
         encoding: 'utf-8',
         timeout: 2000,
         windowsHide: true,
       });
+
+    try {
+      if (lang === 'cjs') {
+        const cjsRes = runNodeCheck(['--check']);
+        if (cjsRes.status === 0) {
+          return { valid: true };
+        }
+        if (!didSyntaxCheckRun(cjsRes)) {
+          throw syntaxCheckFailure(cjsRes);
+        }
+        return { valid: false, ...parseNodeCheckError(cjsRes.stderr) };
+      }
+
+      const res = runNodeCheck(['--input-type=module', '--check']);
 
       if (res.status === 0) {
         return { valid: true };
@@ -103,12 +117,7 @@ export function validateCodeSyntax(code, language = 'javascript') {
 
       // If failed due to CommonJS top-level return, check as CommonJS script
       if (res.stderr && res.stderr.includes('Illegal return statement')) {
-        const cjsRes = spawnSync(process.execPath, ['--check'], {
-          input: code,
-          encoding: 'utf-8',
-          timeout: 2000,
-          windowsHide: true,
-        });
+        const cjsRes = runNodeCheck(['--check']);
         if (cjsRes.status === 0) {
           return { valid: true };
         }

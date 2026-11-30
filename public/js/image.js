@@ -175,6 +175,11 @@ export function createImageManager(dom, options = {}) {
     return feature !== 'IMAGE_GENERATOR' && feature !== 'IMAGE_EDITOR';
   }
 
+  function effectiveFeature() {
+    if (isGenericFeatureMode()) return currentFeature();
+    return isEditModeActive() ? 'IMAGE_EDITOR' : 'IMAGE_GENERATOR';
+  }
+
   function getSupportedQuickEditMap(capabilities = _capabilities) {
     if (!capabilities || !Array.isArray(capabilities.params)) return null;
     const byKey = new Map(capabilities.params.map((p) => [p.key, p]));
@@ -258,7 +263,7 @@ export function createImageManager(dom, options = {}) {
   }
 
   function capabilityStoreKey() {
-    return `${getActiveProvider()}|${currentFeature()}|${dom.imageModel?.value || ''}`;
+    return `${getActiveProvider()}|${effectiveFeature()}|${dom.imageModel?.value || ''}`;
   }
 
   function persistCurrentParams() {
@@ -545,8 +550,7 @@ export function createImageManager(dom, options = {}) {
 
   async function loadCapabilities({ force = false, fallbackOnUnsupported = false } = {}) {
     const provider = getActiveProvider();
-    const feature =
-      isGenericFeatureMode() || currentFeature() === 'IMAGE_EDITOR' ? currentFeature() : 'IMAGE_GENERATOR';
+    const feature = effectiveFeature();
     const model = dom.imageModel?.value || '';
     const key = `${provider}|${feature}|${model}`;
     const cached = _capabilityCache.get(key);

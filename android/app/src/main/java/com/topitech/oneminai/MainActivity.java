@@ -103,6 +103,7 @@ public class MainActivity extends BridgeActivity {
         if (nodeState.compareAndSet(NodeState.NOT_STARTED, NodeState.STARTING)) {
             Thread bootstrapThread = new Thread(
                 () -> {
+                    boolean nodeStarted = false;
                     try {
                         File nodeProjectDir = new File(getFilesDir(), ASSET_NODE_DIR);
                         File workspaceDir = new File(getFilesDir(), "workspace");
@@ -121,25 +122,31 @@ public class MainActivity extends BridgeActivity {
 
                         Thread nodeThread = new Thread(
                             () -> {
-                                int code = startNodeWithArguments(
-                                    new String[] { "node", serverJs.getAbsolutePath() },
-                                    nodeProjectDir.getAbsolutePath(),
-                                    getCacheDir().getAbsolutePath(),
-                                    workspaceDir.getAbsolutePath()
-                                );
-                                nodeExitCode = code;
-                                nodeState.set(NodeState.EXITED);
-                                Log.w(TAG, "Node.js exited with code: " + code);
+                                try {
+                                    nodeExitCode = startNodeWithArguments(
+                                        new String[] { "node", serverJs.getAbsolutePath() },
+                                        nodeProjectDir.getAbsolutePath(),
+                                        getCacheDir().getAbsolutePath(),
+                                        workspaceDir.getAbsolutePath()
+                                    );
+                                } catch (Throwable t) {
+                                    nodeExitCode = -1;
+                                    Log.e(TAG, "Node.js runtime crashed", t);
+                                } finally {
+                                    nodeState.set(NodeState.EXITED);
+                                    Log.w(TAG, "Node.js exited with code: " + nodeExitCode);
+                                }
                             },
                             "nodejs-runtime"
                         );
                         nodeThread.start();
+                        nodeStarted = true;
 
                         waitForBffAndNavigate();
                     } catch (Exception e) {
                         Log.e(TAG, "Failed to bootstrap local Node.js BFF", e);
-                        if (nodeState.get() == NodeState.STARTING) {
-                            nodeState.compareAndSet(NodeState.STARTING, NodeState.EXITED);
+                        if (!nodeStarted) {
+                            nodeState.compareAndSet(NodeState.STARTING, NodeState.NOT_STARTED);
                         }
                         showStartupError(e.getMessage());
                     }

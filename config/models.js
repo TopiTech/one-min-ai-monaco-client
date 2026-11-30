@@ -343,11 +343,12 @@ async function fetchOneMinOpenAiCompatCatalog() {
       suppressJsonParseErrorLog: true,
     });
     if (Array.isArray(data?.data)) {
-      updateOneMinCompatModels(data.data.map((item) => item?.id).filter(Boolean));
+      return data.data.map((item) => item?.id).filter(Boolean);
     }
   } catch {
     // Non-fatal: static 58-model catalog remains active
   }
+  return null;
 }
 
 function isNotFoundError(error) {
@@ -642,12 +643,14 @@ async function _runFetchOneMinModels({ includeExtended = false } = {}) {
   const results = await Promise.allSettled(
     requestedFeatures.map(([, feature]) => fetchFeatureModels(feature)),
   );
-  if (includeExtended) {
-    await fetchOneMinOpenAiCompatCatalog();
-  }
+  const compatIds = includeExtended ? await fetchOneMinOpenAiCompatCatalog() : null;
 
   if (generationAtStart !== _oneMinResetGeneration || !hasApiKey('1min')) {
     return;
+  }
+
+  if (compatIds) {
+    updateOneMinCompatModels(compatIds);
   }
 
   const failures = [];
@@ -691,6 +694,7 @@ async function _runFetchOneMinModels({ includeExtended = false } = {}) {
     ]);
     if (videoModels.length > 0) {
       _videoModels = videoModels;
+      updatedCategories++;
     }
   }
 

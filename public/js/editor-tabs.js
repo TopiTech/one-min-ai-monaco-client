@@ -168,12 +168,18 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     if (editorState.activeFilePath === filePath) {
       if (editorState.openTabs.length > 0) {
         const nextActivePath = editorState.openTabs[Math.min(tabIndex, editorState.openTabs.length - 1)];
+        editorState.activeFilePath = null;
 
         (async () => {
           try {
             await switchToTab(nextActivePath);
+            if (editorState.activeFilePath === null) {
+              resetEditorToBlank();
+            }
           } catch {
-            resetEditorToBlank();
+            if (editorState.activeFilePath === null) {
+              resetEditorToBlank();
+            }
           }
         })().catch(() => {}); // #12: prevent unhandled rejection from resetEditorToBlank
       } else {
@@ -183,11 +189,13 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     renderTabs();
   }
 
-  async function openFile(filePath) {
+  async function openFile(filePath, { reload = false } = {}) {
     // An open tab already holds this file's buffer. Re-reading it would call
     // model.setValue(), which resets the undo stack and the cursor position of
-    // the tab the user is switching to; switch to the model instead.
-    if (editorState.openTabs.includes(filePath)) {
+    // the tab the user is switching to; switch to the model instead unless an
+    // explicit reload (e.g. after agent disk edit) was requested.
+    const existingModel = monaco.editor.getModel(monaco.Uri.file(filePath));
+    if (!reload && editorState.openTabs.includes(filePath) && existingModel) {
       await switchToTab(filePath);
       return;
     }

@@ -54,7 +54,7 @@ export function bindRequestAbortSignal(res) {
   };
   res.on('close', onClose);
   const cleanup = () => res.off?.('close', onClose);
-  return { controller, cleanup };
+  return { controller, signal: controller.signal, cleanup };
 }
 
 export const outputCompressionSchema = z

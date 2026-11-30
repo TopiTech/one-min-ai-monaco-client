@@ -240,8 +240,17 @@ async function listDocPagesWithFetcher(fetchPage) {
 function sanitizeDefaultValue(rawValue, type) {
   if (rawValue === undefined || rawValue === null) return undefined;
   let cleaned = String(rawValue).trim();
-  while (/^(['"])(.*)\1$/.test(cleaned)) {
-    cleaned = cleaned.slice(1, -1).trim();
+  while (cleaned.length >= 2) {
+    const quote = cleaned[0];
+    if (
+      (quote === '"' || quote === "'") &&
+      cleaned.endsWith(quote) &&
+      cleaned.indexOf(quote, 1) === cleaned.length - 1
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+      continue;
+    }
+    break;
   }
   if (!cleaned || cleaned === '-') return undefined;
   const lowerType = String(type || '').toLowerCase();
@@ -415,14 +424,23 @@ async function main() {
     return;
   }
 
+  if (spec.pageCount === 0 || (spec.failures.length > 0 && !args.has('--allow-partial'))) {
+    console.error(
+      `Refusing to overwrite ${path.relative(ROOT, OUT_PATH)}: ` +
+        `scraped ${spec.pageCount} pages with ${spec.failures.length} failure(s). ` +
+        'Pass --allow-partial to write partial results.',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   await fs.mkdir(path.dirname(OUT_PATH), { recursive: true });
-  await fs.writeFile(OUT_PATH, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
+  const tmpOutPath = `${OUT_PATH}.tmp-${process.pid}`;
+  await fs.writeFile(tmpOutPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
+  await fs.rename(tmpOutPath, OUT_PATH);
   console.log(
     `Wrote ${path.relative(ROOT, OUT_PATH)} (${spec.pageCount} pages, ${Object.keys(spec.features).length} features, ${spec.failures.length} failures)`,
   );
-  if (spec.failures.length > 0) {
-    process.exitCode = 1;
-  }
 }
 
 function safeRealpath(targetPath) {

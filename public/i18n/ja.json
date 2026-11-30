@@ -377,7 +377,6 @@
   "health_check_failed_detail": "サーバーのヘルスチェックに失敗しました: {error}",
   "health_status_title": "システム状態",
   "folder_browse_option": "📂 フォルダを選択...",
-  "folder_loading": "フォルダを読み込み中...",
   "folder_empty": "表示できるフォルダがありません",
   "folder_load_failed": "フォルダを読み込めませんでした: {error}",
   "unknown_error": "不明なエラー"
