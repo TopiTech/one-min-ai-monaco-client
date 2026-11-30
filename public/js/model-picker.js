@@ -249,6 +249,62 @@ export async function loadModels() {
   }
 }
 
+/**
+ * Force the active provider's catalog to be re-fetched from the upstream API
+ * (POST /api/models/refresh) and reload every picker. Returns the provider's
+ * last sync status so callers can surface partial failures.
+ * @param {{ provider?: string, silent?: boolean }} [options]
+ */
+export async function refreshModels({ provider, silent = false } = {}) {
+  const providerId = provider || getActiveProvider();
+  await api('/api/models/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: providerId }),
+  });
+  await loadModels();
+
+  const sync = _providerCatalogs[providerId]?.sync;
+  if (silent) return sync;
+
+  if (sync?.ok === false) {
+    toast.warning(t('models_refresh_partial', { error: sync.error || '' }));
+  } else if (sync?.source === 'fallback') {
+    toast.warning(sync.error || t('model_fetch_warning'));
+  } else {
+    toast.success(t('models_refresh_success'));
+  }
+  return sync;
+}
+
+async function handleModelRefreshClick(e) {
+  e?.stopPropagation?.();
+  const btn = document.getElementById('modelPickerRefresh');
+  if (!btn || btn.disabled) return;
+
+  const pickerBtn = _activePickerBtn;
+  const pickerType = _activePickerType;
+
+  btn.disabled = true;
+  btn.classList.add('is-loading');
+  btn.setAttribute('aria-busy', 'true');
+  try {
+    await refreshModels({ provider: getActiveProvider() });
+  } catch (err) {
+    toast.error(t('models_refresh_failed', { error: err?.message || String(err) }));
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('is-loading');
+    btn.removeAttribute('aria-busy');
+    // Re-open the picker if it is still showing so the list reflects the
+    // freshly fetched catalog (and any newly available models).
+    const dropdown = document.getElementById('modelPickerDropdown');
+    if (pickerBtn && dropdown && !dropdown.classList.contains('u-hidden')) {
+      openModelPicker(pickerBtn, pickerType);
+    }
+  }
+}
+
 function providerToSlug(provider) {
   return (
     String(provider || '')
@@ -691,16 +747,17 @@ export function initModelPickers() {
     });
     window.addEventListener('models-refresh-requested', async (e) => {
       try {
-        await api('/api/models/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ provider: e?.detail?.provider }),
-        });
-        await loadModels();
+        await refreshModels({ provider: e?.detail?.provider, silent: true });
       } catch (err) {
         console.warn('Model refresh failed:', err);
       }
     });
+  }
+
+  const refreshBtn = document.getElementById('modelPickerRefresh');
+  if (refreshBtn && refreshBtn.dataset?.refreshBound !== 'true') {
+    if (refreshBtn.dataset) refreshBtn.dataset.refreshBound = 'true';
+    refreshBtn.addEventListener('click', handleModelRefreshClick);
   }
 
   document.querySelectorAll('.model-picker-btn').forEach((btn) => {
