@@ -34,7 +34,7 @@
     "marked": "^18.3.0",
     "monaco-editor": "^0.57.0",
     "multer": "^2.5.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "overrides": {
     "dompurify": "$dompurify",
