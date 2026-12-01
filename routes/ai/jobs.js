@@ -1,6 +1,6 @@
 import express from 'express';
 import { getProvider } from '../../providers/index.js';
-import { bindRequestAbortSignal } from './utils.js';
+import { bindRequestAbortSignal, handleAbortedOrNext } from './utils.js';
 
 const router = express.Router();
 
@@ -25,11 +25,7 @@ router.get('/:provider/:kind/:jobId', async (req, res, next) => {
     const job = await provider.getJob(jobId, kind, { signal: controller.signal });
     res.json(job);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    if (controller.signal.aborted && !res.headersSent) {
-      return res.status(499).json({ error: 'Client Closed Request' });
-    }
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }

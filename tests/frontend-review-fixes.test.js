@@ -1702,3 +1702,270 @@ describe('agent-core raw command error handling', () => {
     }
   });
 });
+
+describe('Batch C frontend regressions', () => {
+  test('runAgentLoop does not overwrite completed status with limit_reached on final iteration finish or error break', async () => {
+    const { createAgentRuntime } = await import('../public/js/agent-core.js');
+
+    const runScenario = async (mockChatText, { rejectChatAfterRetry = false } = {}) => {
+      const steps = [];
+      const statuses = [];
+      const dom = {
+        explorerPath: { value: '/workspace' },
+        codeModel: { value: 'qwen3-coder-plus' },
+        startAgentBtn: makeElement('button'),
+        sendAgentFeedbackBtn: makeElement('button'),
+        stopAgentBtn: makeElement('button'),
+        resetAgentBtn: makeElement('button'),
+        agentInstruction: makeElement('textarea'),
+        agentStatus: makeElement('span'),
+      };
+      const state = {
+        agent: { active: true, sessionId: null, history: [], abortController: null },
+        editor: { activeFilePath: null },
+      };
+
+      const runtime = createAgentRuntime({
+        dom,
+        state,
+        api: (url) => {
+          if (url === '/api/agent/sessions') return Promise.resolve({ session: { id: 'sess-max-1' } });
+          if (url === '/api/agent/config') return Promise.resolve({ maxLoops: 1, maxParseFailures: 1 });
+          if (url.endsWith('/project-info')) return Promise.resolve({ project: null });
+          if (url.startsWith('/api/fs/list')) return Promise.resolve({ dir: '/workspace', items: [] });
+          if (url === '/api/agent/tokenize') return Promise.resolve({ counts: [], total: 0 });
+          if (url === '/api/agent/chat') {
+            if (rejectChatAfterRetry) {
+              const err = new Error('bad request');
+              err.status = 400;
+              return Promise.reject(err);
+            }
+            return Promise.resolve({ text: mockChatText });
+          }
+          return Promise.resolve({});
+        },
+        t: (key) => key,
+        parseXMLTags: (txt) => (txt.includes('<finish>') ? { finish: 'completed cleanly' } : {}),
+        setAgentStatus: (text, cls) => {
+          statuses.push({ text, cls });
+          dom.agentStatus.className = cls || '';
+        },
+        addAgentTimelineStep: (type, title, body, detail) => {
+          steps.push({ type, title, body, detail });
+        },
+        addAgentApprovalStep: () => {},
+      });
+
+      await runtime.runAgentLoop('finish on iteration 1');
+      return { steps, statuses };
+    };
+
+    const finished = await runScenario('<finish>completed cleanly</finish>');
+    expect(finished.steps.some((s) => s.title === 'agent_status_limit_reached')).toBe(false);
+    expect(finished.statuses.at(-1)?.cls).toBe('completed');
+
+    const failedParse = await runScenario('unparseable output without xml');
+    expect(failedParse.steps.some((s) => s.title === 'agent_status_limit_reached')).toBe(false);
+    expect(failedParse.statuses.at(-1)?.cls).toBe('error');
+
+    const failedChat = await runScenario('', { rejectChatAfterRetry: true });
+    expect(failedChat.steps.some((s) => s.title === 'agent_status_limit_reached')).toBe(false);
+    expect(failedChat.statuses.at(-1)?.cls).toBe('error');
+  });
+
+  test('refreshProvidersStatus ignores corrupted active_provider value in localStorage and normalizes selection', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevStorage = global.localStorage;
+    const prevFetch = global.fetch;
+
+    const store = new Map([['monaco_client_active_provider', 'corrupted-provider-value']]);
+    global.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+      key: (i) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    const topSelect = { value: '' };
+    const settingsSelect = { value: '' };
+    global.document = {
+      cookie: '',
+      body: { appendChild: () => {} },
+      head: { contains: () => false, appendChild: () => {} },
+      createElement: (tag) => makeElement(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: (id) => {
+        if (id === 'activeProviderSelect') return topSelect;
+        if (id === 'defaultProviderSelect') return settingsSelect;
+        return null;
+      },
+    };
+    const events = [];
+    global.window = {
+      dispatchEvent: (ev) => events.push(ev),
+    };
+    global.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            defaultProvider: '1min',
+            providers: {
+              '1min': { configured: false, source: 'none', masked: null },
+              '1forall': { configured: true, source: 'ui', masked: '***' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+
+    try {
+      jest.resetModules();
+      const { refreshProvidersStatus, getActiveProvider } = await import('../public/js/settings.js');
+      await refreshProvidersStatus();
+      expect(getActiveProvider()).toBe('1forall');
+      expect(store.get('monaco_client_active_provider')).toBe('1forall');
+      expect(topSelect.value).toBe('1forall');
+      expect(events.some((e) => e.detail?.provider === '1forall')).toBe(true);
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.localStorage = prevStorage;
+      global.fetch = prevFetch;
+    }
+  });
+
+  test('image comparison slider cancels queued animation frame when card is evicted', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevRaf = global.requestAnimationFrame;
+    const prevCancelRaf = global.cancelAnimationFrame;
+
+    const headChildren = [];
+    const registry = new Map();
+    const reg = (el) => {
+      if (el.id) registry.set(el.id, el);
+      return el;
+    };
+    const makeDomNode = (tag, id = '') => {
+      const node = makeElement(tag, id);
+      node.after = () => {};
+      node.remove = () => {
+        if (node.parentElement) {
+          const idx = node.parentElement.children.indexOf(node);
+          if (idx >= 0) node.parentElement.children.splice(idx, 1);
+          node.parentElement = null;
+        }
+        node.isConnected = false;
+      };
+      node.prepend = (child) => {
+        child.parentElement = node;
+        child.isConnected = node.isConnected;
+        node.children.unshift(child);
+      };
+      node.removeChild = (child) => {
+        const idx = node.children.indexOf(child);
+        if (idx >= 0) node.children.splice(idx, 1);
+        child.parentElement = null;
+        child.isConnected = false;
+      };
+      node.appendChild = (child) => {
+        child.parentElement = node;
+        child.isConnected = node.isConnected;
+        node.children.push(child);
+        return child;
+      };
+      return reg(node);
+    };
+
+    const imageGallery = makeDomNode('div', 'imageGallery');
+    imageGallery.isConnected = true;
+
+    const styleSheetState = { rules: [] };
+    global.document = {
+      cookie: '',
+      body: { appendChild: () => {} },
+      head: {
+        contains: (el) => headChildren.includes(el),
+        appendChild: (el) => {
+          headChildren.push(el);
+          return el;
+        },
+      },
+      createElement: (tag) => {
+        const el = makeDomNode(tag);
+        if (tag === 'style') {
+          let css = '';
+          Object.defineProperty(el, 'textContent', {
+            get: () => css,
+            set: (val) => {
+              css = String(val || '');
+              styleSheetState.rules.push(css);
+            },
+          });
+        }
+        return el;
+      },
+      getElementById: (id) => registry.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      documentElement: { dataset: {} },
+    };
+    const queuedRafs = new Map();
+    let rafSeq = 1;
+    global.requestAnimationFrame = jest.fn((cb) => {
+      const id = rafSeq++;
+      queuedRafs.set(id, cb);
+      return id;
+    });
+    global.cancelAnimationFrame = jest.fn((id) => {
+      queuedRafs.delete(id);
+    });
+    global.window = { dispatchEvent: () => {} };
+
+    try {
+      jest.resetModules();
+      const { createImageManager } = await import('../public/js/image.js');
+      const editorImageUrl = makeDomNode('input', 'editorImageUrl');
+      editorImageUrl.value = 'https://asset.1min.ai/source.png';
+
+      const imgMgr = createImageManager({
+        imageGallery,
+        editorImageUrl,
+        imagePrompt: makeDomNode('textarea', 'imagePrompt'),
+        imageModel: makeDomNode('select', 'imageModel'),
+        imageModelLabel: makeDomNode('span', 'imageModelLabel'),
+        generateImage: makeDomNode('button', 'generateImage'),
+        uploadAsset: makeDomNode('button', 'uploadAsset'),
+        clearImageBtn: makeDomNode('button', 'clearImageBtn'),
+        assetResult: makeDomNode('pre', 'assetResult'),
+      });
+
+      // Render one comparison card, drag slider (queues RAF), then replace/evict card before RAF fires
+      imgMgr.renderImages(
+        { images: ['https://asset.1min.ai/edited-1.png'] },
+        'https://asset.1min.ai/source.png',
+      );
+      const card = imageGallery.children[0];
+      const rangeInput = card.querySelector('input');
+      expect(rangeInput).toBeTruthy();
+
+      rangeInput.value = '72';
+      rangeInput.dispatchEvent({ type: 'input', target: { value: '72' } });
+      expect(global.requestAnimationFrame).toHaveBeenCalledTimes(1);
+
+      imgMgr.renderImages({ images: ['https://asset.1min.ai/new-card.png'] });
+
+      expect(global.cancelAnimationFrame).toHaveBeenCalled();
+      expect(queuedRafs.size).toBe(0);
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.requestAnimationFrame = prevRaf;
+      global.cancelAnimationFrame = prevCancelRaf;
+    }
+  });
+});

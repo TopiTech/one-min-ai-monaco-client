@@ -230,6 +230,14 @@ export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
   return libnodeDir;
 }
 
+const NODE_MODULES_SAFE_ENV_DOCS = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template',
+  '.env.schema',
+  '.env.dist',
+]);
+
 export async function assertNoSecretsInStagedDir(stagedDir) {
   const violations = [];
 
@@ -239,7 +247,7 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
       const fullPath = path.join(currentDir, entry.name);
       const relPath = path.relative(stagedDir, fullPath).replace(/\\/g, '/');
 
-      // Skip checking inside node_modules for normal package files, except .env files
+      // Skip checking inside node_modules for normal package files, except secret .env files
       const inNodeModules = relPath === 'node_modules' || relPath.startsWith('node_modules/');
       if (!inNodeModules) {
         if (
@@ -254,7 +262,10 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
           violations.push(relPath);
           continue;
         }
-      } else if (entry.name === '.env' || entry.name.startsWith('.env.')) {
+      } else if (
+        (entry.name === '.env' || entry.name.startsWith('.env.')) &&
+        !NODE_MODULES_SAFE_ENV_DOCS.has(entry.name)
+      ) {
         violations.push(relPath);
         continue;
       }

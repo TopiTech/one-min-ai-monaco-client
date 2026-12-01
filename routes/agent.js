@@ -480,9 +480,8 @@ async function saveSessions() {
 
 // Awaiting explicit initialization via initAgentState()
 
-async function addHistoryEntry(session, entry) {
+function buildBoundedHistoryEntry(entry) {
   const maxResultSize = serverConfig.agentMaxHistoryResultSize;
-  const maxHistoryEntries = serverConfig.agentMaxHistoryEntries;
   if (entry.result) {
     const stdoutRaw = entry.result.stdout || '';
     const stderrRaw = entry.result.stderr || '';
@@ -497,13 +496,43 @@ async function addHistoryEntry(session, entry) {
       stderrTruncated,
     };
   }
-  await sessionLock.acquire(session.id, async () => {
-    session.history.push(entry);
-    while (session.history.length > maxHistoryEntries) {
-      session.history.shift();
-    }
+  return entry;
+}
+
+function pushBoundedHistory(session, entry) {
+  const maxHistoryEntries = serverConfig.agentMaxHistoryEntries;
+  session.history.push(entry);
+  while (session.history.length > maxHistoryEntries) {
+    session.history.shift();
+  }
+}
+
+async function addHistoryEntry(session, entry) {
+  const boundedEntry = buildBoundedHistoryEntry(entry);
+  const appended = await sessionLock.acquire(session.id, async () => {
+    if (sessions.get(session.id) !== session) return false;
+    pushBoundedHistory(session, boundedEntry);
+    return true;
   });
-  await saveSessions();
+  if (appended) {
+    await saveSessions();
+  }
+}
+
+async function recordCommandHistoryAndRelease(session, entry) {
+  const boundedEntry = buildBoundedHistoryEntry(entry);
+  const persisted = await sessionLock.acquire(session.id, async () => {
+    const exists = sessions.get(session.id) === session;
+    if (exists) {
+      pushBoundedHistory(session, boundedEntry);
+    }
+    session.status = 'idle';
+    delete session.runningSince;
+    return exists;
+  });
+  if (persisted) {
+    await saveSessions();
+  }
 }
 
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
@@ -780,23 +809,36 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
     // Use the server configuration as the source of truth.
     const effectiveRequireApproval = !serverConfig.agentAutoApprove;
 
-    // If approval required, store command and return token for review
+    // If approval required, acquire the session lock before mutating pendingCommands
+    // so concurrent DELETE /sessions/:id or running-state changes cannot race.
     if (effectiveRequireApproval) {
-      // Enforce size cap to prevent unbounded memory growth from
-      // a runaway LLM loop generating thousands of pending commands.
-      if (pendingCommands.size >= serverConfig.agentMaxPendingCommands) {
-        const oldestToken = pendingCommands.keys().next().value;
-        pendingCommands.delete(oldestToken);
-        savePendingCommands();
-      }
+      const approvalOutcome = await sessionLock.acquire(session.id, async () => {
+        if (sessions.get(session.id) !== session) {
+          return { errorStatus: 404, error: 'Session not found' };
+        }
+        if (session.status === 'running') {
+          return { errorStatus: 409, error: 'A command is already running in this session.' };
+        }
+        // Enforce size cap to prevent unbounded memory growth from
+        // a runaway LLM loop generating thousands of pending commands.
+        if (pendingCommands.size >= serverConfig.agentMaxPendingCommands) {
+          const oldestToken = pendingCommands.keys().next().value;
+          pendingCommands.delete(oldestToken);
+        }
 
-      const approvalToken = crypto.randomUUID();
-      pendingCommands.set(approvalToken, {
-        command,
-        cwd: workingDir,
-        sessionId: req.params.id,
-        createdAt: Date.now(),
+        const approvalToken = crypto.randomUUID();
+        pendingCommands.set(approvalToken, {
+          command,
+          cwd: workingDir,
+          sessionId: req.params.id,
+          createdAt: Date.now(),
+        });
+        return { errorStatus: null, approvalToken };
       });
+
+      if (approvalOutcome.errorStatus) {
+        return res.status(approvalOutcome.errorStatus).json({ error: approvalOutcome.error });
+      }
       savePendingCommands();
 
       logger.info(`Command execution paused, awaiting user approval`, {
@@ -807,7 +849,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
 
       return res.json({
         requiresApproval: true,
-        approvalToken,
+        approvalToken: approvalOutcome.approvalToken,
         command,
         cwd: workingDir,
         message: 'このコマンドを実行しますか？',
@@ -862,8 +904,10 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       throw err;
     } finally {
       requestAbort.cleanup();
-      session.status = 'idle';
-      delete session.runningSince;
+      if (!result && session.status === 'running') {
+        session.status = 'idle';
+        delete session.runningSince;
+      }
     }
     logger.info(`Command execution finished`, {
       sessionId: req.params.id,
@@ -871,7 +915,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       exitCode: result.exitCode,
       timedOut: result.timedOut,
     });
-    await addHistoryEntry(session, {
+    await recordCommandHistoryAndRelease(session, {
       type: 'command',
       command,
       cwd: workingDir,
@@ -1026,8 +1070,10 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       throw err;
     } finally {
       requestAbort.cleanup();
-      session.status = 'idle';
-      delete session.runningSince;
+      if (!result && session.status === 'running') {
+        session.status = 'idle';
+        delete session.runningSince;
+      }
     }
     logger.info(`Approved command finished`, {
       sessionId: req.params.id,
@@ -1035,7 +1081,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       exitCode: result.exitCode,
       timedOut: result.timedOut,
     });
-    await addHistoryEntry(session, {
+    await recordCommandHistoryAndRelease(session, {
       type: 'command',
       command: pending.command,
       cwd: validatedWorkingDir,

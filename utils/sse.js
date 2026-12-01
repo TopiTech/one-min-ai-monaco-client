@@ -1,5 +1,6 @@
 import logger from './logger.js';
 import { sanitizeLogText } from './sanitize.js';
+import { HttpError } from './errors.js';
 
 export const DEFAULT_MAX_SSE_BYTES = 50 * 1024 * 1024;
 
@@ -71,21 +72,40 @@ export async function* readSseBlocks(response, { maxBytes = DEFAULT_MAX_SSE_BYTE
 }
 
 /**
- * Reads a response body as text while enforcing a byte budget.
+ * Throws the underlying abort/timeout Error when an AbortSignal is aborted.
+ * @param {AbortSignal | undefined} signal
+ * @returns {never}
+ */
+function throwSignalAbort(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error) throw reason;
+  const err = new Error('Request aborted');
+  err.name = reason?.name || 'AbortError';
+  throw err;
+}
+
+/**
+ * Reads a response body as text while enforcing a byte budget and abort signal.
  *
- * Used where the body is a complete SSE payload that has to be forwarded
- * verbatim (no per-event parsing), so the size cap that `readSseBlocks`
- * applies to incrementally consumed streams still applies here.
+ * Used where the body is a complete SSE or JSON payload that has to be read
+ * safely, so the size cap and cancellation semantics match `readSseBlocks`.
  *
  * When the budget is exceeded the read stops and `truncated` is true; `text`
  * is then empty, so a caller can never forward a partial body by accident.
+ * When `signal` is aborted during reading, the pending read is cancelled and
+ * an abort/timeout error is thrown so partial text is never treated as complete.
  * `totalBytes` counts every byte read, including the chunk that overflowed.
  *
  * @param {Response} response
  * @param {number} [maxBytes]
+ * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<{ text: string, truncated: boolean, totalBytes: number }>}
  */
-export async function readBoundedResponseText(response, maxBytes = DEFAULT_MAX_SSE_BYTES) {
+export async function readBoundedResponseText(response, maxBytes = DEFAULT_MAX_SSE_BYTES, { signal } = {}) {
+  if (signal?.aborted) {
+    throwSignalAbort(signal);
+  }
+
   const reader = response?.body?.getReader?.();
   if (!reader) {
     return { text: '', truncated: false, totalBytes: 0 };
@@ -96,10 +116,20 @@ export async function readBoundedResponseText(response, maxBytes = DEFAULT_MAX_S
   let totalBytes = 0;
   let truncated = false;
   let reachedEof = false;
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener?.('abort', onAbort, { once: true });
 
   try {
     while (true) {
+      if (signal?.aborted) {
+        throwSignalAbort(signal);
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throwSignalAbort(signal);
+      }
       if (done) {
         reachedEof = true;
         break;
@@ -115,6 +145,7 @@ export async function readBoundedResponseText(response, maxBytes = DEFAULT_MAX_S
       text += decoder.decode();
     }
   } finally {
+    signal?.removeEventListener?.('abort', onAbort);
     if (!reachedEof) {
       try {
         await reader.cancel();
@@ -254,4 +285,70 @@ export function buildSyntheticSseBody(text, meta = {}) {
     `event: final-result\ndata: ${JSON.stringify(resultRecord)}\n\n` +
     `data: [DONE]\n\n`
   );
+}
+
+/**
+ * Parses a JSON Response body using a bounded stream/text read when available,
+ * preventing unbounded memory allocation while preserving abort/timeout propagation
+ * and supporting minimal `{ json() }` response mocks.
+ *
+ * @param {Response} response
+ * @param {{ maxBytes?: number, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ ok: true, data: any } | { ok: false, error: unknown }>}
+ */
+export async function readBoundedJsonResponse(response, { maxBytes = DEFAULT_MAX_SSE_BYTES, signal } = {}) {
+  const isCancellationError = (err) =>
+    Boolean(
+      signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' || err?.code === 23,
+    );
+
+  if (signal?.aborted) {
+    throwSignalAbort(signal);
+  }
+
+  let rawText;
+  if (typeof response?.body?.getReader === 'function') {
+    const { text, truncated } = await readBoundedResponseText(response, maxBytes, { signal });
+    if (truncated) {
+      throw new HttpError(
+        502,
+        `Upstream response exceeded maximum buffered size (${maxBytes} bytes)`,
+        'UPSTREAM_RESPONSE_TOO_LARGE',
+      );
+    }
+    rawText = text;
+  } else if (typeof response?.text === 'function') {
+    rawText = await response.text();
+    if (signal?.aborted) {
+      throwSignalAbort(signal);
+    }
+    if (typeof rawText === 'string' && rawText.length > maxBytes) {
+      throw new HttpError(
+        502,
+        `Upstream response exceeded maximum buffered size (${maxBytes} bytes)`,
+        'UPSTREAM_RESPONSE_TOO_LARGE',
+      );
+    }
+  } else if (typeof response?.json === 'function') {
+    try {
+      const data = await response.json();
+      if (signal?.aborted) {
+        throwSignalAbort(signal);
+      }
+      return { ok: true, data };
+    } catch (error) {
+      if (isCancellationError(error)) {
+        throw error;
+      }
+      return { ok: false, error };
+    }
+  } else {
+    return { ok: false, error: new SyntaxError('Response has no readable JSON body') };
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(rawText) };
+  } catch (error) {
+    return { ok: false, error };
+  }
 }

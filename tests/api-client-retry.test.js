@@ -663,4 +663,108 @@ describe('normalizeOneMinResponse', () => {
     const normalized = await normalizeOneMinRawResponse(rawRes);
     expect(normalized).toEqual({ result: 'mixed-case' });
   });
+
+  test('classifies TimeoutError during response body reading as 408 and retries idempotent GET', async () => {
+    const { createHttpClient } = await import('../utils/http-client.js');
+    const { serverConfig } = await import('../config/server.js');
+    const prevAttempts = serverConfig.apiRetryAttempts;
+    const prevDelay = serverConfig.apiRetryDelay;
+    serverConfig.apiRetryAttempts = 1;
+    serverConfig.apiRetryDelay = 0;
+
+    let calls = 0;
+    globalThis.fetch = jest.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          body: new ReadableStream({
+            pull() {
+              const timeoutErr = new Error('Body read timed out');
+              timeoutErr.name = 'TimeoutError';
+              timeoutErr.code = 23;
+              throw timeoutErr;
+            },
+          }),
+        };
+      }
+      return new Response(JSON.stringify({ recoveredAfterBodyTimeout: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    try {
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({}),
+      });
+      await expect(client('/models', { method: 'GET', timeout: 500 })).resolves.toEqual({
+        recoveredAfterBodyTimeout: true,
+      });
+      expect(calls).toBe(2);
+
+      // Non-idempotent POST must surface 408 REQUEST_TIMEOUT (not 502 UPSTREAM_NETWORK_ERROR)
+      calls = 0;
+      await expect(
+        client('/api/chat-with-ai', { method: 'POST', body: '{}', idempotent: false, timeout: 500 }),
+      ).rejects.toMatchObject({ status: 408, code: 'REQUEST_TIMEOUT' });
+    } finally {
+      serverConfig.apiRetryAttempts = prevAttempts;
+      serverConfig.apiRetryDelay = prevDelay;
+    }
+  });
+
+  test('propagates client abort (499 AbortError) when caller aborts while reading error body', async () => {
+    const { createHttpClient } = await import('../utils/http-client.js');
+    const ac = new AbortController();
+
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 500,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      body: new ReadableStream({
+        pull() {
+          ac.abort();
+          return new Promise(() => {});
+        },
+      }),
+    }));
+
+    const client = createHttpClient({
+      providerLabel: 'TestProvider',
+      getBaseUrl: () => 'https://example.invalid',
+      getAuthHeaders: () => ({}),
+    });
+    await expect(
+      client('/models', { method: 'GET', signal: ac.signal, timeout: 5000 }),
+    ).rejects.toMatchObject({ status: 499, name: 'AbortError' });
+  });
+
+  test('readBoundedResponseText fails closed when aborted mid-stream', async () => {
+    const { readBoundedResponseText } = await import('../utils/sse.js');
+    const ac = new AbortController();
+    const encoder = new TextEncoder();
+    let step = 0;
+    const response = {
+      body: new ReadableStream({
+        pull(controller) {
+          step++;
+          if (step === 1) {
+            controller.enqueue(encoder.encode('partial '));
+            return;
+          }
+          ac.abort();
+          controller.close();
+        },
+      }),
+    };
+
+    await expect(readBoundedResponseText(response, 1024, { signal: ac.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
 });

@@ -79,6 +79,7 @@ beforeAll(async () => {
   monacoModel = {
     uri: { toString: () => 'file:///repo/a.js' },
     getAlternativeVersionId: () => 1,
+    dispose: jest.fn(),
   };
   global.monaco = {
     Uri: { file: (value) => ({ path: value, toString: () => `file://${value}` }) },
@@ -191,5 +192,31 @@ describe('openFile on an already open tab', () => {
 
     expect(editorState.activeFilePath).toBe('/repo/fast-ok.js');
     expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  test('handlePathDeleted removes all affected tabs together without opening another deleted sibling tab', () => {
+    apiMock.mockClear();
+    toastMock.error.mockClear();
+    monacoModel.dispose.mockClear();
+
+    const { manager, editorState, instance } = createManager({
+      editorState: {
+        activeFilePath: '/repo/dir/a.js',
+        openTabs: ['/repo/dir/a.js', '/repo/dir/nested/b.js', '/repo/keep.js'],
+        readOnlyFiles: { '/repo/dir/a.js': false, '/repo/dir/nested/b.js': true },
+        originalVersions: { '/repo/dir/a.js': 1, '/repo/dir/nested/b.js': 2 },
+      },
+    });
+
+    manager.handlePathDeleted('/repo/dir');
+
+    expect(editorState.openTabs).toEqual(['/repo/keep.js']);
+    expect(editorState.readOnlyFiles).toEqual({});
+    expect(editorState.originalVersions).toEqual({});
+    // Must switch directly to the surviving tab (/repo/keep.js), never trying to load /repo/dir/nested/b.js
+    expect(apiMock).not.toHaveBeenCalledWith(expect.stringContaining('%2Frepo%2Fdir%2F'));
+    expect(toastMock.error).not.toHaveBeenCalled();
+    expect(instance.setModel).toHaveBeenCalled();
+    expect(editorState.activeFilePath).toBe('/repo/keep.js');
   });
 });

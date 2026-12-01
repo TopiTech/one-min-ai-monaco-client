@@ -719,5 +719,59 @@ describe('Security fixes regression', () => {
         globalThis.fetch = prevFetch;
       }
     });
+
+    test('clears pre-set upstream response headers before calling next(err) when stream fails prior to headersSent', async () => {
+      const { assetProxyHandler } = await import('../services/asset-proxy.js');
+      const prevFetch = globalThis.fetch;
+
+      const failingStream = new ReadableStream({
+        pull() {
+          return Promise.reject(new Error('unexpected mid-stream error'));
+        },
+      });
+
+      globalThis.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([
+          ['content-type', 'image/png'],
+          ['content-length', '4096'],
+          ['accept-ranges', 'bytes'],
+          ['content-disposition', 'inline; filename="a.png"'],
+        ]),
+        body: failingStream,
+      }));
+
+      try {
+        const req = { query: { key: 'images/fail-early.png' }, headers: {} };
+        const res = {
+          headersSent: false,
+          destroyed: false,
+          writableEnded: false,
+          setHeader: jest.fn(),
+          removeHeader: jest.fn(),
+          status: jest.fn().mockReturnThis(),
+          json: jest.fn(),
+          write: jest.fn(() => true),
+          end: jest.fn(),
+          destroy: jest.fn(),
+          on: jest.fn(),
+          off: jest.fn(),
+          once: jest.fn(),
+        };
+        const next = jest.fn();
+
+        await assetProxyHandler(req, res, next);
+        expect(next).toHaveBeenCalledWith(expect.any(Error));
+        expect(res.removeHeader).toHaveBeenCalledWith('Content-Type');
+        expect(res.removeHeader).toHaveBeenCalledWith('Content-Length');
+        expect(res.removeHeader).toHaveBeenCalledWith('Content-Range');
+        expect(res.removeHeader).toHaveBeenCalledWith('Accept-Ranges');
+        expect(res.removeHeader).toHaveBeenCalledWith('Content-Disposition');
+        expect(res.removeHeader).toHaveBeenCalledWith('Cache-Control');
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
   });
 });

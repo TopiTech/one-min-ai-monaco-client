@@ -175,6 +175,14 @@ export const oneMinProvider = {
           signal,
           timeout,
         });
+        if (isFailedResponse(compatRes)) {
+          throw new HttpError(
+            502,
+            `1min.ai ${context.toLowerCase()} failed: ${extractFailureMessage(compatRes)}`,
+            'UPSTREAM_API_ERROR',
+            compatRes,
+          );
+        }
         const text = compatRes?.choices?.[0]?.message?.content ?? extractText(compatRes);
         return {
           result: text,

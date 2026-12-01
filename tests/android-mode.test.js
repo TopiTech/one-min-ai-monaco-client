@@ -117,5 +117,18 @@ describe('Android platform mode (APP_PLATFORM=android)', () => {
         /Forbidden files\/directories found in Android bundle: .*\.env.*\.onemin-ai.*public\/vs/s,
       );
     });
+
+    test('allows benign .env.example docs inside node_modules while still blocking real secret env files', async () => {
+      const pkgDir = path.join(tmpDir, 'node_modules', 'some-pkg');
+      await fs.mkdir(pkgDir, { recursive: true });
+      await fs.writeFile(path.join(pkgDir, '.env.example'), 'PORT=3000\n');
+      await fs.writeFile(path.join(pkgDir, '.env.template'), 'HOST=localhost\n');
+      await expect(assertNoSecretsInStagedDir(tmpDir)).resolves.toBeUndefined();
+
+      await fs.writeFile(path.join(pkgDir, '.env.local'), 'SECRET=123\n');
+      await expect(assertNoSecretsInStagedDir(tmpDir)).rejects.toThrow(
+        /node_modules\/some-pkg\/\.env\.local/,
+      );
+    });
   });
 });

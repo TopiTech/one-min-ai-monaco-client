@@ -19,6 +19,7 @@ import { buildOneMinImagePayload, describeOneMinImage } from '../../providers/on
 import {
   bindRequestAbortSignal,
   getDefaultModel,
+  handleAbortedOrNext,
   optionalNumberInput,
   outputCompressionSchema,
 } from './utils.js';
@@ -329,8 +330,7 @@ router.post('/generate', async (req, res, next) => {
     });
     res.json(dataRes);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -385,8 +385,7 @@ router.post('/text-editor', async (req, res, next) => {
     });
     res.json(dataRes);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -435,8 +434,7 @@ router.post('/feature', async (req, res, next) => {
     });
     res.json(dataRes);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }

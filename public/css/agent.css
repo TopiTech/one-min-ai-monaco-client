@@ -427,12 +427,17 @@
   justify-content: space-between;
   gap: 6px;
   list-style: none;
-  outline: none;
   font-size: 0.78rem;
   cursor: pointer;
   color: var(--text-muted);
   font-weight: 600;
   user-select: none;
+  border-radius: var(--radius-sm);
+}
+
+.agent-settings-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .agent-settings-details > summary::-webkit-details-marker {

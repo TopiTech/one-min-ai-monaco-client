@@ -672,13 +672,85 @@ export function parseXMLTags(text) {
     };
   };
 
-  // 1. Verbatim pass: extract thought/finish from the raw text first so their
-  // content is never altered by heuristic cleanup.
+  /**
+   * Collects top-level text with container tags (<call_tool>, <tool_call>, <artifact>)
+   * stripped out so literal `<thought>` / `<finish>` strings inside tool file bodies
+   * are never mistaken for agent control directives.
+   */
+  const extractOutsideContainers = (input) => {
+    const lower = input.toLowerCase();
+    const containerTags = ['call_tool', 'tool_call', 'artifact'];
+    const allTopTags = ['call_tool', 'tool_call', 'artifact', 'thought', 'thinking', 'think', 'finish'];
+    let out = '';
+    let cursor = 0;
+
+    while (cursor < input.length) {
+      let earliestIdx = -1;
+      let earliestTag = null;
+      for (const tag of allTopTags) {
+        const prefix = `<${tag}`;
+        let pos = cursor;
+        while (pos < lower.length) {
+          const idx = lower.indexOf(prefix, pos);
+          if (idx === -1) break;
+          const boundary = lower[idx + prefix.length];
+          if (boundary && /[\s>/]/.test(boundary)) {
+            if (earliestIdx === -1 || idx < earliestIdx) {
+              earliestIdx = idx;
+              earliestTag = tag;
+            }
+            break;
+          }
+          pos = idx + prefix.length;
+        }
+      }
+
+      if (earliestIdx === -1 || !earliestTag) {
+        out += input.slice(cursor);
+        break;
+      }
+
+      const endOfStart = lower.indexOf('>', earliestIdx);
+      if (endOfStart === -1) {
+        out += input.slice(cursor);
+        break;
+      }
+
+      out += input.slice(cursor, earliestIdx);
+      const isSelfClosing = input[endOfStart - 1] === '/';
+      const closeTag = `</${earliestTag}>`;
+      const closeIdx = isSelfClosing ? endOfStart + 1 : lower.indexOf(closeTag, endOfStart + 1);
+      let blockEnd;
+      if (closeIdx !== -1) {
+        blockEnd = isSelfClosing ? endOfStart + 1 : closeIdx + closeTag.length;
+      } else if (containerTags.includes(earliestTag)) {
+        blockEnd = input.length;
+      } else {
+        // Unclosed non-container tag ends before the next top-level tag so a
+        // following <call_tool> / <artifact> block still gets excluded.
+        const nextMatch = lower
+          .slice(endOfStart + 1)
+          .search(/<(?:call_tool|tool_call|artifact|thought|thinking|think|finish)(?=[\s>/]|$)/);
+        blockEnd = nextMatch !== -1 ? endOfStart + 1 + nextMatch : input.length;
+      }
+
+      if (!containerTags.includes(earliestTag)) {
+        out += input.slice(earliestIdx, blockEnd);
+      }
+      cursor = blockEnd;
+    }
+
+    return out;
+  };
+
+  // 1. Verbatim pass: extract thought/finish outside tool/artifact payloads
+  // so embedded examples inside file contents never hijack control flow.
+  const outsideContainersText = extractOutsideContainers(unwrappedText);
   let thought =
-    extractTag(unwrappedText, 'thought') ||
-    extractTag(unwrappedText, 'thinking') ||
-    extractTag(unwrappedText, 'think');
-  let finish = extractTag(unwrappedText, 'finish');
+    extractTag(outsideContainersText, 'thought') ||
+    extractTag(outsideContainersText, 'thinking') ||
+    extractTag(outsideContainersText, 'think');
+  let finish = extractTag(outsideContainersText, 'finish');
 
   // 2. XML tool-call pass (parameters are already excluded from cleanup by
   // stripSearchArtifacts' structural awareness).
@@ -770,6 +842,27 @@ export function parseXMLTags(text) {
   // 4. JSON fallback pass. Balanced candidates are taken from the RAW text:
   // structural parsing precedes sanitization (repairAndParseJson applies
   // heuristics itself only when structural parsing fails).
+  const applyParsedJsonFallback = (data) => {
+    const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isPlainObject(data)) return;
+    const jsonTool =
+      data.tool || data.toolName || data.call_tool || data.toolCall?.name || data.action || data.name;
+    const jsonParams = data.parameters ?? data.params ?? data.toolCall?.params ?? data.arguments ?? data.args;
+    if (typeof jsonTool === 'string' && jsonTool.trim().length > 0) {
+      toolCall = {
+        name: jsonTool.trim(),
+        params: isPlainObject(jsonParams) ? jsonParams : {},
+      };
+    }
+    const jsonThought = data.thought || data.thinking || data.think;
+    if (typeof jsonThought === 'string' && jsonThought && !thought) {
+      thought = jsonThought;
+    }
+    if (typeof data.finish === 'string' && data.finish && !finish) {
+      finish = data.finish;
+    }
+  };
+
   if (!toolCall && !finish) {
     // 1. Walk through every top-level {...} candidate so nested JSON inside
     // `params` (e.g. {"params": {"path": "."}}) still parses correctly.
@@ -779,16 +872,7 @@ export function parseXMLTags(text) {
       if (++candidates > PARSE_MAX_CANDIDATES) break;
       try {
         const data = repairAndParseJson(candidate);
-        const jsonTool =
-          data.tool || data.toolName || data.call_tool || data.toolCall?.name || data.action || data.name;
-        const jsonParams =
-          data.parameters || data.params || data.toolCall?.params || data.arguments || data.args;
-        if (jsonTool && typeof jsonTool === 'string') {
-          toolCall = { name: String(jsonTool), params: jsonParams || {} };
-        }
-        const jsonThought = data.thought || data.thinking || data.think;
-        if (jsonThought && !thought) thought = jsonThought;
-        if (data.finish && !finish) finish = data.finish;
+        applyParsedJsonFallback(data);
         if (toolCall || finish) break;
       } catch {
         /* try the next candidate */
@@ -799,16 +883,7 @@ export function parseXMLTags(text) {
     if (!toolCall && !finish && (normalizedText.includes('{') || normalizedText.includes('```'))) {
       try {
         const data = repairAndParseJson(normalizedText);
-        const jsonTool =
-          data.tool || data.toolName || data.call_tool || data.toolCall?.name || data.action || data.name;
-        const jsonParams =
-          data.parameters || data.params || data.toolCall?.params || data.arguments || data.args;
-        if (jsonTool && typeof jsonTool === 'string') {
-          toolCall = { name: String(jsonTool), params: jsonParams || {} };
-        }
-        const jsonThought = data.thought || data.thinking || data.think;
-        if (jsonThought && !thought) thought = jsonThought;
-        if (data.finish && !finish) finish = data.finish;
+        applyParsedJsonFallback(data);
       } catch {
         // Ignore fallback error
       }

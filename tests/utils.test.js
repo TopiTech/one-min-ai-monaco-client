@@ -406,4 +406,48 @@ describe('Batch 1 utility regressions', () => {
     expect(parsed.toolCall).toBeNull();
     expect(parsed.finish).toBe('real finish');
   });
+
+  test('parseXMLTags ignores literal <finish> and <thought> tags embedded inside <call_tool> or <artifact>', () => {
+    const xmlTool =
+      '<thought>Editing parser</thought><call_tool name="write_file"><parameter name="path">parser.js</parameter><parameter name="content">const sample = "<thought>inner</thought><finish>nested</finish>";</parameter></call_tool>';
+    const parsedTool = parseXMLTags(xmlTool);
+    expect(parsedTool.thought).toBe('Editing parser');
+    expect(parsedTool.finish).toBeNull();
+    expect(parsedTool.toolCall).toEqual({
+      name: 'write_file',
+      params: {
+        path: 'parser.js',
+        content: 'const sample = "<thought>inner</thought><finish>nested</finish>";',
+      },
+    });
+
+    const xmlNoThought =
+      '<call_tool name="write_file"><parameter name="path">doc.md</parameter><parameter name="content"><thought>example</thought><finish>done</finish></parameter></call_tool>';
+    const parsedNoThought = parseXMLTags(xmlNoThought);
+    expect(parsedNoThought.thought).toBeNull();
+    expect(parsedNoThought.finish).toBeNull();
+    expect(parsedNoThought.toolCall?.name).toBe('write_file');
+
+    const xmlArtifact =
+      '<thought>Draft page</thought><artifact identifier="demo.html" type="text/html"><div><finish>inner</finish></div></artifact>';
+    const parsedArtifact = parseXMLTags(xmlArtifact);
+    expect(parsedArtifact.thought).toBe('Draft page');
+    expect(parsedArtifact.finish).toBeNull();
+    expect(parsedArtifact.toolCall).toEqual({
+      name: 'write_file',
+      params: {
+        path: 'demo.html',
+        content: '<div><finish>inner</finish></div>',
+      },
+    });
+  });
+
+  test('parseXMLTags JSON fallback validates params objects and non-string thought/finish', () => {
+    const badParams = parseXMLTags('{"thought":["not","str"],"tool":"read_file","params":["a"]}');
+    expect(badParams.thought).toBeNull();
+    expect(badParams.toolCall).toEqual({ name: 'read_file', params: {} });
+
+    const badFinish = parseXMLTags('{"finish":{"nested":true}}');
+    expect(badFinish.finish).toBeNull();
+  });
 });

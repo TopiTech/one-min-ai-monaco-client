@@ -14,7 +14,12 @@ import { validatePath, assertNotProtectedPath, PROJECT_ROOT } from '../../utils/
 import { getSafeEnv } from '../../utils/env-guard.js';
 import { serverConfig } from '../../config/server.js';
 import { TMP_DIR } from '../../config/paths.js';
-import { bindRequestAbortSignal, booleanFlagInput, optionalNumberInput } from './utils.js';
+import {
+  bindRequestAbortSignal,
+  booleanFlagInput,
+  handleAbortedOrNext,
+  optionalNumberInput,
+} from './utils.js';
 
 const router = express.Router();
 
@@ -175,8 +180,7 @@ ${data.code}
     });
     res.json(normalizedDataRes);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -238,8 +242,7 @@ Suggested code:`;
 
     res.json({ suggestion });
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -301,8 +304,7 @@ Inserted/Modified code:`;
 
     res.json({ code: codeResult });
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -328,6 +330,7 @@ const codeRunSchema = z.object({
 });
 
 router.post('/run', async (req, res, next) => {
+  const { controller, cleanup } = bindRequestAbortSignal(res);
   let targetPath;
   let temporaryTargetPath;
   let filePath;
@@ -427,7 +430,6 @@ router.post('/run', async (req, res, next) => {
         ? Math.floor(serverConfig.maxCommandOutputSize)
         : 10 * 1024 * 1024;
 
-    const requestAbort = bindRequestAbortSignal(res);
     const child = spawn(runner, [targetPath], {
       cwd,
       env: safeEnv,
@@ -443,12 +445,13 @@ router.post('/run', async (req, res, next) => {
         maxOutputSize,
         nullExitCode: 0,
         rawError: true,
-        signal: requestAbort.signal,
+        signal: controller.signal,
       });
     } finally {
       cleanupProcess();
-      requestAbort.cleanup();
     }
+
+    if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
 
     res.json({
       ok: true,
@@ -460,8 +463,9 @@ router.post('/run', async (req, res, next) => {
       stderrTruncated: output.stderrTruncated,
     });
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
+    cleanup();
     if (temporaryTargetPath) {
       fsPkg.unlink(temporaryTargetPath).catch(() => {});
     }

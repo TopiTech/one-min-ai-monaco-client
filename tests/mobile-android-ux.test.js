@@ -187,5 +187,27 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(html).toContain('id="androidAppInfoBox"');
       expect(html).not.toMatch(/\sstyle="[^"]*"/);
     });
+
+    test('mobile loader restarts stageTimer on retry and MainActivity hardens URL, lifecycle, and share I/O', async () => {
+      const [loaderHtml, mainActivity] = await Promise.all([
+        fs.readFile(new URL('../mobile/loader/index.html', import.meta.url), 'utf8'),
+        fs.readFile(
+          new URL('../android/app/src/main/java/com/topitech/oneminai/MainActivity.java', import.meta.url),
+          'utf8',
+        ),
+      ]);
+
+      expect(loaderHtml).toContain('function startStageTimer()');
+      expect(loaderHtml).toContain('function stopStageTimer()');
+      expect(loaderHtml).toMatch(/retryBtn\.addEventListener\('click'[\s\S]*startStageTimer\(\)/);
+
+      expect(mainActivity).not.toContain('url.startsWith("https://localhost")');
+      expect(mainActivity).toContain('Uri parsed = Uri.parse(url)');
+      expect(mainActivity).toContain('shareExecutor.execute');
+      expect(mainActivity).toContain('new File(shareDir, UUID.randomUUID().toString())');
+      expect(mainActivity).toContain('new RandomAccessFile(staged.file, "r")');
+      expect(mainActivity).toContain('.commit()');
+      expect(mainActivity).toContain('shareExecutor.shutdownNow()');
+    });
   });
 });

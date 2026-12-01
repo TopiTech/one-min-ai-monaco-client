@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { callOneMin, isFailedResponse, extractFailureMessage } from '../../utils/api-client.js';
 import { HttpError } from '../../utils/errors.js';
 import { assertCapability, resolveProviderId } from '../../providers/index.js';
-import { bindRequestAbortSignal, getDefaultModel } from './utils.js';
+import { bindRequestAbortSignal, getDefaultModel, handleAbortedOrNext } from './utils.js';
 
 const router = express.Router();
 
@@ -60,8 +60,7 @@ router.post('/', async (req, res, next) => {
     }
     res.json(data);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }

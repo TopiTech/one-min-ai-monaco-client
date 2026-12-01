@@ -276,4 +276,23 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
     });
     expect(vidPayload.promptObject.version).toBe('3');
   });
+
+  test('codeComplete rejects OpenAI-compat 200 payload with FAILED status instead of returning error payload as code', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          status: 'FAILED',
+          error: { message: 'Upstream moderation failure' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    await expect(
+      oneMinProvider.codeComplete({
+        messages: [{ role: 'user', content: 'generate helper' }],
+        useOpenAiCompat: true,
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_API_ERROR' });
+  });
 });

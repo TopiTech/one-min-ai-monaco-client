@@ -49,6 +49,155 @@ export function createCombinedSignal(a, b) {
 }
 
 /**
+ * @param {unknown} err
+ * @returns {string | undefined}
+ */
+function getErrorName(err) {
+  const val = err && typeof err === 'object' ? Reflect.get(err, 'name') : undefined;
+  return typeof val === 'string' ? val : undefined;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string | number | undefined}
+ */
+function getErrorCode(err) {
+  const val = err && typeof err === 'object' ? Reflect.get(err, 'code') : undefined;
+  return typeof val === 'string' || typeof val === 'number' ? val : undefined;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string | undefined}
+ */
+function getErrorCauseCode(err) {
+  const cause = err && typeof err === 'object' ? Reflect.get(err, 'cause') : undefined;
+  const code = getErrorCode(cause);
+  return typeof code === 'string' ? code : undefined;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {number | undefined}
+ */
+function getErrorStatus(err) {
+  const val = err && typeof err === 'object' ? Reflect.get(err, 'status') : undefined;
+  return typeof val === 'number' ? val : undefined;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function getErrorMessageText(err) {
+  const val = err && typeof err === 'object' ? Reflect.get(err, 'message') : undefined;
+  return typeof val === 'string' && val ? val : String(err);
+}
+
+function resolveTimeoutMs(timeoutMs = serverConfig.apiTimeout) {
+  const fallbackTimeoutMs =
+    Number.isFinite(serverConfig.apiTimeout) && serverConfig.apiTimeout > 0
+      ? Math.max(1, Math.round(serverConfig.apiTimeout))
+      : 30_000;
+  return Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(1, Math.round(timeoutMs)) : fallbackTimeoutMs;
+}
+
+/**
+ * @param {AbortSignal | undefined} callerSignal
+ * @param {AbortSignal} timeoutSignal
+ */
+function combineSignals(callerSignal, timeoutSignal) {
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any(callerSignal ? [callerSignal, timeoutSignal] : [timeoutSignal]);
+  }
+  return createCombinedSignal(callerSignal, timeoutSignal);
+}
+
+/**
+ * @param {unknown} error
+ * @param {{ callerSignal?: AbortSignal, timeoutSignal?: AbortSignal }} [options]
+ * @returns {boolean}
+ */
+function isAbortOrTimeoutError(error, { callerSignal, timeoutSignal } = {}) {
+  const name = getErrorName(error);
+  const code = getErrorCode(error);
+  return Boolean(
+    callerSignal?.aborted ||
+    timeoutSignal?.aborted ||
+    name === 'TimeoutError' ||
+    code === 23 ||
+    name === 'AbortError' ||
+    code === 'ABORT_ERR',
+  );
+}
+
+/**
+ * Classifies errors raised while initiating `fetch()` (including undici aborts).
+ *
+ * @param {unknown} error
+ * @param {{ callerSignal?: AbortSignal, timeoutSignal?: AbortSignal, timeoutMs?: number }} [options]
+ * @returns {unknown}
+ */
+function classifyFetchError(error, { callerSignal, timeoutSignal, timeoutMs } = {}) {
+  if (error instanceof HttpError) {
+    return error;
+  }
+  if (!isAbortOrTimeoutError(error, { callerSignal, timeoutSignal })) {
+    return error;
+  }
+  if (callerSignal && callerSignal.aborted) {
+    return createClientAbortError();
+  }
+  const effectiveMs = resolveTimeoutMs(timeoutMs);
+  return new HttpError(408, `Request timeout after ${effectiveMs}ms`, 'REQUEST_TIMEOUT');
+}
+
+/**
+ * Classifies errors raised while reading a received response body: preserves plain
+ * stream `AbortError`s when neither caller nor timeout signals triggered, while
+ * mapping timeout/caller signals cleanly to 408 or 499.
+ *
+ * @param {unknown} error
+ * @param {{ callerSignal?: AbortSignal, timeoutSignal?: AbortSignal, timeoutMs?: number }} [options]
+ * @returns {unknown}
+ */
+function classifyBodyError(error, { callerSignal, timeoutSignal, timeoutMs } = {}) {
+  if (error instanceof HttpError) {
+    return error;
+  }
+  if (callerSignal && callerSignal.aborted) {
+    return createClientAbortError();
+  }
+  const name = getErrorName(error);
+  const code = getErrorCode(error);
+  if (timeoutSignal?.aborted || name === 'TimeoutError' || code === 23) {
+    const effectiveMs = resolveTimeoutMs(timeoutMs);
+    return new HttpError(408, `Request timeout after ${effectiveMs}ms`, 'REQUEST_TIMEOUT');
+  }
+  return error;
+}
+
+/**
+ * @param {string} url
+ * @param {RequestInit & { isStreaming?: boolean }} fetchOpts
+ * @param {number} effectiveTimeoutMs
+ * @param {AbortSignal | undefined} callerSignal
+ * @param {AbortSignal} timeoutSignal
+ */
+async function fetchWithSignals(url, fetchOpts, effectiveTimeoutMs, callerSignal, timeoutSignal) {
+  const combinedSignal = combineSignals(callerSignal, timeoutSignal);
+  try {
+    return await fetch(url, { ...fetchOpts, signal: combinedSignal });
+  } catch (error) {
+    throw classifyFetchError(error, {
+      callerSignal,
+      timeoutSignal,
+      timeoutMs: effectiveTimeoutMs,
+    });
+  }
+}
+
+/**
  * Fetch with timeout and caller cancellation support.
  * @param {string} url
  * @param {RequestInit & { isStreaming?: boolean }} [options]
@@ -56,33 +205,9 @@ export function createCombinedSignal(a, b) {
  */
 export async function fetchWithTimeout(url, options = {}, timeoutMs = serverConfig.apiTimeout) {
   const { signal: callerSignal, ...fetchOpts } = options;
-  const fallbackTimeoutMs =
-    Number.isFinite(serverConfig.apiTimeout) && serverConfig.apiTimeout > 0
-      ? Math.max(1, Math.round(serverConfig.apiTimeout))
-      : 30_000;
-  const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(1, Math.round(timeoutMs)) : fallbackTimeoutMs;
+  const effectiveTimeoutMs = resolveTimeoutMs(timeoutMs);
   const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
-  const combinedSignal =
-    typeof AbortSignal.any === 'function'
-      ? AbortSignal.any(callerSignal ? [callerSignal, timeoutSignal] : [timeoutSignal])
-      : createCombinedSignal(callerSignal, timeoutSignal);
-
-  try {
-    const response = await fetch(url, { ...fetchOpts, signal: combinedSignal });
-    return response;
-  } catch (error) {
-    const isTimeout = timeoutSignal.aborted || error?.name === 'TimeoutError' || error?.code === 23;
-    if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || isTimeout) {
-      if (callerSignal && callerSignal.aborted) {
-        const err = new HttpError(499, 'Request aborted by client');
-        err.name = 'AbortError';
-        throw err;
-      }
-      throw new HttpError(408, `Request timeout after ${effectiveTimeoutMs}ms`, 'REQUEST_TIMEOUT');
-    }
-    throw error;
-  }
+  return fetchWithSignals(url, fetchOpts, effectiveTimeoutMs, callerSignal, timeoutSignal);
 }
 
 function safeDefineProperty(obj, key, value) {
@@ -167,9 +292,13 @@ export function isPendingStatusResponse(data) {
   return PENDING_STATUSES.has(String(status).toUpperCase());
 }
 
-async function readSafeResponseText(response) {
+/**
+ * @param {Response} response
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+async function readSafeResponseText(response, { signal } = {}) {
   if (typeof response?.body?.getReader === 'function') {
-    const { text, truncated } = await readBoundedResponseText(response, MAX_RESPONSE_TEXT_BYTES);
+    const { text, truncated } = await readBoundedResponseText(response, MAX_RESPONSE_TEXT_BYTES, { signal });
     if (truncated) {
       throw new HttpError(
         502,
@@ -178,6 +307,13 @@ async function readSafeResponseText(response) {
       );
     }
     return text;
+  }
+  if (signal?.aborted) {
+    const reason = signal.reason;
+    if (reason instanceof Error) throw reason;
+    const abortErr = new Error('Request aborted');
+    abortErr.name = reason?.name || 'AbortError';
+    throw abortErr;
   }
   const text = await response.text();
   if (typeof text === 'string' && text.length > MAX_RESPONSE_TEXT_BYTES) {
@@ -190,13 +326,17 @@ async function readSafeResponseText(response) {
   return text;
 }
 
-export async function parseResponsePayloadWithInfo(response) {
+/**
+ * @param {Response} response
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function parseResponsePayloadWithInfo(response, { signal } = {}) {
   if (!response || (typeof response.text !== 'function' && typeof response.body?.getReader !== 'function')) {
     return { payload: {}, jsonParseError: null, readError: null, rawText: '' };
   }
   let text;
   try {
-    text = await readSafeResponseText(response);
+    text = await readSafeResponseText(response, { signal });
   } catch (err) {
     return { payload: {}, jsonParseError: null, readError: err, rawText: '' };
   }
@@ -208,8 +348,12 @@ export async function parseResponsePayloadWithInfo(response) {
   }
 }
 
-export async function parseResponsePayload(response) {
-  const { payload } = await parseResponsePayloadWithInfo(response);
+/**
+ * @param {Response} response
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function parseResponsePayload(response, options) {
+  const { payload } = await parseResponsePayloadWithInfo(response, options);
   return payload;
 }
 
@@ -285,19 +429,9 @@ export function createHttpClient({
     }
 
     const baseUrl = getBaseUrl().replace(/\/$/, '');
-    const makeRequest = () =>
-      fetchWithTimeout(
-        `${baseUrl}${pathname}`,
-        {
-          method,
-          headers: baseHeaders,
-          body,
-          signal,
-          isStreaming: raw,
-        },
-        timeout,
-      );
+    const effectiveTimeoutMs = resolveTimeoutMs(timeout);
 
+    /** @type {unknown} */
     let lastError = new Error(`All ${effectiveRetries + 1} retry attempts failed for ${pathname}`);
     let scheduledRetryDelay = null;
 
@@ -305,6 +439,8 @@ export function createHttpClient({
       Math.round(retryDelay * Math.pow(2, attempt) * (1 + (Math.random() * 0.2 - 0.1)));
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
+      const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+      const attemptSignal = combineSignals(signal, timeoutSignal);
       try {
         if (attempt > 0) {
           const waitTime = scheduledRetryDelay ?? exponentialRetryDelay(attempt - 1);
@@ -313,7 +449,18 @@ export function createHttpClient({
           await delay(waitTime, signal);
         }
 
-        const response = await makeRequest();
+        const response = await fetchWithSignals(
+          `${baseUrl}${pathname}`,
+          {
+            method,
+            headers: baseHeaders,
+            body,
+            isStreaming: raw,
+          },
+          effectiveTimeoutMs,
+          signal,
+          timeoutSignal,
+        );
 
         if ((response.status === 429 || response.status >= 500) && attempt < effectiveRetries) {
           const retryAfter = response.headers?.get?.('Retry-After');
@@ -331,7 +478,15 @@ export function createHttpClient({
         }
 
         if (!response.ok) {
-          const { payload, jsonParseError, rawText } = await parseResponsePayloadWithInfo(response);
+          const { payload, jsonParseError, readError, rawText } = await parseResponsePayloadWithInfo(
+            response,
+            {
+              signal: attemptSignal,
+            },
+          );
+          if (readError && isAbortOrTimeoutError(readError, { callerSignal: signal, timeoutSignal })) {
+            throw readError;
+          }
           if (
             jsonParseError &&
             rawText &&
@@ -359,7 +514,7 @@ export function createHttpClient({
         const mimeType = contentType.split(';')[0].trim().toLowerCase();
         if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
           if (typeof response?.body?.getReader === 'function' || typeof response?.text === 'function') {
-            const text = await readSafeResponseText(response);
+            const text = await readSafeResponseText(response, { signal: attemptSignal });
             try {
               return JSON.parse(text);
             } catch {
@@ -373,7 +528,7 @@ export function createHttpClient({
           try {
             return await response.json();
           } catch (err) {
-            if (err?.name === 'AbortError') throw err;
+            if (isAbortOrTimeoutError(err, { callerSignal: signal, timeoutSignal })) throw err;
             throw new HttpError(
               502,
               `${providerLabel} returned invalid JSON response`,
@@ -381,37 +536,48 @@ export function createHttpClient({
             );
           }
         }
-        return { text: await readSafeResponseText(response) };
+        return { text: await readSafeResponseText(response, { signal: attemptSignal }) };
       } catch (error) {
-        lastError = error;
-        const err = /** @type {any} */ (lastError);
-        const rawCode = err && typeof err === 'object' ? err.code || err.cause?.code : undefined;
-        if (err && typeof err === 'object' && !err.status && err.name !== 'AbortError') {
-          safeDefineProperty(err, 'status', 502);
-          if (!err.code) {
-            safeDefineProperty(err, 'code', rawCode || 'UPSTREAM_NETWORK_ERROR');
+        lastError = classifyBodyError(error, {
+          callerSignal: signal,
+          timeoutSignal,
+          timeoutMs: effectiveTimeoutMs,
+        });
+        const rawCode = getErrorCode(lastError) ?? getErrorCauseCode(lastError);
+        const errName = getErrorName(lastError);
+        if (
+          lastError &&
+          typeof lastError === 'object' &&
+          !getErrorStatus(lastError) &&
+          errName !== 'AbortError'
+        ) {
+          safeDefineProperty(lastError, 'status', 502);
+          if (!getErrorCode(lastError)) {
+            safeDefineProperty(lastError, 'code', rawCode || 'UPSTREAM_NETWORK_ERROR');
           }
         }
+        const errCode = getErrorCode(lastError);
         if (
-          error?.name === 'AbortError' ||
-          error?.code === 'UPSTREAM_INVALID_JSON' ||
-          error?.code === 'UPSTREAM_RESPONSE_TOO_LARGE'
+          errName === 'AbortError' ||
+          errCode === 'UPSTREAM_INVALID_JSON' ||
+          errCode === 'UPSTREAM_RESPONSE_TOO_LARGE'
         ) {
-          throw error;
+          throw lastError;
         }
-        const networkCode = error && typeof error === 'object' ? error.code || error.cause?.code : undefined;
+        const networkCode = typeof errCode === 'string' ? errCode : getErrorCauseCode(lastError);
+        const errStatus = getErrorStatus(lastError);
         const isRetryableNetworkError = Boolean(networkCode && RETRYABLE_NETWORK_CODES.has(networkCode));
-        const isRetryableTimeout = error?.status === 408 && idempotent;
+        const isRetryableTimeout = errStatus === 408 && idempotent;
         const isNonRetryableHttpError =
-          error?.status &&
-          error.status >= 400 &&
-          error.status < 500 &&
-          error.status !== 429 &&
+          errStatus !== undefined &&
+          errStatus >= 400 &&
+          errStatus < 500 &&
+          errStatus !== 429 &&
           !isRetryableTimeout;
-        if (isNonRetryableHttpError && !isRetryableNetworkError) throw error;
+        if (isNonRetryableHttpError && !isRetryableNetworkError) throw lastError;
         if (attempt < effectiveRetries) {
           scheduledRetryDelay = exponentialRetryDelay(attempt);
-          const errorMessage = sanitizeLogText(error?.message || String(error));
+          const errorMessage = sanitizeLogText(getErrorMessageText(lastError));
           logger.warn(
             `Request failed for ${pathname}, will retry after ${scheduledRetryDelay}ms: ${errorMessage}`,
           );

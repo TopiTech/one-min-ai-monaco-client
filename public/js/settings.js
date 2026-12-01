@@ -212,7 +212,8 @@ export async function refreshProvidersStatus() {
       renderKeyRowStatus('1forall', _providersMeta['1forall']);
 
       const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROVIDER);
-      if (!saved) {
+      const hasValidSaved = saved === '1min' || saved === '1forall';
+      if (!hasValidSaved) {
         // Auto-select whichever provider is configured if default isn't
         const preferred = _providersMeta[data.defaultProvider]?.configured
           ? data.defaultProvider

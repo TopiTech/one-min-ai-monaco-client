@@ -28,15 +28,23 @@ export function optionalNumberInput(schema) {
 }
 
 /**
- * Parses boolean flags while honoring an explicit default when null/undefined.
+ * Strictly parses boolean flags while honoring an explicit default when omitted/empty.
+ * Rejects non-boolean types or arbitrary strings instead of silently coercing them to false.
  *
  * @param {boolean} [defaultValue=false]
  */
 export function booleanFlagInput(defaultValue = false) {
-  return z.preprocess(
-    (val) => (val === undefined || val === null ? defaultValue : val === 'true' || val === true),
-    z.boolean().default(defaultValue),
-  );
+  return z.preprocess((val) => {
+    if (val === undefined || val === null) return defaultValue;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'string') {
+      const trimmed = val.trim().toLowerCase();
+      if (trimmed === '') return defaultValue;
+      if (trimmed === 'true') return true;
+      if (trimmed === 'false') return false;
+    }
+    return val;
+  }, z.boolean().default(defaultValue));
 }
 
 /**
@@ -55,6 +63,24 @@ export function bindRequestAbortSignal(res) {
   res.on('close', onClose);
   const cleanup = () => res.off?.('close', onClose);
   return { controller, signal: controller.signal, cleanup };
+}
+
+/**
+ * Normalizes caught route errors with client-abort handling: skips closed
+ * sockets, maps pre-header client aborts to 499, and forwards remaining errors.
+ *
+ * @param {unknown} err
+ * @param {AbortController} controller
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
+ */
+export function handleAbortedOrNext(err, controller, res, next) {
+  if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
+  if (controller.signal.aborted && !res.headersSent) {
+    res.status(499).json({ error: 'Client Closed Request' });
+    return;
+  }
+  next(err);
 }
 
 export const outputCompressionSchema = z

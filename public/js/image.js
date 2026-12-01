@@ -649,12 +649,35 @@ export function createImageManager(dom, options = {}) {
     }
   }
 
+  const _cardCleanups = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function registerCardCleanup(card, fn) {
+    if (!card || typeof fn !== 'function' || !_cardCleanups) return;
+    const existing = _cardCleanups.get(card);
+    if (existing) {
+      existing.push(fn);
+    } else {
+      _cardCleanups.set(card, [fn]);
+    }
+  }
+
   /**
-   * Releases everything a gallery card owns before it leaves the DOM: the
-   * generated comparison-slider rules and the lazy-image observer registration.
+   * Releases everything a gallery card owns before it leaves the DOM: pending
+   * animation frames, generated comparison-slider rules, and lazy-image observers.
    */
   function disposeImageCard(card) {
     if (!card) return;
+    const cleanups = _cardCleanups?.get(card);
+    if (cleanups) {
+      _cardCleanups.delete(card);
+      for (const fn of cleanups) {
+        try {
+          fn();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
     removeCardCriticalStyles(card);
     releaseLazyImages(card, lazyObserver);
   }
@@ -1112,19 +1135,37 @@ export function createImageManager(dom, options = {}) {
           );
 
           let _sliderRaf = null;
+          let _sliderDisposed = false;
           const applySlider = (val) => {
+            if (_sliderDisposed || (card.isConnected === false && _cardCleanups?.has(card) === false)) return;
             setCriticalStyle(
               `.${cmpId} .image-before { clip-path: polygon(0 0, ${val}% 0, ${val}% 100%, 0 100%); } ` +
                 `.${cmpId} .slider-divider { left: ${val}%; }`,
             );
           };
+          registerCardCleanup(card, () => {
+            _sliderDisposed = true;
+            if (_sliderRaf !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(_sliderRaf);
+              _sliderRaf = null;
+            }
+          });
           range.addEventListener('input', (e) => {
             const val = e.target.value;
-            if (_sliderRaf) cancelAnimationFrame(_sliderRaf);
-            _sliderRaf = requestAnimationFrame(() => applySlider(val));
+            if (_sliderRaf !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(_sliderRaf);
+            }
+            if (typeof requestAnimationFrame === 'function') {
+              _sliderRaf = requestAnimationFrame(() => {
+                _sliderRaf = null;
+                applySlider(val);
+              });
+            } else {
+              applySlider(val);
+            }
           });
           range.addEventListener('change', (e) => {
-            if (_sliderRaf) {
+            if (_sliderRaf !== null && typeof cancelAnimationFrame === 'function') {
               cancelAnimationFrame(_sliderRaf);
               _sliderRaf = null;
             }

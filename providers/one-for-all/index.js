@@ -3,7 +3,7 @@ import { hasApiKey } from '../../services/key-store.js';
 import { HttpError, invalidRequestError } from '../../utils/errors.js';
 import { translateErrorMessage, parseResponsePayload } from '../../utils/http-client.js';
 import logger from '../../utils/logger.js';
-import { buildSyntheticSseBody } from '../../utils/sse.js';
+import { buildSyntheticSseBody, readBoundedJsonResponse } from '../../utils/sse.js';
 import { callOneForAll } from './client.js';
 import {
   buildOneForAllImageToImageBody,
@@ -429,12 +429,11 @@ export const oneForAllProvider = {
     const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
     const mimeType = contentType.split(';')[0].trim();
     if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
-      let json;
-      try {
-        json = await response.json();
-      } catch {
+      const parsedJson = await readBoundedJsonResponse(response, { signal });
+      if (!parsedJson.ok) {
         throw new HttpError(502, '1forall.ai returned invalid JSON response', 'UPSTREAM_INVALID_JSON');
       }
+      const json = parsedJson.data;
       const text = json?.choices?.[0]?.message?.content ?? '';
       const sseBody = buildSyntheticSseBody(text, { model: selectedModel, usage: json?.usage });
       return {

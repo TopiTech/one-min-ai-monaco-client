@@ -45,12 +45,14 @@ const oneMinHttpClient = createHttpClient({
  * into the usual object shape consumed by the route handlers.
  */
 export async function normalizeOneMinRawResponse(response, options = {}) {
-  if (!response || typeof response.text !== 'function') {
+  if (!response || (typeof response.text !== 'function' && typeof response.body?.getReader !== 'function')) {
     return response;
   }
 
   const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
-  const { payload, jsonParseError, readError, rawText } = await parseResponsePayloadWithInfo(response);
+  const { payload, jsonParseError, readError, rawText } = await parseResponsePayloadWithInfo(response, {
+    signal: options.signal,
+  });
   if (readError) {
     throw readError;
   }

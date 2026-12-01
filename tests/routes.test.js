@@ -863,5 +863,57 @@ describe('AI Routes Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(res.body.code).toContain('generated code');
     });
+
+    test('booleanFlagInput strictly validates boolean values and rejects arbitrary non-boolean types', async () => {
+      for (const badValue of ['yes', 123, { flag: true }, ['true']]) {
+        const res = await request(app).post('/api/chat').send({
+          prompt: 'hello',
+          webSearch: badValue,
+        });
+        expect(res.status).toBe(400);
+      }
+
+      callOneMin.mockResolvedValue({ result: 'ok' });
+      const strFalse = await request(app).post('/api/chat').send({
+        prompt: 'hello',
+        webSearch: 'false',
+        history: 'false',
+      });
+      expect(strFalse.status).toBe(200);
+      expect(callOneMin).toHaveBeenLastCalledWith(
+        '/api/chat-with-ai',
+        expect.objectContaining({
+          body: expect.stringContaining('"webSearch":false'),
+        }),
+      );
+    });
+
+    test('/api/chat/stream scrubs secret tokens from upstream error details and handles +json fallback content-types', async () => {
+      callOneMin.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () =>
+          JSON.stringify({
+            error: { message: 'Invalid token Bearer super-secret-upstream-token for test-api-key' },
+          }),
+      });
+      const errRes = await request(app).post('/api/chat/stream').send(testPayloads.chat);
+      expect(errRes.status).toBe(400);
+      expect(errRes.body.details).not.toContain('super-secret-upstream-token');
+      expect(errRes.body.details).not.toContain('test-api-key');
+
+      callOneMin.mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-type': 'Application/vnd.api+json; charset=utf-8' }),
+        text: async () =>
+          JSON.stringify({
+            aiRecord: { aiRecordDetail: { resultObject: ['plus-json fallback'] } },
+          }),
+      });
+      const plusJsonRes = await request(app).post('/api/chat/stream').send(testPayloads.chat);
+      expect(plusJsonRes.status).toBe(200);
+      expect(plusJsonRes.text).toContain('plus-json fallback');
+    });
   });
 });

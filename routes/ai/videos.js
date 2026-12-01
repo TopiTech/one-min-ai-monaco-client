@@ -2,7 +2,12 @@ import express from 'express';
 import { z } from 'zod';
 import { assertCapability, getProvider, resolveProviderId } from '../../providers/index.js';
 import { unwrapAssetProxyUrl } from '../../utils/asset-utils.js';
-import { bindRequestAbortSignal, booleanFlagInput, optionalNumberInput } from './utils.js';
+import {
+  bindRequestAbortSignal,
+  booleanFlagInput,
+  handleAbortedOrNext,
+  optionalNumberInput,
+} from './utils.js';
 
 const router = express.Router();
 
@@ -83,8 +88,7 @@ router.post('/generate', async (req, res, next) => {
 
     res.json(result);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }

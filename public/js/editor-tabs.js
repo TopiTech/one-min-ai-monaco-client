@@ -147,11 +147,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     closeTabInternal(filePath);
   }
 
-  function closeTabInternal(filePath) {
-    const tabIndex = editorState.openTabs.indexOf(filePath);
-    if (tabIndex === -1) return;
-
-    editorState.openTabs.splice(tabIndex, 1);
+  function releaseClosedTabState(filePath) {
     if (editorState.readOnlyFiles) {
       delete editorState.readOnlyFiles[filePath];
     }
@@ -164,27 +160,39 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     if (model) {
       model.dispose();
     }
+  }
+
+  function activateFallbackTab(preferredIndex) {
+    if (editorState.openTabs.length === 0) {
+      resetEditorToBlank();
+      return;
+    }
+    const nextActivePath = editorState.openTabs[Math.min(preferredIndex, editorState.openTabs.length - 1)];
+    editorState.activeFilePath = null;
+
+    (async () => {
+      try {
+        await switchToTab(nextActivePath);
+        if (editorState.activeFilePath === null) {
+          resetEditorToBlank();
+        }
+      } catch {
+        if (editorState.activeFilePath === null) {
+          resetEditorToBlank();
+        }
+      }
+    })().catch(() => {}); // #12: prevent unhandled rejection from resetEditorToBlank
+  }
+
+  function closeTabInternal(filePath) {
+    const tabIndex = editorState.openTabs.indexOf(filePath);
+    if (tabIndex === -1) return;
+
+    editorState.openTabs.splice(tabIndex, 1);
+    releaseClosedTabState(filePath);
 
     if (editorState.activeFilePath === filePath) {
-      if (editorState.openTabs.length > 0) {
-        const nextActivePath = editorState.openTabs[Math.min(tabIndex, editorState.openTabs.length - 1)];
-        editorState.activeFilePath = null;
-
-        (async () => {
-          try {
-            await switchToTab(nextActivePath);
-            if (editorState.activeFilePath === null) {
-              resetEditorToBlank();
-            }
-          } catch {
-            if (editorState.activeFilePath === null) {
-              resetEditorToBlank();
-            }
-          }
-        })().catch(() => {}); // #12: prevent unhandled rejection from resetEditorToBlank
-      } else {
-        resetEditorToBlank();
-      }
+      activateFallbackTab(tabIndex);
     }
     renderTabs();
   }
@@ -331,9 +339,25 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const affectedTabs = editorState.openTabs.filter((tabPath) =>
       matchesPathOrDescendant(tabPath, deletedPath),
     );
+    if (affectedTabs.length === 0) return;
+
+    const activeIndex = editorState.activeFilePath
+      ? editorState.openTabs.indexOf(editorState.activeFilePath)
+      : -1;
+    const wasActiveDeleted = Boolean(
+      editorState.activeFilePath && matchesPathOrDescendant(editorState.activeFilePath, deletedPath),
+    );
+
+    const affectedSet = new Set(affectedTabs);
+    editorState.openTabs = editorState.openTabs.filter((tabPath) => !affectedSet.has(tabPath));
     for (const tabPath of affectedTabs) {
-      closeTabInternal(tabPath);
+      releaseClosedTabState(tabPath);
     }
+
+    if (wasActiveDeleted) {
+      activateFallbackTab(Math.max(0, activeIndex));
+    }
+    renderTabs();
   }
 
   function handlePathRenamed(oldPath, newPath) {

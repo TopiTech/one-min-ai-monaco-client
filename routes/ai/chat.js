@@ -10,9 +10,22 @@ import { HttpError } from '../../utils/errors.js';
 import logger from '../../utils/logger.js';
 import { serverConfig } from '../../config/server.js';
 import { shouldExposeErrorText } from '../../server.js';
+import { redactSecrets, sanitizeLogText } from '../../utils/sanitize.js';
 import { assertCapability, getProvider, resolveProviderId } from '../../providers/index.js';
-import { consumeOpenAiSseStream, readBoundedResponseText } from '../../utils/sse.js';
-import { bindRequestAbortSignal, booleanFlagInput, getDefaultModel, optionalNumberInput } from './utils.js';
+import {
+  consumeOpenAiSseStream,
+  DEFAULT_MAX_SSE_BYTES,
+  readBoundedJsonResponse,
+  readBoundedResponseText,
+  readSseBlocks,
+} from '../../utils/sse.js';
+import {
+  bindRequestAbortSignal,
+  booleanFlagInput,
+  getDefaultModel,
+  handleAbortedOrNext,
+  optionalNumberInput,
+} from './utils.js';
 
 const router = express.Router();
 
@@ -237,11 +250,7 @@ router.post('/', async (req, res, next) => {
     }
     res.json(responseData);
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    if (controller.signal.aborted && !res.headersSent) {
-      return res.status(499).json({ error: 'Client Closed Request' });
-    }
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -258,6 +267,17 @@ function flushRes(res) {
   if (typeof (/** @type {any} */ (res).flush) === 'function') {
     /** @type {any} */ (res).flush();
   }
+}
+
+function startSseHeartbeat(res) {
+  const interval = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) {
+      res.write(':\n\n');
+      flushRes(res);
+    }
+  }, 15_000);
+  interval.unref?.();
+  return interval;
 }
 
 async function handleOneForAllChatStream(req, res, data, controller) {
@@ -277,32 +297,37 @@ async function handleOneForAllChatStream(req, res, data, controller) {
       await response.body?.cancel?.().catch(() => {});
       return;
     }
-    const { text: bodyText, truncated } = await readBoundedResponseText(response);
-    if (truncated) {
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(
-          `event: error\ndata: ${JSON.stringify({ error: 'Upstream stream exceeded maximum size' })}\n\n`,
-        );
+    try {
+      const { text: bodyText, truncated } = await readBoundedResponseText(response, DEFAULT_MAX_SSE_BYTES, {
+        signal: controller.signal,
+      });
+      if (truncated) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(
+            `event: error\ndata: ${JSON.stringify({ error: 'Upstream stream exceeded maximum size' })}\n\n`,
+          );
+          flushRes(res);
+          res.end();
+        }
+        return;
+      }
+      if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+        res.write(bodyText);
         flushRes(res);
         res.end();
       }
-      return;
-    }
-    if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
-      res.write(bodyText);
-      flushRes(res);
-      res.end();
+    } catch (streamErr) {
+      if (controller.signal.aborted || streamErr?.name === 'AbortError') {
+        logger.info('1forall synthetic stream aborted due to client disconnection.');
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+      }
+      if (!res.writableEnded) res.end();
     }
     return;
   }
 
-  const heartbeatInterval = setInterval(() => {
-    if (!res.writableEnded && !res.destroyed) {
-      res.write(':\n\n');
-      flushRes(res);
-    }
-  }, 15_000);
-  heartbeatInterval.unref?.();
+  const heartbeatInterval = startSseHeartbeat(res);
 
   let streamErrorMsg = null;
   let accumulated = '';
@@ -385,18 +410,21 @@ router.post('/stream', async (req, res, next) => {
     }
 
     if (!response.ok) {
-      const errorPayload = await parseResponsePayload(response);
+      const errorPayload = await parseResponsePayload(response, { signal: controller.signal });
       const exposeErrorText = shouldExposeErrorText(response.status, req);
+      const rawDetail = errorPayload?.error?.message || errorPayload?.message || 'Upstream API Error';
+      const safeDetail = sanitizeLogText(redactSecrets(String(rawDetail)), 1000);
       return res.status(response.status).json({
         error: `1min.ai API error: ${response.status}`,
-        details: exposeErrorText
-          ? errorPayload?.error?.message || errorPayload?.message || 'Upstream API Error'
-          : 'Upstream API Error',
+        details: exposeErrorText ? safeDetail : 'Upstream API Error',
       });
     }
 
-    if (response.headers.get('content-type')?.includes('application/json')) {
-      const jsonData = await response.json().catch(() => null);
+    const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+    const mimeType = contentType.split(';')[0].trim();
+    if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
+      const parsedJson = await readBoundedJsonResponse(response, { signal: controller.signal });
+      const jsonData = parsedJson.ok ? parsedJson.data : null;
       if (!jsonData || typeof jsonData !== 'object') {
         throw new HttpError(502, '1min.ai returned an invalid JSON response', 'UPSTREAM_API_ERROR');
       }
@@ -409,11 +437,10 @@ router.post('/stream', async (req, res, next) => {
         );
       }
       if (!res.writableEnded && !res.destroyed) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
+        setSseHeaders(res);
         res.write(`event: final-result\ndata: ${JSON.stringify(jsonData)}\n\n`);
         res.write('data: [DONE]\n\n');
+        flushRes(res);
         res.end();
       }
       return;
@@ -425,23 +452,11 @@ router.post('/stream', async (req, res, next) => {
 
     setSseHeaders(res);
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const heartbeatInterval = setInterval(() => {
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(':\n\n');
-        flushRes(res);
-      }
-    }, 15_000);
-    heartbeatInterval.unref?.();
+    const heartbeatInterval = startSseHeartbeat(res);
 
     const resultBlocks = [];
     const doneBlocks = [];
-    let carry = '';
-    let totalStreamBytes = 0;
     let streamLimitExceeded = false;
-    let readerFinished = false;
-    const MAX_STREAM_BYTES = 50 * 1024 * 1024;
 
     const normalizeResultBlock = (block) => {
       const lines = block.split(/\r?\n/);
@@ -487,57 +502,34 @@ router.post('/stream', async (req, res, next) => {
       };
     };
 
+    const blocksIter = readSseBlocks(response, {
+      maxBytes: DEFAULT_MAX_SSE_BYTES,
+      signal: controller.signal,
+    });
+
     try {
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          readerFinished = true;
+        const nextBlock = await blocksIter.next();
+        if (nextBlock.done) {
+          streamLimitExceeded = Boolean(nextBlock.value?.truncated);
           break;
         }
-        totalStreamBytes += value?.byteLength ?? value?.length ?? 0;
-        if (totalStreamBytes > MAX_STREAM_BYTES) {
-          logger.warn('SSE stream exceeded max size, aborting', { totalStreamBytes });
-          streamLimitExceeded = true;
-          break;
+        const classified = classifySseBlock(nextBlock.value);
+        if (classified.type === 'result') {
+          resultBlocks.push(classified.block);
+          continue;
         }
-        carry += decoder.decode(value, { stream: true });
-
-        const blocks = carry.split(/\r?\n\r?\n/);
-        carry = blocks.pop() || '';
-
-        for (const block of blocks) {
-          const classified = classifySseBlock(block);
-          if (classified.type === 'result') {
-            resultBlocks.push(classified.block);
-            continue;
-          }
-          if (classified.type === 'done') {
-            doneBlocks.push(classified.block);
-            continue;
-          }
-          if (classified.type === 'forward' && !res.writableEnded && !res.destroyed) {
-            res.write(classified.block + '\n\n');
-            flushRes(res);
-          }
+        if (classified.type === 'done') {
+          doneBlocks.push(classified.block);
+          continue;
+        }
+        if (classified.type === 'forward' && !res.writableEnded && !res.destroyed) {
+          res.write(classified.block + '\n\n');
+          flushRes(res);
         }
       }
 
-      const tail = decoder.decode();
-      if (tail) carry += tail;
-
-      if (!streamLimitExceeded) {
-        if (carry.trim()) {
-          const classified = classifySseBlock(carry);
-          if (classified.type === 'result') {
-            resultBlocks.push(classified.block);
-          } else if (classified.type === 'done') {
-            doneBlocks.push(classified.block);
-          } else if (classified.type === 'forward' && !res.writableEnded && !res.destroyed) {
-            res.write(classified.block + '\n\n');
-            flushRes(res);
-          }
-        }
-
+      if (!streamLimitExceeded && !controller.signal.aborted) {
         if (resultBlocks.length > 0 && !res.writableEnded && !res.destroyed) {
           for (const resultBlock of resultBlocks) {
             res.write(normalizeResultBlock(resultBlock) + '\n\n');
@@ -561,22 +553,11 @@ router.post('/stream', async (req, res, next) => {
         }
       }
     } finally {
-      if (!readerFinished) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore
-        }
-      }
+      await blocksIter.return?.({ truncated: streamLimitExceeded, totalBytes: 0 }).catch(() => {});
       if (streamLimitExceeded && !res.writableEnded && !res.destroyed) {
         res.write(`event: error\ndata: ${JSON.stringify({ error: 'Stream exceeded maximum size' })}\n\n`);
       }
       clearInterval(heartbeatInterval);
-      try {
-        reader.releaseLock();
-      } catch {
-        // ignore
-      }
       if (!res.writableEnded && !res.destroyed) {
         res.end();
       }

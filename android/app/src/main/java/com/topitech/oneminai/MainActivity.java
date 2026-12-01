@@ -42,11 +42,11 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.WebViewListener;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -56,8 +56,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -112,6 +115,8 @@ public class MainActivity extends BridgeActivity {
     private final AtomicBoolean webViewConfigured = new AtomicBoolean(false);
     private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
     private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
+    private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong incomingIntentSeq = new AtomicLong(0L);
 
     private volatile String pendingStartupError = null;
     private volatile String currentPageUrl = null;
@@ -138,12 +143,12 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        cleanupSharedTempDirs();
+        shareExecutor.execute(this::cleanupSharedTempDirs);
         setupEdgeToEdgeAndInsets();
         setupBackPressHandler();
         configureWebViewDefaults();
         registerWebViewListener();
-        handleIncomingIntent(getIntent());
+        handleIncomingIntent(getIntent(), false);
         ensureNodeServerAndNavigate();
     }
 
@@ -151,8 +156,13 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleIncomingIntent(intent);
-        notifyWebViewActionAvailable();
+        handleIncomingIntent(intent, true);
+    }
+
+    @Override
+    public void onDestroy() {
+        shareExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     @SuppressWarnings("deprecation")
@@ -250,6 +260,9 @@ public class MainActivity extends BridgeActivity {
                             webView.evaluateJavascript(
                                 "window.__handleAndroidBack ? Boolean(window.__handleAndroidBack()) : false;",
                                 result -> {
+                                    if (isDestroyed() || isFinishing()) {
+                                        return;
+                                    }
                                     if ("true".equals(result)) {
                                         return;
                                     }
@@ -548,13 +561,14 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    private void handleIncomingIntent(Intent intent) {
+    private void handleIncomingIntent(Intent intent, boolean notifyWhenReady) {
         if (intent == null) {
             return;
         }
         String action = intent.getAction();
-        JSONObject payload = new JSONObject();
+        final JSONObject payload = new JSONObject();
         boolean hasPayload = false;
+        final List<Uri> streamUris = new ArrayList<>();
 
         try {
             String targetView = intent.getStringExtra("target_view");
@@ -579,34 +593,105 @@ public class MainActivity extends BridgeActivity {
                     payload.put("shareSubject", sharedSubject);
                     hasPayload = true;
                 }
-
-                List<Uri> uris = extractStreamUris(intent, action);
-                if (!uris.isEmpty()) {
-                    JSONArray filesArr = new JSONArray();
-                    for (Uri uri : uris) {
-                        StagedShareFile staged = stageIncomingShareUri(uri);
-                        if (staged != null) {
-                            stagedShareFiles.put(staged.id, staged);
-                            JSONObject fileObj = new JSONObject();
-                            fileObj.put("id", staged.id);
-                            fileObj.put("name", staged.name);
-                            fileObj.put("mimeType", staged.mimeType);
-                            fileObj.put("size", staged.size);
-                            filesArr.put(fileObj);
-                        }
-                    }
-                    if (filesArr.length() > 0) {
-                        payload.put("shareFiles", filesArr);
-                        hasPayload = true;
-                    }
-                }
-            }
-
-            if (hasPayload) {
-                pendingActionRef.set(payload);
+                streamUris.addAll(extractStreamUris(intent, action));
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed parsing incoming intent", e);
+            return;
+        }
+
+        final long seq = incomingIntentSeq.incrementAndGet();
+        if (streamUris.isEmpty()) {
+            if (hasPayload) {
+                replacePendingActionAndReleaseStale(payload);
+                if (notifyWhenReady) {
+                    notifyWebViewActionAvailable();
+                }
+            }
+            return;
+        }
+
+        final boolean baseHasPayload = hasPayload;
+        shareExecutor.execute(() -> {
+            List<StagedShareFile> newlyStaged = new ArrayList<>();
+            JSONArray filesArr = new JSONArray();
+            try {
+                for (Uri uri : streamUris) {
+                    if (isDestroyed() || isFinishing() || incomingIntentSeq.get() != seq) {
+                        deleteStagedList(newlyStaged);
+                        return;
+                    }
+                    StagedShareFile staged = stageIncomingShareUri(uri);
+                    if (staged != null) {
+                        newlyStaged.add(staged);
+                        JSONObject fileObj = new JSONObject();
+                        fileObj.put("id", staged.id);
+                        fileObj.put("name", staged.name);
+                        fileObj.put("mimeType", staged.mimeType);
+                        fileObj.put("size", staged.size);
+                        filesArr.put(fileObj);
+                    }
+                }
+                if (isDestroyed() || isFinishing() || incomingIntentSeq.get() != seq) {
+                    deleteStagedList(newlyStaged);
+                    return;
+                }
+                boolean finalHasPayload = baseHasPayload;
+                if (filesArr.length() > 0) {
+                    payload.put("shareFiles", filesArr);
+                    finalHasPayload = true;
+                }
+                if (finalHasPayload) {
+                    for (StagedShareFile staged : newlyStaged) {
+                        stagedShareFiles.put(staged.id, staged);
+                    }
+                    replacePendingActionAndReleaseStale(payload);
+                    if (notifyWhenReady) {
+                        notifyWebViewActionAvailable();
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Failed staging incoming intent streams", e);
+                deleteStagedList(newlyStaged);
+            }
+        });
+    }
+
+    private void replacePendingActionAndReleaseStale(JSONObject nextPayload) {
+        JSONObject previous = pendingActionRef.getAndSet(nextPayload);
+        releaseUnconsumedShareFiles(previous);
+    }
+
+    private void releaseUnconsumedShareFiles(JSONObject previousPayload) {
+        if (previousPayload == null) {
+            return;
+        }
+        JSONArray prevFiles = previousPayload.optJSONArray("shareFiles");
+        if (prevFiles == null) {
+            return;
+        }
+        for (int i = 0; i < prevFiles.length(); i++) {
+            JSONObject item = prevFiles.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            String fileId = item.optString("id", "");
+            if (!fileId.isEmpty()) {
+                StagedShareFile removed = stagedShareFiles.remove(fileId);
+                if (removed != null && removed.file.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    removed.file.delete();
+                }
+            }
+        }
+    }
+
+    private static void deleteStagedList(List<StagedShareFile> files) {
+        for (StagedShareFile staged : files) {
+            if (staged != null && staged.file.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                staged.file.delete();
+            }
         }
     }
 
@@ -748,7 +833,16 @@ public class MainActivity extends BridgeActivity {
         if (isTrustedBffUrl(url)) {
             return true;
         }
-        return url != null && (url.startsWith("https://localhost") || url.startsWith("http://localhost"));
+        if (url == null) {
+            return false;
+        }
+        Uri parsed = Uri.parse(url);
+        String scheme = parsed.getScheme();
+        String host = parsed.getHost();
+        return (
+            ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) &&
+            ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host))
+        );
     }
 
     private String resolveCurrentWebViewUrl() {
@@ -1068,10 +1162,11 @@ public class MainActivity extends BridgeActivity {
                     (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
                 String safeName = ensureExtension(sanitizeFileName(fileName), resolvedMime);
                 File shareDir = new File(getCacheDir(), "shared");
-                if (!shareDir.exists() && !shareDir.mkdirs()) {
+                File shareRequestDir = new File(shareDir, UUID.randomUUID().toString());
+                if (!shareRequestDir.exists() && !shareRequestDir.mkdirs()) {
                     throw new IOException("Failed to create share cache directory");
                 }
-                File outFile = new File(shareDir, safeName);
+                File outFile = new File(shareRequestDir, safeName);
                 try (OutputStream out = new FileOutputStream(outFile)) {
                     out.write(bytes);
                     out.flush();
@@ -1121,17 +1216,26 @@ public class MainActivity extends BridgeActivity {
             }
             int safeOffset = Math.max(0, offset);
             int safeLen = Math.min(Math.max(1, length), 512 * 1024);
-            try (FileInputStream fis = new FileInputStream(staged.file)) {
-                long skipped = fis.skip(safeOffset);
-                if (skipped < safeOffset) {
+            try (RandomAccessFile raf = new RandomAccessFile(staged.file, "r")) {
+                long fileLength = raf.length();
+                if (safeOffset >= fileLength) {
                     return "";
                 }
-                byte[] buf = new byte[safeLen];
-                int read = fis.read(buf);
-                if (read <= 0) {
+                raf.seek(safeOffset);
+                int toRead = (int) Math.min(safeLen, fileLength - safeOffset);
+                byte[] buf = new byte[toRead];
+                int totalRead = 0;
+                while (totalRead < toRead) {
+                    int n = raf.read(buf, totalRead, toRead - totalRead);
+                    if (n == -1) {
+                        break;
+                    }
+                    totalRead += n;
+                }
+                if (totalRead <= 0) {
                     return "";
                 }
-                return Base64.encodeToString(buf, 0, read, Base64.NO_WRAP);
+                return Base64.encodeToString(buf, 0, totalRead, Base64.NO_WRAP);
             } catch (IOException e) {
                 Log.w(TAG, "Failed reading shared file chunk", e);
                 return "";
@@ -1194,7 +1298,9 @@ public class MainActivity extends BridgeActivity {
         }
 
         copyAssetFolder(getAssets(), ASSET_NODE_DIR, nodeProjectDir);
-        prefs.edit().putLong(PREF_LAST_UPDATE_TIME, currentUpdateTime).apply();
+        if (!prefs.edit().putLong(PREF_LAST_UPDATE_TIME, currentUpdateTime).commit()) {
+            Log.w(TAG, "Failed to persist node project update timestamp");
+        }
     }
 
     private long getApkLastUpdateTime() throws PackageManager.NameNotFoundException {

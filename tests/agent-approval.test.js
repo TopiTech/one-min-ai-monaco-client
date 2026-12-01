@@ -78,6 +78,7 @@ jest.unstable_mockModule('../services/command-runner.js', () => ({
 
 const { createApp } = await import('../server.js');
 const { serverConfig } = await import('../config/server.js');
+const { pendingCommands } = await import('../routes/agent.js');
 
 describe('Agent Approval Flow', () => {
   let app;
@@ -370,6 +371,65 @@ describe('Agent Approval Flow', () => {
       const statuses = [resA.status, resB.status].sort();
       expect(statuses).toEqual([200, 400]);
       expect(mockExecuteCommand).toHaveBeenCalledTimes(1);
+    });
+
+    test('concurrent command queuing and session deletion never leave orphaned pending commands', async () => {
+      const createRes = await request(app).post('/api/agent/sessions').send({ cwd: process.cwd() });
+      expect(createRes.status).toBe(200);
+      const raceSessionId = createRes.body.session.id;
+
+      const [cmdRes, delRes] = await Promise.all([
+        request(app)
+          .post(`/api/agent/sessions/${raceSessionId}/commands`)
+          .send({ command: 'echo race-check' }),
+        request(app).delete(`/api/agent/sessions/${raceSessionId}`),
+      ]);
+
+      expect(delRes.status).toBe(200);
+      const orphanedForDeleted = Array.from(pendingCommands.values()).filter(
+        (entry) => entry.sessionId === raceSessionId,
+      );
+      expect(orphanedForDeleted).toHaveLength(0);
+      if (cmdRes.status === 200 && cmdRes.body.approvalToken) {
+        // If command queuing happened first, delete ran second under the same lock and purged it
+        const approveRes = await request(app)
+          .post(`/api/agent/sessions/${raceSessionId}/approve`)
+          .send({ approvalToken: cmdRes.body.approvalToken });
+        expect(approveRes.status).toBe(404);
+      } else {
+        expect(cmdRes.status).toBe(404);
+      }
+    });
+
+    test('approved command appends session history before returning session to idle', async () => {
+      const cmdRes = await request(app)
+        .post(`/api/agent/sessions/${sessionId}/commands`)
+        .send({ command: 'echo history-order' });
+      const token = cmdRes.body.approvalToken;
+      expect(token).toBeTruthy();
+
+      mockExecuteCommand.mockClear();
+      mockExecuteCommand.mockResolvedValueOnce({
+        exitCode: 0,
+        stdout: 'ordered-output',
+        stderr: '',
+        timedOut: false,
+      });
+
+      const approveRes = await request(app)
+        .post(`/api/agent/sessions/${sessionId}/approve`)
+        .send({ approvalToken: token });
+      expect(approveRes.status).toBe(200);
+
+      const sessionRes = await request(app).get(`/api/agent/sessions/${sessionId}`);
+      expect(sessionRes.status).toBe(200);
+      expect(sessionRes.body.session.status).toBe('idle');
+      const lastEntry = sessionRes.body.session.history.at(-1);
+      expect(lastEntry).toMatchObject({
+        type: 'command',
+        command: 'echo history-order',
+        approved: true,
+      });
     });
   });
 });

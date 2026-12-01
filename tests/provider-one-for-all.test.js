@@ -551,4 +551,35 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
       downloadImageForUpload('https://voicegen-storage.s3.amazonaws.com/ref.png', { signal: ac.signal }),
     ).rejects.toThrow();
   });
+
+  test('openChatStream propagates client abort during non-SSE JSON response reading instead of returning partial text', async () => {
+    const ac = new AbortController();
+    const encoder = new TextEncoder();
+    let step = 0;
+
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'Application/JSON; charset=utf-8' }),
+      body: new ReadableStream({
+        pull(controller) {
+          step++;
+          if (step === 1) {
+            controller.enqueue(encoder.encode('{"choices":[{"message":{"content":"hel'));
+            return;
+          }
+          ac.abort();
+          controller.close();
+        },
+      }),
+    }));
+
+    await expect(
+      oneForAllProvider.openChatStream({
+        prompt: 'Hi',
+        model: 'gpt-4o-mini',
+        signal: ac.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

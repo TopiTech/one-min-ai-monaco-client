@@ -260,22 +260,24 @@ export async function assetProxyHandler(req, res, next) {
       return;
     }
     const clearResponseStreamHeaders = () => {
+      res.removeHeader?.('Content-Type');
       res.removeHeader?.('Content-Length');
       res.removeHeader?.('Content-Disposition');
       res.removeHeader?.('Content-Range');
       res.removeHeader?.('Accept-Ranges');
       res.removeHeader?.('Cache-Control');
     };
+    if (!res.headersSent) {
+      clearResponseStreamHeaders();
+    }
     if (err?.name === 'ProxySizeLimitError') {
       if (!res.headersSent) {
-        clearResponseStreamHeaders();
         return res.status(err.status).json({ error: 'Asset proxy response too large' });
       }
       res.destroy(err);
       return;
     }
     if ((err?.name === 'AbortError' || abort?.isTimedOut?.()) && !res.headersSent) {
-      clearResponseStreamHeaders();
       return res.status(504).json({ error: 'Asset proxy request timed out' });
     }
     if (res.headersSent) {

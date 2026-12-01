@@ -916,6 +916,7 @@ export function createAgentRuntime({
         // project info is optional enhancement
       }
 
+      let loopExitReason = null;
       while (state.agent.active && !loopSignal.aborted && loopCount < maxLoops) {
         loopCount++;
         setAgentStatus(t('agent_status_thinking', '思考中...'), 'thinking');
@@ -929,7 +930,10 @@ export function createAgentRuntime({
         } catch {
           workspaceFilesText = `Workspace path: ${workspaceRoot}\n(Failed to fetch file list)`;
         }
-        if (!state.agent.active || loopSignal.aborted) break;
+        if (!state.agent.active || loopSignal.aborted) {
+          loopExitReason = 'aborted';
+          break;
+        }
 
         const useWebSearch = Boolean(dom.codeWebSearch?.checked && !dom.codeWebSearch?.disabled);
         const numOfSiteVal = dom.codeNumOfSite?.value ? Number.parseInt(dom.codeNumOfSite.value, 10) : NaN;
@@ -1003,17 +1007,26 @@ export function createAgentRuntime({
             } else {
               addAgentTimelineStep('error', 'AI通信失敗', `AIとの通信に失敗しました: ${e.message}`);
               setAgentStatus(t('status_error', 'エラー'), 'error');
+              loopExitReason = 'error';
               break;
             }
           }
         }
 
-        if (!chatRes || !state.agent.active || loopSignal.aborted) break;
+        if (!chatRes || !state.agent.active || loopSignal.aborted) {
+          if (loopSignal.aborted || !state.agent.active) {
+            loopExitReason = 'aborted';
+          } else {
+            loopExitReason = loopExitReason || 'error';
+          }
+          break;
+        }
 
         const aiText = chatRes.text || '';
         if (!aiText) {
           addTimelineStepAndPrune('error', t('status_error'), 'AIからの応答が空でした。');
           setAgentStatus(t('status_error'), 'error');
+          loopExitReason = 'error';
           break;
         }
 
@@ -1034,6 +1047,7 @@ export function createAgentRuntime({
             `エージェントがタスクの完了を報告しました。\n\n要約:\n${parsed.finish}`,
           );
           setAgentStatus(t('status_done'), 'completed');
+          loopExitReason = 'finished';
           break;
         }
 
@@ -1062,7 +1076,10 @@ export function createAgentRuntime({
               signal: loopSignal,
             });
 
-            if (result.abort) break;
+            if (result.abort) {
+              loopExitReason = 'aborted';
+              break;
+            }
 
             if (result.retryable) {
               state.agent.history.push({ role: 'assistant', content: capAgentMessageContent(aiText) });
@@ -1075,6 +1092,7 @@ export function createAgentRuntime({
               try {
                 await abortableDelay(1500, loopSignal);
               } catch {
+                loopExitReason = 'aborted';
                 break;
               }
               continue;
@@ -1123,6 +1141,7 @@ export function createAgentRuntime({
               cleanedAiText,
             );
             setAgentStatus(t('status_error'), 'error');
+            loopExitReason = 'error';
             break;
           }
 
@@ -1143,6 +1162,7 @@ export function createAgentRuntime({
             try {
               await abortableDelay(500, loopSignal);
             } catch {
+              loopExitReason = 'aborted';
               break;
             }
             loopCount = Math.max(0, loopCount - 1);
@@ -1153,11 +1173,12 @@ export function createAgentRuntime({
         try {
           await abortableDelay(800, loopSignal);
         } catch {
+          loopExitReason = 'aborted';
           break;
         }
       }
 
-      if (loopCount >= maxLoops && state.agent.active) {
+      if (loopExitReason === null && loopCount >= maxLoops && state.agent.active && !loopSignal.aborted) {
         addTimelineStepAndPrune(
           'error',
           t('agent_status_limit_reached') || '制限到達',

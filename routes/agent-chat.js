@@ -10,7 +10,12 @@ import { parseWebSearchParams, stripSearchArtifacts } from '../utils/web-search.
 import logger from '../utils/logger.js';
 import { serverConfig } from '../config/server.js';
 import { assertCapability, getProvider, resolveProviderId } from '../providers/index.js';
-import { bindRequestAbortSignal, booleanFlagInput, optionalNumberInput } from './ai/utils.js';
+import {
+  bindRequestAbortSignal,
+  booleanFlagInput,
+  handleAbortedOrNext,
+  optionalNumberInput,
+} from './ai/utils.js';
 
 const router = express.Router();
 export const MAX_AGENT_PROMPT_CHARS = 200000;
@@ -122,11 +127,7 @@ router.post('/chat', async (req, res, next) => {
     const text = stripSearchArtifacts(rawText);
     res.json({ text, raw: normalizedDataRes });
   } catch (err) {
-    if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
-    if (controller.signal.aborted && !res.headersSent) {
-      return res.status(499).json({ error: 'Client Closed Request' });
-    }
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
