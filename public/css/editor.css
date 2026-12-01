@@ -459,6 +459,10 @@
   animation: picker-appear 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.model-picker-sheet-handle {
+  display: none;
+}
+
 @keyframes picker-appear {
   from {
     opacity: 0;
@@ -1084,6 +1088,48 @@
     height: 92vh;
     max-height: 92vh;
     padding: 16px;
+  }
+
+  .model-picker-dropdown {
+    top: auto !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    max-height: 82vh !important;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    padding-bottom: var(--safe-area-inset-bottom, 0px);
+    animation: modalIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @supports (max-height: 82dvh) {
+    .model-picker-dropdown {
+      max-height: 82dvh !important;
+    }
+  }
+
+  .model-picker-sheet-handle {
+    display: block;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--glass-border-strong);
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+  }
+
+  .model-picker-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .model-picker-item {
+    min-height: 48px;
+    padding: 10px 12px;
+  }
+
+  .model-picker-item-id {
+    max-width: 95px;
   }
 }
 

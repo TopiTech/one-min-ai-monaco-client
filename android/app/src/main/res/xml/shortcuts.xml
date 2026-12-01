@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="com.topitech.oneminai.ACTION_OPEN_VIEW"
+            android:targetPackage="com.topitech.oneminai"
+            android:targetClass="com.topitech.oneminai.MainActivity">
+            <extra android:name="target_view" android:value="chat" />
+            <extra android:name="new_chat" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="media_studio"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_image_short"
+        android:shortcutLongLabel="@string/shortcut_image_long">
+        <intent
+            android:action="com.topitech.oneminai.ACTION_OPEN_VIEW"
+            android:targetPackage="com.topitech.oneminai"
+            android:targetClass="com.topitech.oneminai.MainActivity">
+            <extra android:name="target_view" android:value="image" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="com.topitech.oneminai.ACTION_OPEN_VIEW"
+            android:targetPackage="com.topitech.oneminai"
+            android:targetClass="com.topitech.oneminai.MainActivity">
+            <extra android:name="target_view" android:value="settings" />
+        </intent>
+    </shortcut>
+</shortcuts>

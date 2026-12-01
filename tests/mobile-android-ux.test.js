@@ -1,0 +1,191 @@
+import fs from 'node:fs/promises';
+import { jest } from '@jest/globals';
+
+describe('Mobile UI/UX & Android Native Bridge', () => {
+  describe('android-bridge.js', () => {
+    const prevWindow = global.window;
+    const prevDocument = global.document;
+    const prevNavigator = global.navigator;
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      jest.resetModules();
+      if (prevWindow === undefined) delete global.window;
+      else global.window = prevWindow;
+      if (prevDocument === undefined) delete global.document;
+      else global.document = prevDocument;
+      if (prevNavigator === undefined) delete global.navigator;
+      else global.navigator = prevNavigator;
+    });
+
+    function setupMockEnv(bridgeOverrides = {}) {
+      const styleMap = new Map();
+      const classSet = new Set();
+      const docListeners = new Map();
+
+      global.document = {
+        documentElement: {
+          dataset: { platform: 'android' },
+          style: {
+            setProperty: (k, v) => styleMap.set(k, v),
+            getPropertyValue: (k) => styleMap.get(k) || '',
+          },
+          classList: {
+            toggle: (name, force) => {
+              const next = force === undefined ? !classSet.has(name) : Boolean(force);
+              if (next) classSet.add(name);
+              else classSet.delete(name);
+              return next;
+            },
+            contains: (name) => classSet.has(name),
+          },
+        },
+        body: { appendChild: jest.fn() },
+        head: { contains: () => false, appendChild: jest.fn() },
+        querySelector: () => null,
+        getElementById: () => null,
+        createElement: () => ({
+          setAttribute: jest.fn(),
+          appendChild: jest.fn(),
+          addEventListener: jest.fn(),
+          classList: { add: jest.fn(), remove: jest.fn(), contains: () => false },
+          style: {},
+          sheet: null,
+        }),
+        addEventListener: (type, fn) => {
+          docListeners.set(type, fn);
+        },
+      };
+
+      const bridge = {
+        getAppInfo: jest.fn(() =>
+          JSON.stringify({
+            platform: 'android',
+            versionName: '1.0',
+            insetsTop: 24,
+            insetsBottom: 16,
+            insetsLeft: 0,
+            insetsRight: 0,
+            imeOpen: false,
+          }),
+        ),
+        setSystemTheme: jest.fn(),
+        hapticFeedback: jest.fn(),
+        copyToClipboard: jest.fn(() => true),
+        shareText: jest.fn(() => true),
+        saveMediaBase64: jest.fn(() =>
+          JSON.stringify({ ok: true, fileName: 'out.png', location: 'Pictures/1min AI/out.png' }),
+        ),
+        shareMediaBase64: jest.fn(() => JSON.stringify({ ok: true })),
+        consumePendingAction: jest.fn(() => ''),
+        readSharedFileChunk: jest.fn(() => ''),
+        releaseSharedFile: jest.fn(),
+        ...bridgeOverrides,
+      };
+
+      global.window = {
+        OneMinAndroid: bridge,
+        innerWidth: 390,
+        innerHeight: 844,
+        addEventListener: jest.fn(),
+      };
+
+      return { styleMap, classSet, bridge };
+    }
+
+    test('applies Android safe-area insets and IME state and routes back handler', async () => {
+      const { styleMap, classSet } = setupMockEnv();
+      const { initAndroidIntegration } = await import('../public/js/android-bridge.js');
+
+      const onBackRequest = jest.fn(() => true);
+      initAndroidIntegration({ onBackRequest });
+
+      expect(styleMap.get('--android-inset-top')).toBe('24px');
+      expect(styleMap.get('--android-inset-bottom')).toBe('16px');
+      expect(classSet.has('ime-open')).toBe(false);
+
+      global.window.__updateAndroidInsets(32, 0, 0, 0, true);
+      expect(styleMap.get('--android-inset-top')).toBe('32px');
+      expect(styleMap.get('--android-inset-bottom')).toBe('0px');
+      expect(classSet.has('ime-open')).toBe(true);
+
+      expect(global.window.__handleAndroidBack()).toBe(true);
+      expect(onBackRequest).toHaveBeenCalledTimes(1);
+    });
+
+    test('consumes pending Android share action with text and chunked files', async () => {
+      const rawBytes = Buffer.from('hello-shared-image');
+      const chunkB64 = rawBytes.toString('base64');
+      const { bridge } = setupMockEnv({
+        consumePendingAction: jest.fn(() =>
+          JSON.stringify({
+            view: 'chat',
+            shareText: 'https://example.com/article',
+            shareSubject: 'Example Article',
+            shareFiles: [{ id: 'f-1', name: 'photo.png', mimeType: 'image/png', size: rawBytes.length }],
+          }),
+        ),
+        readSharedFileChunk: jest.fn((id, offset) => (offset === 0 ? chunkB64 : '')),
+      });
+
+      const { initAndroidIntegration } = await import('../public/js/android-bridge.js');
+      const onAction = jest.fn();
+      initAndroidIntegration({ onAction });
+
+      expect(onAction).toHaveBeenCalledTimes(1);
+      const action = onAction.mock.calls[0][0];
+      expect(action.view).toBe('chat');
+      expect(action.shareText).toBe('https://example.com/article');
+      expect(action.shareSubject).toBe('Example Article');
+      expect(action.files).toHaveLength(1);
+      expect(action.files[0].name).toBe('photo.png');
+      expect(action.files[0].type).toBe('image/png');
+      expect(bridge.releaseSharedFile).toHaveBeenCalledWith('f-1');
+    });
+
+    test('copyTextSmart and shareTextSmart delegate to OneMinAndroid bridge', async () => {
+      const { bridge } = setupMockEnv();
+      const { copyTextSmart, shareTextSmart } = await import('../public/js/android-bridge.js');
+
+      expect(await copyTextSmart('sample text')).toBe(true);
+      expect(bridge.copyToClipboard).toHaveBeenCalledWith('sample text');
+      expect(bridge.hapticFeedback).toHaveBeenCalledWith('light');
+
+      expect(await shareTextSmart('AI Reply', 'Hello world')).toBe(true);
+      expect(bridge.shareText).toHaveBeenCalledWith('AI Reply', 'Hello world');
+    });
+  });
+
+  describe('Android Manifest, Shortcuts, and Responsive HTML', () => {
+    test('AndroidManifest configures adjustResize, SEND/SEND_MULTIPLE filters, and app shortcuts', async () => {
+      const [manifest, shortcuts, strings] = await Promise.all([
+        fs.readFile(new URL('../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8'),
+        fs.readFile(new URL('../android/app/src/main/res/xml/shortcuts.xml', import.meta.url), 'utf8'),
+        fs.readFile(new URL('../android/app/src/main/res/values/strings.xml', import.meta.url), 'utf8'),
+      ]);
+
+      expect(manifest).toContain('android:windowSoftInputMode="adjustResize"');
+      expect(manifest).toContain('android.intent.action.SEND');
+      expect(manifest).toContain('android.intent.action.SEND_MULTIPLE');
+      expect(manifest).toContain('android.app.shortcuts');
+      expect(shortcuts).toContain('shortcutId="new_chat"');
+      expect(shortcuts).toContain('shortcutId="media_studio"');
+      expect(shortcuts).toContain('shortcutId="settings"');
+      expect(strings).toContain('shortcut_new_chat_short');
+    });
+
+    test('index.html exposes mobile drawers, tabs, lightbox, and Android info box without inline styles', async () => {
+      const html = await fs.readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+      expect(html).toContain('id="topbarThemeToggle"');
+      expect(html).toContain('id="chatDrawerOpenBtn"');
+      expect(html).toContain('id="chatSideCard"');
+      expect(html).toContain('id="chatHistoryList"');
+      expect(html).toContain('id="chatEmptyState"');
+      expect(html).toContain('id="studioMobilePaneTabs"');
+      expect(html).toContain('id="mobileIdeTabs"');
+      expect(html).toContain('id="mediaLightboxModal"');
+      expect(html).toContain('id="androidAppInfoBox"');
+      expect(html).not.toMatch(/\sstyle="[^"]*"/);
+    });
+  });
+});

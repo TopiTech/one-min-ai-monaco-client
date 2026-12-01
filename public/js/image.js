@@ -8,6 +8,7 @@ import { getAllImageModels, getAllVideoModels } from './model-picker.js';
 import { getActiveProvider } from './settings.js';
 import { t } from './i18n.js';
 import { toast } from './toast.js';
+import { saveMediaSmart, shareMediaSmart, triggerHaptic } from './android-bridge.js';
 
 const MAX_CARDS = 50;
 const MAX_REFERENCE_IMAGES = 4;
@@ -769,6 +770,132 @@ export function createImageManager(dom, options = {}) {
   syncImageFeatureVisibility();
   initReferenceImageControls();
 
+  function syncStudioResultsIndicators({ switchToResultsOnMobile = false } = {}) {
+    if (typeof document === 'undefined') return;
+    const gallery = dom.imageGallery;
+    const badge = document.getElementById('studioResultsCountBadge');
+    const count = gallery?.querySelectorAll?.('.imageCard:not(.job-polling-card)')?.length || 0;
+    if (badge) {
+      badge.textContent = String(count);
+      badge.classList?.toggle('u-hidden', count === 0);
+    }
+    if (switchToResultsOnMobile && typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setStudioMobilePane('results');
+    }
+  }
+
+  function setStudioMobilePane(pane) {
+    if (typeof document === 'undefined') return;
+    const section = document.getElementById('image');
+    if (!section) return;
+    const normalized = pane === 'results' ? 'results' : 'controls';
+    section.dataset.mobileStudioPane = normalized;
+    const tabs = document.querySelectorAll('#studioMobilePaneTabs [data-studio-pane]');
+    tabs?.forEach?.((tab) => {
+      const active = tab.dataset.studioPane === normalized;
+      tab.classList?.toggle('active', active);
+      tab.setAttribute?.('aria-selected', String(active));
+    });
+  }
+
+  function openMediaLightbox({ url, isVideo = false, rawSource = '' }) {
+    if (typeof document === 'undefined') return;
+    const modal = document.getElementById('mediaLightboxModal');
+    const imgEl = document.getElementById('mediaLightboxImage');
+    const vidEl = document.getElementById('mediaLightboxVideo');
+    const editBtn = document.getElementById('lightboxEditBtn');
+    const shareBtn = document.getElementById('lightboxShareBtn');
+    const saveBtn = document.getElementById('lightboxSaveBtn');
+    const closeBtn = document.getElementById('lightboxCloseBtn');
+    if (!modal || !imgEl || !vidEl) return;
+
+    if (isVideo) {
+      imgEl.classList?.add('u-hidden');
+      imgEl.removeAttribute('src');
+      vidEl.classList?.remove('u-hidden');
+      vidEl.src = url;
+    } else {
+      vidEl.classList?.add('u-hidden');
+      vidEl.pause?.();
+      vidEl.removeAttribute('src');
+      imgEl.classList?.remove('u-hidden');
+      imgEl.src = url;
+    }
+
+    if (editBtn) {
+      editBtn.classList?.toggle('u-hidden', isVideo || !rawSource);
+      editBtn.onclick = () => {
+        if (dom.editorImageUrl) {
+          dom.editorImageUrl.value = rawSource;
+          updateEditorImagePreview(rawSource);
+        }
+        closeMediaLightbox();
+        setStudioMobilePane('controls');
+      };
+    }
+    if (saveBtn) {
+      saveBtn.onclick = () => saveMediaSmart(url);
+    }
+    if (shareBtn) {
+      shareBtn.onclick = () => shareMediaSmart(url);
+    }
+    if (closeBtn) {
+      closeBtn.onclick = closeMediaLightbox;
+    }
+    modal.onclick = (e) => {
+      if (e.target === modal) closeMediaLightbox();
+    };
+    modal.classList?.remove('u-hidden');
+  }
+
+  function closeMediaLightbox() {
+    if (typeof document === 'undefined') return;
+    const modal = document.getElementById('mediaLightboxModal');
+    const vidEl = document.getElementById('mediaLightboxVideo');
+    if (vidEl) {
+      vidEl.pause?.();
+      vidEl.removeAttribute('src');
+    }
+    modal?.classList?.add('u-hidden');
+  }
+
+  function appendCardActions(card, { url, isVideo = false, rawSource = '' }) {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+    const row = document.createElement('div');
+    row.className = 'image-card-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ghost small image-card-action-btn';
+    saveBtn.textContent = t('btn_save_media');
+    saveBtn.onclick = () => saveMediaSmart(url);
+    row.appendChild(saveBtn);
+
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'ghost small image-card-action-btn';
+    shareBtn.textContent = t('btn_share');
+    shareBtn.onclick = () => shareMediaSmart(url);
+    row.appendChild(shareBtn);
+
+    if (!isVideo && rawSource) {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'ghost small image-card-action-btn';
+      editBtn.textContent = t('btn_use_for_edit');
+      editBtn.onclick = () => {
+        if (dom.editorImageUrl) {
+          dom.editorImageUrl.value = rawSource;
+          updateEditorImagePreview(rawSource);
+        }
+        setStudioMobilePane('controls');
+      };
+      row.appendChild(editBtn);
+    }
+
+    card.appendChild(row);
+  }
+
   function renderVideos(data) {
     const urls = extractImages(data);
     const gallery = dom.imageGallery;
@@ -801,6 +928,10 @@ export function createImageManager(dom, options = {}) {
       link.textContent = rawUrl.length > 36 ? rawUrl.slice(0, 33) + '...' : rawUrl;
       link.title = rawUrl;
       link.className = 'image-card-link';
+      link.onclick = (e) => {
+        e.preventDefault();
+        openMediaLightbox({ url: proxied, isVideo: true, rawSource: rawUrl });
+      };
       infoRow.appendChild(link);
 
       const modelName = document.getElementById('videoModelLabel')?.textContent?.trim() || 'Video AI';
@@ -810,10 +941,13 @@ export function createImageManager(dom, options = {}) {
       infoRow.appendChild(badge);
 
       card.appendChild(infoRow);
+      appendCardActions(card, { url: proxied, isVideo: true, rawSource: rawUrl });
       gallery.prepend(card);
     }
 
     pruneImageGallery();
+    triggerHaptic('confirm');
+    syncStudioResultsIndicators({ switchToResultsOnMobile: true });
   }
 
   /**
@@ -834,6 +968,10 @@ export function createImageManager(dom, options = {}) {
       cell.target = '_blank';
       cell.rel = 'noopener noreferrer';
       cell.title = label;
+      cell.onclick = (e) => {
+        e.preventDefault();
+        openMediaLightbox({ url, isVideo: false, rawSource: label });
+      };
 
       const imgEl = document.createElement('img');
       imgEl.dataset.src = url;
@@ -999,7 +1137,8 @@ export function createImageManager(dom, options = {}) {
           imgEl.alt = t('img_generated');
           imgEl.loading = 'lazy';
           imgEl.decoding = 'async';
-          imgEl.classList.add('lazy-image');
+          imgEl.classList.add('lazy-image', 'is-previewable');
+          imgEl.onclick = () => openMediaLightbox({ url, isVideo: false, rawSource: img });
           imgEl.onerror = function () {
             this.classList.add('is-error-hidden');
             const errorSpan = document.createElement('span');
@@ -1021,6 +1160,10 @@ export function createImageManager(dom, options = {}) {
         link.textContent = img.length > 30 ? img.slice(0, 27) + '...' : img;
         link.title = img;
         link.className = 'image-card-link';
+        link.onclick = (e) => {
+          e.preventDefault();
+          openMediaLightbox({ url, isVideo: false, rawSource: img });
+        };
         infoRow.appendChild(link);
 
         if (sourceImageUrl) {
@@ -1032,6 +1175,7 @@ export function createImageManager(dom, options = {}) {
         }
 
         card.appendChild(infoRow);
+        appendCardActions(card, { url, isVideo: false, rawSource: img });
         gallery.prepend(card);
       }
     }
@@ -1047,6 +1191,12 @@ export function createImageManager(dom, options = {}) {
     });
 
     pruneImageGallery();
+    if (pending.length > 0) {
+      triggerHaptic('confirm');
+      syncStudioResultsIndicators({ switchToResultsOnMobile: true });
+    } else {
+      syncStudioResultsIndicators();
+    }
   }
 
   async function pollJobUntilComplete({ provider, kind, jobId }) {
@@ -1454,6 +1604,8 @@ export function createImageManager(dom, options = {}) {
     generateImage,
     generateVideo,
     setMediaMode,
+    setStudioMobilePane,
+    closeMediaLightbox,
     performAssetUpload,
     updateEditorImagePreview,
     clearImage,

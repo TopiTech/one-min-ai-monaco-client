@@ -134,17 +134,29 @@ const TOAST_CSS = `
     }
   }
 
-  @media (max-width: 480px) {
+  @media (max-width: 768px) {
     #toast-container {
-      top: auto;
-      bottom: 80px;
-      right: 10px;
-      left: 10px;
+      top: calc(12px + var(--safe-area-inset-top, 0px));
+      right: 12px;
+      left: 12px;
     }
-    
+
     .toast {
       min-width: auto;
       max-width: none;
+    }
+  }
+
+  @media (max-width: 480px) {
+    #toast-container {
+      top: auto;
+      bottom: calc(var(--bottom-nav-height, 64px) + 12px + var(--safe-area-inset-bottom, 0px));
+      right: 10px;
+      left: 10px;
+    }
+
+    html.ime-open #toast-container {
+      bottom: 12px;
     }
   }
 `;

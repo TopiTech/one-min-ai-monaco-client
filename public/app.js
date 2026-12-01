@@ -10,7 +10,10 @@ import {
   getAllCodeModels,
   getAllImageModels,
   setCreditSavingMode,
+  isModelPickerOpen,
+  closeModelPicker,
 } from './js/model-picker.js';
+import { initAndroidIntegration, triggerHaptic } from './js/android-bridge.js';
 import { api } from './js/api.js';
 import { parseXMLTags } from './js/utils.js';
 import { initTheme, toggleTheme as toggleThemeFn } from './js/theme.js';
@@ -35,13 +38,17 @@ const IS_ANDROID = document.documentElement.dataset.platform === 'android';
 // Initialize i18n first
 await initI18n();
 
+function getNavTitle(navBtn) {
+  return navBtn?.querySelector?.('.nav-label-full')?.textContent?.trim() || navBtn?.textContent?.trim() || '';
+}
+
 const langSelector = $('langSelector');
 if (langSelector) {
   langSelector.addEventListener('change', async () => {
     await setLanguage(langSelector.value);
     const activeNav = document.querySelector('.nav.active');
     if (activeNav && $('viewTitle')) {
-      $('viewTitle').textContent = activeNav.textContent.trim();
+      $('viewTitle').textContent = getNavTitle(activeNav);
     }
   });
 }
@@ -143,6 +150,7 @@ if (document.readyState === 'loading') {
       initTheme();
       $('themeToggle')?.addEventListener('click', toggleTheme);
       $('mobileThemeToggle')?.addEventListener('click', toggleTheme);
+      $('topbarThemeToggle')?.addEventListener('click', toggleTheme);
       bootstrapSettings();
     },
     { once: true },
@@ -151,28 +159,56 @@ if (document.readyState === 'loading') {
   initTheme();
   $('themeToggle')?.addEventListener('click', toggleTheme);
   $('mobileThemeToggle')?.addEventListener('click', toggleTheme);
+  $('topbarThemeToggle')?.addEventListener('click', toggleTheme);
   bootstrapSettings();
 }
 
 // navigation
 const navBtns = document.querySelectorAll('.nav');
 const views = document.querySelectorAll('.view');
+
+function closeChatDrawer() {
+  $('chatSideCard')?.classList.remove('is-open');
+  $('chatDrawerBackdrop')?.classList.add('u-hidden');
+  $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+function openChatDrawer() {
+  $('chatSideCard')?.classList.add('is-open');
+  $('chatDrawerBackdrop')?.classList.remove('u-hidden');
+  $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'true');
+}
+
+function switchView(viewName) {
+  if (viewName === 'coding' && IS_ANDROID) return;
+  const targetView = $(viewName);
+  const targetNav = document.querySelector(`.nav[data-view="${viewName}"]`);
+  if (!targetView || !targetNav) return;
+  closeChatDrawer();
+  navBtns.forEach((x) => x.classList.remove('active'));
+  views.forEach((x) => x.classList.remove('active'));
+  targetNav.classList.add('active');
+  targetView.classList.add('active');
+  if ($('viewTitle')) {
+    $('viewTitle').textContent = getNavTitle(targetNav);
+  }
+  triggerHaptic('light');
+  if (viewName === 'coding' && !IS_ANDROID) setTimeout(() => editorManager.layout(), 100);
+}
+
 for (const btn of navBtns) {
   btn.addEventListener('click', () => {
-    navBtns.forEach((x) => x.classList.remove('active'));
-    views.forEach((x) => x.classList.remove('active'));
-    btn.classList.add('active');
-    $(btn.dataset.view).classList.add('active');
-    $('viewTitle').textContent = btn.textContent.trim();
-    if (btn.dataset.view === 'coding' && !IS_ANDROID) setTimeout(() => editorManager.layout(), 100);
+    switchView(btn.dataset.view);
   });
 }
 
-$('healthBtn').onclick = async () => {
-  const btn = $('healthBtn');
-  const originalText = btn.textContent;
-  btn.textContent = 'Checking...';
-  btn.disabled = true;
+async function runHealthCheck(triggerBtn) {
+  const btn = triggerBtn || $('healthBtn');
+  const originalText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.textContent = 'Checking...';
+    btn.disabled = true;
+  }
   try {
     const data = await api('/api/health');
     const activeProvider = getActiveProvider();
@@ -187,10 +223,18 @@ $('healthBtn').onclick = async () => {
   } catch (e) {
     toast.error(t('health_check_failed_detail', { error: e.message }));
   } finally {
-    btn.textContent = originalText;
-    btn.disabled = false;
+    if (btn) {
+      btn.textContent = originalText;
+      btn.disabled = false;
+    }
   }
-};
+}
+
+$('healthBtn').onclick = () => runHealthCheck($('healthBtn'));
+$('settingsHealthBtn')?.addEventListener('click', () => runHealthCheck($('settingsHealthBtn')));
+$('androidDiagnosticsHealthBtn')?.addEventListener('click', () =>
+  runHealthCheck($('androidDiagnosticsHealthBtn')),
+);
 
 // Initialize managers
 const chatState = createChatState();
@@ -199,16 +243,26 @@ const editorState = createEditorState();
 
 const chatManager = createChatManager(dom, { chat: chatState });
 chatManager.initCharCounter();
+chatManager.initSessionHistory();
 const imageManager = createImageManager(dom);
 const editorManager = createEditorManager(editorState);
 
 // Create tab and inline-chat managers
 const tabManager = createEditorTabManager(editorState, editorManager, dom, { setStatus });
 const inlineChatManager = createInlineChatManager(editorState, editorManager, dom);
-const explorerManager = createExplorerManager(dom, (filePath) => tabManager.openFile(filePath), {
-  onDeletePath: (deletedPath) => tabManager.handlePathDeleted(deletedPath),
-  onRenamePath: (oldPath, newPath) => tabManager.handlePathRenamed(oldPath, newPath),
-});
+const explorerManager = createExplorerManager(
+  dom,
+  (filePath) => {
+    tabManager.openFile(filePath);
+    if (!IS_ANDROID && window.innerWidth <= 768) {
+      setMobileIdePane('editor');
+    }
+  },
+  {
+    onDeletePath: (deletedPath) => tabManager.handlePathDeleted(deletedPath),
+    onRenamePath: (oldPath, newPath) => tabManager.handlePathRenamed(oldPath, newPath),
+  },
+);
 
 window.addEventListener('beforeunload', (e) => {
   if (editorManager.isAnyDirty && editorManager.isAnyDirty()) {
@@ -279,30 +333,171 @@ if (dom.attachImageBtn) {
   dom.attachImageBtn.onclick = () => dom.chatImageInput.click();
 }
 
+function appendFilesToChatAttachments(files) {
+  if (!Array.isArray(files) || files.length === 0) return;
+  for (const file of files) {
+    const isImage = file.type?.startsWith?.('image/');
+    const previewUrl = isImage ? URL.createObjectURL(file) : null;
+    state.chat.attachments.push({
+      file,
+      previewUrl,
+      assetKey: null,
+      assetUrl: null,
+      uploading: false,
+      type: isImage ? 'image' : 'file',
+    });
+  }
+  chatManager.updateAttachmentPreview();
+}
+
 // File input change
 if (dom.chatImageInput) {
   dom.chatImageInput.onchange = async (e) => {
     const files = Array.from(e.target.files);
     if (files.length === 0) return;
-
-    for (const file of files) {
-      const isImage = file.type.startsWith('image/');
-      const previewUrl = isImage ? URL.createObjectURL(file) : null;
-      const att = {
-        file,
-        previewUrl,
-        assetKey: null,
-        assetUrl: null,
-        uploading: false,
-        type: isImage ? 'image' : 'file',
-      };
-      state.chat.attachments.push(att);
-    }
-
-    chatManager.updateAttachmentPreview();
+    appendFilesToChatAttachments(files);
     e.target.value = '';
   };
 }
+
+// Mobile Chat & Studio & IDE UX controls
+function syncQuickWebSearchBtn() {
+  const quickBtn = $('quickWebSearchBtn');
+  const ws = $('webSearch');
+  if (!quickBtn || !ws) return;
+  quickBtn.classList.toggle('is-active', Boolean(ws.checked));
+  quickBtn.setAttribute('aria-pressed', String(Boolean(ws.checked)));
+  quickBtn.disabled = Boolean(ws.disabled);
+}
+
+$('quickWebSearchBtn')?.addEventListener('click', () => {
+  const ws = $('webSearch');
+  if (!ws || ws.disabled) return;
+  ws.checked = !ws.checked;
+  ws.dispatchEvent(new Event('change'));
+  syncQuickWebSearchBtn();
+  triggerHaptic('light');
+});
+
+$('webSearch')?.addEventListener('change', syncQuickWebSearchBtn);
+window.addEventListener('provider-changed', () => setTimeout(syncQuickWebSearchBtn, 0));
+syncQuickWebSearchBtn();
+
+$('newChatBtn')?.addEventListener('click', () => {
+  chatManager.startNewChat();
+  dom.chatPrompt?.focus();
+});
+
+$('newChatSideBtn')?.addEventListener('click', () => {
+  chatManager.startNewChat();
+  closeChatDrawer();
+  dom.chatPrompt?.focus();
+});
+
+$('chatDrawerOpenBtn')?.addEventListener('click', openChatDrawer);
+$('chatDrawerCloseBtn')?.addEventListener('click', closeChatDrawer);
+$('chatDrawerBackdrop')?.addEventListener('click', closeChatDrawer);
+window.addEventListener('chat-session-selected', () => {
+  closeChatDrawer();
+});
+
+$('chatGoToSettingsBtn')?.addEventListener('click', () => {
+  switchView('settings');
+});
+
+document.querySelectorAll('.chat-starter-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    if (!dom.chatPrompt) return;
+    const text = chip.textContent?.trim() || '';
+    dom.chatPrompt.value = text;
+    dom.chatPrompt.dispatchEvent(new Event('input'));
+    dom.chatPrompt.focus();
+  });
+});
+
+document.querySelectorAll('#studioMobilePaneTabs [data-studio-pane]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    imageManager.setStudioMobilePane(tab.dataset.studioPane);
+  });
+});
+
+function setMobileIdePane(pane) {
+  const codingSection = $('coding');
+  if (!codingSection) return;
+  const normalized = pane === 'files' || pane === 'agent' ? pane : 'editor';
+  codingSection.dataset.mobileIdePane = normalized;
+  document.querySelectorAll('#mobileIdeTabs [data-ide-pane]').forEach((tab) => {
+    const active = tab.dataset.idePane === normalized;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+  });
+  if (normalized === 'editor' && !IS_ANDROID) {
+    setTimeout(() => editorManager.layout(), 80);
+  }
+}
+
+document.querySelectorAll('#mobileIdeTabs [data-ide-pane]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    setMobileIdePane(tab.dataset.idePane);
+  });
+});
+
+initAndroidIntegration({
+  onAction: (action) => {
+    if (!action) return;
+    if (action.newChat) {
+      chatManager.startNewChat();
+    }
+    if (action.view) {
+      switchView(action.view);
+    } else if (action.shareText || (action.files && action.files.length > 0)) {
+      switchView('chat');
+    }
+    if (action.shareText && dom.chatPrompt) {
+      const prefix = action.shareSubject ? `${action.shareSubject}\n` : '';
+      const existing = dom.chatPrompt.value.trim();
+      const incoming = `${prefix}${action.shareText}`.trim();
+      dom.chatPrompt.value = existing ? `${existing}\n\n${incoming}` : incoming;
+      dom.chatPrompt.dispatchEvent(new Event('input'));
+      toast.info(t('android_shared_received'));
+    }
+    if (action.files && action.files.length > 0) {
+      appendFilesToChatAttachments(action.files);
+      toast.info(t('android_shared_files_attached', { count: action.files.length }));
+    }
+  },
+  onBackRequest: () => {
+    const lightbox = $('mediaLightboxModal');
+    if (lightbox && !lightbox.classList.contains('u-hidden')) {
+      imageManager.closeMediaLightbox();
+      return true;
+    }
+    if (isModelPickerOpen()) {
+      closeModelPicker();
+      return true;
+    }
+    if ($('chatSideCard')?.classList.contains('is-open')) {
+      closeChatDrawer();
+      return true;
+    }
+    const folderModal = $('folderPickerModal');
+    if (folderModal && !folderModal.classList.contains('u-hidden')) {
+      closeFolderPicker();
+      return true;
+    }
+    const diffModal = $('diffModal');
+    if (diffModal && !diffModal.classList.contains('u-hidden')) {
+      $('diffCancel')?.click();
+      return true;
+    }
+    const activeView = document.querySelector('.view.active')?.id;
+    if (activeView && activeView !== 'chat') {
+      switchView('chat');
+      return true;
+    }
+    return false;
+  },
+});
 
 // Check health on startup
 async function checkHealth() {
@@ -1107,6 +1302,7 @@ function initCreditSavingMode() {
     if (toggle) toggle.checked = state.creditSaving;
     if (mobileToggle) mobileToggle.checked = state.creditSaving;
     applyCreditSavingMode();
+    syncQuickWebSearchBtn();
   };
 
   if (toggle) toggle.onchange = handleChange;

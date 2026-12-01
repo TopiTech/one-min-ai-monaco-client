@@ -589,34 +589,50 @@ function openModelPicker(btn, type) {
 
   dropdown.style.display = 'flex';
 
-  const rect = btn.getBoundingClientRect();
-  const dropH = dropdown.offsetHeight || 480;
-  const dropW = Math.max(rect.width, 360);
-  const viewportH = window.innerHeight;
-  const spaceBelow = viewportH - rect.bottom - 8;
-  const spaceAbove = rect.top - 8;
-
-  let topPx;
-  let maxHeightPx;
-  if (spaceBelow >= Math.min(dropH, 240) || spaceBelow >= spaceAbove) {
-    topPx = rect.bottom + 6;
-    maxHeightPx = Math.max(spaceBelow - 4, 120);
-  } else {
-    const availH = Math.max(spaceAbove - 4, 120);
-    maxHeightPx = availH;
-    topPx = Math.max(8, rect.top - Math.min(dropH, availH) - 6);
+  const viewportW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
+  const isMobileSheet = viewportW <= 640;
+  const backdrop = document.getElementById('modelPickerBackdrop');
+  if (backdrop?.classList) {
+    backdrop.classList.toggle('u-hidden', !isMobileSheet);
   }
 
-  const leftPx = Math.max(8, Math.min(rect.left, window.innerWidth - dropW - 8));
+  if (isMobileSheet) {
+    dropdown.style.top = '';
+    dropdown.style.left = '';
+    dropdown.style.width = '';
+    dropdown.style.maxHeight = '';
+  } else {
+    const rect = btn.getBoundingClientRect();
+    const dropH = dropdown.offsetHeight || 480;
+    const dropW = Math.min(Math.max(rect.width, 360), Math.max(260, viewportW - 16));
+    const viewportH = window.innerHeight;
+    const spaceBelow = viewportH - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
 
-  // Apply calculated positions directly to avoid layout shift
-  dropdown.style.top = `${topPx}px`;
-  dropdown.style.left = `${leftPx}px`;
-  dropdown.style.width = `${dropW}px`;
-  dropdown.style.maxHeight = `${maxHeightPx}px`;
+    let topPx;
+    let maxHeightPx;
+    if (spaceBelow >= Math.min(dropH, 240) || spaceBelow >= spaceAbove) {
+      topPx = rect.bottom + 6;
+      maxHeightPx = Math.max(spaceBelow - 4, 120);
+    } else {
+      const availH = Math.max(spaceAbove - 4, 120);
+      maxHeightPx = availH;
+      topPx = Math.max(8, rect.top - Math.min(dropH, availH) - 6);
+    }
+
+    const leftPx = Math.max(8, Math.min(rect.left, viewportW - dropW - 8));
+
+    // Apply calculated positions directly to avoid layout shift
+    dropdown.style.top = `${topPx}px`;
+    dropdown.style.left = `${leftPx}px`;
+    dropdown.style.width = `${dropW}px`;
+    dropdown.style.maxHeight = `${maxHeightPx}px`;
+  }
   dropdown.style.visibility = '';
 
-  search.focus();
+  if (!isMobileSheet) {
+    search.focus();
+  }
 
   // Attach search handler (removed on close)
   if (_searchHandler) {
@@ -673,12 +689,21 @@ function closePicker(e) {
   }
 }
 
-function closeModelPicker() {
+export function isModelPickerOpen() {
+  const dropdown = typeof document !== 'undefined' ? document.getElementById('modelPickerDropdown') : null;
+  return Boolean(dropdown && !dropdown.classList?.contains?.('u-hidden') && _activePickerType);
+}
+
+export function closeModelPicker() {
   if (_outsideClickTimer !== null) {
     clearTimeout(_outsideClickTimer);
     _outsideClickTimer = null;
   }
   document.removeEventListener('click', closePicker);
+  const backdrop = document.getElementById('modelPickerBackdrop');
+  if (backdrop?.classList) {
+    backdrop.classList.add('u-hidden');
+  }
   const dropdown = document.getElementById('modelPickerDropdown');
   const search = document.getElementById('modelPickerSearch');
   if (dropdown) {
@@ -758,6 +783,12 @@ export function initModelPickers() {
   if (refreshBtn && refreshBtn.dataset?.refreshBound !== 'true') {
     if (refreshBtn.dataset) refreshBtn.dataset.refreshBound = 'true';
     refreshBtn.addEventListener('click', handleModelRefreshClick);
+  }
+
+  const backdrop = document.getElementById('modelPickerBackdrop');
+  if (backdrop && backdrop.dataset?.pickerBound !== 'true') {
+    if (backdrop.dataset) backdrop.dataset.pickerBound = 'true';
+    backdrop.addEventListener('click', closeModelPicker);
   }
 
   document.querySelectorAll('.model-picker-btn').forEach((btn) => {

@@ -55,6 +55,7 @@
     </div>
 
     <!-- Model Picker Dropdown (shared, fixed positioned) -->
+    <div id="modelPickerBackdrop" class="mobile-sheet-backdrop u-hidden" aria-hidden="true"></div>
     <div
       id="modelPickerDropdown"
       class="model-picker-dropdown u-hidden"
@@ -63,6 +64,7 @@
       aria-label="モデル選択"
       data-i18n-aria="model_select"
     >
+      <div class="model-picker-sheet-handle" aria-hidden="true"></div>
       <div class="model-picker-search-row">
         <input
           id="modelPickerSearch"
@@ -184,7 +186,8 @@
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
             </svg>
-            <span data-i18n="nav_chat">通常チャット</span>
+            <span class="nav-label-full" data-i18n="nav_chat">通常チャット</span>
+            <span class="nav-label-short" data-i18n="nav_chat_short">チャット</span>
           </button>
           <button
             type="button"
@@ -200,7 +203,8 @@
               <circle cx="8.5" cy="8.5" r="1.5"></circle>
               <polyline points="21 15 16 10 5 21"></polyline>
             </svg>
-            <span data-i18n="nav_image">画像生成 / テキスト編集</span>
+            <span class="nav-label-full" data-i18n="nav_image">画像生成 / テキスト編集</span>
+            <span class="nav-label-short" data-i18n="nav_image_short">画像・動画</span>
           </button>
           <button
             type="button"
@@ -215,7 +219,8 @@
               <polyline points="16 18 22 12 16 6"></polyline>
               <polyline points="8 6 2 12 8 18"></polyline>
             </svg>
-            <span data-i18n="nav_coding">コーディング</span>
+            <span class="nav-label-full" data-i18n="nav_coding">コーディング</span>
+            <span class="nav-label-short" data-i18n="nav_coding_short">コード</span>
           </button>
           <button
             type="button"
@@ -232,7 +237,8 @@
                 d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h.09a1.65 1.65 0 0 0-1.51 1z"
               ></path>
             </svg>
-            <span data-i18n="nav_settings">設定</span>
+            <span class="nav-label-full" data-i18n="nav_settings">設定</span>
+            <span class="nav-label-short" data-i18n="nav_settings_short">設定</span>
           </button>
         </nav>
 
@@ -286,7 +292,7 @@
             </label>
           </div>
 
-          <div class="hint" data-i18n-html="api_key_hint">
+          <div id="sidebarApiKeyHint" class="hint" data-i18n-html="api_key_hint">
             APIキーはサーバー側の <code>.env</code> に保存します。
           </div>
         </div>
@@ -323,6 +329,51 @@
                 <option value="1forall">1forall.ai</option>
               </select>
             </div>
+            <button
+              type="button"
+              id="topbarThemeToggle"
+              class="ghost small topbar-theme-btn"
+              title="テーマを切り替え"
+              aria-label="テーマを切り替え"
+              data-i18n-title="theme_toggle_label"
+              data-i18n-aria="theme_toggle_label"
+            >
+              <svg
+                id="topbarThemeIconDark"
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+              </svg>
+              <svg
+                id="topbarThemeIconLight"
+                class="theme-icon is-hidden"
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="5"></circle>
+                <line x1="12" y1="1" x2="12" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="23"></line>
+                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                <line x1="1" y1="12" x2="3" y2="12"></line>
+                <line x1="21" y1="12" x2="23" y2="12"></line>
+                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+              </svg>
+            </button>
             <button type="button" id="healthBtn" class="ghost small" data-i18n="health_check">
               ヘルスチェック
             </button>
@@ -332,17 +383,163 @@
         <section id="chat" class="view active">
           <div class="panel two">
             <div class="card grow">
-              <div class="card-header">
+              <div class="card-header chat-card-header">
                 <h2 data-i18n="nav_chat">通常チャット</h2>
+                <div class="chat-header-actions">
+                  <button
+                    type="button"
+                    id="quickWebSearchBtn"
+                    class="chat-quick-pill"
+                    aria-pressed="false"
+                    title="Web Search を有効化"
+                    data-i18n-title="web_search_enable"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="2" y1="12" x2="22" y2="12"></line>
+                      <path
+                        d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"
+                      ></path>
+                    </svg>
+                    <span>Web</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="newChatBtn"
+                    class="ghost small chat-new-btn"
+                    title="新しいチャット"
+                    data-i18n-title="new_chat"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.2"
+                      aria-hidden="true"
+                    >
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span data-i18n="new_chat_short">新規</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="chatDrawerOpenBtn"
+                    class="ghost small chat-drawer-toggle-btn"
+                    aria-expanded="false"
+                    aria-controls="chatSideCard"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <line x1="4" y1="21" x2="4" y2="14"></line>
+                      <line x1="4" y1="10" x2="4" y2="3"></line>
+                      <line x1="12" y1="21" x2="12" y2="12"></line>
+                      <line x1="12" y1="8" x2="12" y2="3"></line>
+                      <line x1="20" y1="21" x2="20" y2="16"></line>
+                      <line x1="20" y1="12" x2="20" y2="3"></line>
+                      <line x1="1" y1="14" x2="7" y2="14"></line>
+                      <line x1="9" y1="8" x2="15" y2="8"></line>
+                      <line x1="17" y1="16" x2="23" y2="16"></line>
+                    </svg>
+                    <span data-i18n="chat_options_btn">会話・設定</span>
+                  </button>
+                </div>
               </div>
-              <div
-                id="chatLog"
-                class="log"
-                role="log"
-                aria-live="polite"
-                aria-label="チャットメッセージ"
-                data-i18n-aria="chat_messages"
-              ></div>
+
+              <div id="chatApiKeyBanner" class="api-key-banner u-hidden" role="status">
+                <span data-i18n="api_key_missing_banner"
+                  >選択中のプロバイダに API キーが未設定です。設定タブから登録してください。</span
+                >
+                <button
+                  type="button"
+                  id="chatGoToSettingsBtn"
+                  class="btn-primary small"
+                  data-i18n="go_to_settings"
+                >
+                  設定を開く
+                </button>
+              </div>
+
+              <div class="chat-log-wrap">
+                <div id="chatEmptyState" class="chat-empty-state">
+                  <div class="chat-empty-icon" aria-hidden="true">1m</div>
+                  <h3 data-i18n="chat_welcome_title">1min.ai クライアントへようこそ</h3>
+                  <p data-i18n="chat_welcome_desc">
+                    質問、記事やURLの要約、画像・ドキュメントの解析を始めましょう。
+                  </p>
+                  <div class="chat-starter-chips">
+                    <button
+                      type="button"
+                      class="chat-starter-chip"
+                      data-prompt-key="chat_starter_summarize"
+                      data-i18n="chat_starter_summarize"
+                    >
+                      この内容を3行で要約して
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-starter-chip"
+                      data-prompt-key="chat_starter_translate"
+                      data-i18n="chat_starter_translate"
+                    >
+                      自然な英語に翻訳して
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-starter-chip"
+                      data-prompt-key="chat_starter_ideas"
+                      data-i18n="chat_starter_ideas"
+                    >
+                      新しいアイデアを5つ出して
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-starter-chip"
+                      data-prompt-key="chat_starter_explain"
+                      data-i18n="chat_starter_explain"
+                    >
+                      初心者にもわかりやすく解説して
+                    </button>
+                  </div>
+                </div>
+                <div
+                  id="chatLog"
+                  class="log"
+                  role="log"
+                  aria-live="polite"
+                  aria-label="チャットメッセージ"
+                  data-i18n-aria="chat_messages"
+                ></div>
+                <button
+                  type="button"
+                  id="chatScrollBottomBtn"
+                  class="chat-scroll-bottom-btn u-hidden"
+                  aria-label="最新へ"
+                  data-i18n-aria="btn_scroll_bottom"
+                >
+                  ↓ <span data-i18n="btn_scroll_bottom">最新へ</span>
+                </button>
+              </div>
 
               <div class="chat-composer">
                 <!-- Image attachments area -->
@@ -488,8 +685,31 @@
               </div>
             </div>
 
-            <div class="card side">
-              <h2 data-i18n="conversation">Conversation</h2>
+            <div id="chatDrawerBackdrop" class="mobile-sheet-backdrop u-hidden" aria-hidden="true"></div>
+            <div id="chatSideCard" class="card side">
+              <div class="drawer-header-row">
+                <h2 data-i18n="conversation">Conversation</h2>
+                <button
+                  type="button"
+                  id="chatDrawerCloseBtn"
+                  class="ghost small drawer-close-btn"
+                  aria-label="閉じる"
+                  data-i18n-aria="btn_close"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div id="chatHistorySection" class="chat-history-section">
+                <div class="chat-history-head">
+                  <h3 class="sub-h3" data-i18n="chat_history_title">最近のチャット</h3>
+                  <button type="button" id="newChatSideBtn" class="ghost small" data-i18n="new_chat">
+                    新しいチャット
+                  </button>
+                </div>
+                <div id="chatHistoryList" class="chat-history-list"></div>
+              </div>
+
               <div class="u-mb-12">
                 <label class="label-muted" for="conversationTitle" data-i18n="conversation_title"
                   >会話のタイトル</label
@@ -561,9 +781,33 @@
           </div>
         </section>
 
-        <section id="image" class="view">
+        <section id="image" class="view" data-mobile-studio-pane="controls">
+          <div id="studioMobilePaneTabs" class="studio-mobile-pane-tabs" role="tablist">
+            <button
+              type="button"
+              id="studioPaneControlsBtn"
+              class="picker-tab active"
+              data-studio-pane="controls"
+              role="tab"
+              aria-selected="true"
+              data-i18n="studio_pane_controls"
+            >
+              作成・設定
+            </button>
+            <button
+              type="button"
+              id="studioPaneResultsBtn"
+              class="picker-tab"
+              data-studio-pane="results"
+              role="tab"
+              aria-selected="false"
+            >
+              <span data-i18n="studio_pane_results">結果</span>
+              <span id="studioResultsCountBadge" class="studio-results-badge u-hidden">0</span>
+            </button>
+          </div>
           <div class="panel two">
-            <div class="card grow studio-controls-card">
+            <div id="studioControlsCard" class="card grow studio-controls-card">
               <div class="media-header-row">
                 <h2 data-i18n="image_gen_title">画像生成 / 編集</h2>
                 <div id="mediaModeTabs" class="media-mode-tabs" role="tablist">
@@ -959,7 +1203,7 @@
               </button>
             </div>
 
-            <div class="card side studio-results-card">
+            <div id="studioResultsCard" class="card side studio-results-card">
               <div class="card-header">
                 <h2 data-i18n="gen_edit_results">生成・編集結果</h2>
               </div>
@@ -972,7 +1216,39 @@
           </div>
         </section>
 
-        <section id="coding" class="view">
+        <section id="coding" class="view" data-mobile-ide-pane="editor">
+          <div id="mobileIdeTabs" class="studio-mobile-pane-tabs mobile-ide-tabs" role="tablist">
+            <button
+              type="button"
+              class="picker-tab"
+              data-ide-pane="files"
+              role="tab"
+              aria-selected="false"
+              data-i18n="ide_tab_files"
+            >
+              ファイル
+            </button>
+            <button
+              type="button"
+              class="picker-tab active"
+              data-ide-pane="editor"
+              role="tab"
+              aria-selected="true"
+              data-i18n="ide_tab_editor"
+            >
+              エディタ
+            </button>
+            <button
+              type="button"
+              class="picker-tab"
+              data-ide-pane="agent"
+              role="tab"
+              aria-selected="false"
+              data-i18n="ide_tab_agent"
+            >
+              AI Agent
+            </button>
+          </div>
           <div class="ide">
             <div class="files card">
               <div class="explorer-header-row">
@@ -1593,7 +1869,12 @@
             </div>
 
             <div class="settings-section-box">
-              <h3 class="h3-white" data-i18n="settings_prefs_title">表示・言語設定</h3>
+              <div class="api-key-header-row">
+                <h3 class="h3-white" data-i18n="settings_prefs_title">表示・言語設定</h3>
+                <button type="button" id="settingsHealthBtn" class="ghost small" data-i18n="health_check">
+                  ヘルスチェック
+                </button>
+              </div>
               <div class="u-mt-12">
                 <label for="langSelector" class="label-muted-sm" data-i18n="lang_label">言語</label>
                 <select id="langSelector" class="u-w-full">
@@ -1654,6 +1935,40 @@
                       >パフォーマンスモード (アニメーションOFF)</span
                     >
                   </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="androidAppInfoBox" class="settings-section-box android-app-info-box">
+              <div class="api-key-header-row">
+                <h3 class="h3-white" data-i18n="android_app_info_title">
+                  Android アプリ情報・ネイティブ機能
+                </h3>
+                <button
+                  type="button"
+                  id="androidDiagnosticsHealthBtn"
+                  class="ghost small"
+                  data-i18n="health_check"
+                >
+                  ヘルスチェック
+                </button>
+              </div>
+              <p class="env-defaults-text" data-i18n="android_app_info_desc">
+                端末内で Node.js BFF を直接実行し、API
+                キーはアプリ専用保護領域に安全に保存されます。他アプリからの共有受け取り・ギャラリー保存・共有シート・戻る操作に対応しています。
+              </p>
+              <div class="android-info-grid">
+                <div class="android-info-item">
+                  <span class="label-muted-sm" data-i18n="android_app_version_label">アプリバージョン</span>
+                  <code id="androidAppVersionVal">-</code>
+                </div>
+                <div class="android-info-item">
+                  <span class="label-muted-sm" data-i18n="android_app_device_label">端末 / Android API</span>
+                  <code id="androidAppDeviceVal">-</code>
+                </div>
+                <div class="android-info-item">
+                  <span class="label-muted-sm" data-i18n="android_app_bff_label">ローカル BFF</span>
+                  <code id="androidAppBffVal">127.0.0.1:38517</code>
                 </div>
               </div>
             </div>
@@ -1782,6 +2097,41 @@
           <button id="diffCancel" type="button" class="ghost" data-i18n="btn_discard">破棄</button>
           <button id="diffApply" type="button" class="btn-primary" data-i18n="btn_apply_changes">
             変更を適用
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="mediaLightboxModal" class="folder-picker-modal u-hidden">
+      <div
+        class="folder-picker-dialog media-lightbox-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mediaLightboxTitle"
+      >
+        <div class="diff-header-row">
+          <h3 id="mediaLightboxTitle" data-i18n="lightbox_title">プレビュー</h3>
+          <button
+            id="lightboxCloseBtn"
+            type="button"
+            class="ghost small"
+            aria-label="閉じる"
+            data-i18n-aria="btn_close"
+          >
+            ✕
+          </button>
+        </div>
+        <div class="media-lightbox-stage">
+          <img id="mediaLightboxImage" class="u-hidden" alt="プレビュー" data-i18n-aria="lightbox_title" />
+          <video id="mediaLightboxVideo" class="u-hidden" controls playsinline></video>
+        </div>
+        <div class="folder-picker-actions media-lightbox-actions">
+          <button id="lightboxEditBtn" type="button" class="ghost" data-i18n="btn_use_for_edit">
+            編集に使う
+          </button>
+          <button id="lightboxShareBtn" type="button" class="ghost" data-i18n="btn_share">共有</button>
+          <button id="lightboxSaveBtn" type="button" class="btn-primary" data-i18n="btn_save_media">
+            保存
           </button>
         </div>
       </div>

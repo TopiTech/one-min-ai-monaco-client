@@ -4,4 +4,10 @@
     <string name="title_activity_main">1min AI Client</string>
     <string name="package_name">com.topitech.oneminai</string>
     <string name="custom_url_scheme">com.topitech.oneminai</string>
+    <string name="shortcut_new_chat_short">新規チャット</string>
+    <string name="shortcut_new_chat_long">新しい AI チャットを開始</string>
+    <string name="shortcut_image_short">画像・動画</string>
+    <string name="shortcut_image_long">画像・動画スタジオを開く</string>
+    <string name="shortcut_settings_short">設定</string>
+    <string name="shortcut_settings_long">API キーと設定を開く</string>
 </resources>

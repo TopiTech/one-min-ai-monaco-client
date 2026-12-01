@@ -107,6 +107,11 @@
   --sidebar-min-width: 200px;
   --sidebar-max-width: 320px;
   --topbar-height: 56px;
+  --bottom-nav-height: 64px;
+  --safe-area-inset-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
+  --safe-area-inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
+  --safe-area-inset-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
+  --safe-area-inset-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
 
   /* Agent timeline constraints */
   --agent-log-max-h: 100%;
@@ -262,6 +267,13 @@ body {
   position: relative;
   font-size: 14px;
   line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@supports (min-height: 100dvh) {
+  body {
+    min-height: 100dvh;
+  }
 }
 
 code,

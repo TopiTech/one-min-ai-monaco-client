@@ -1,25 +1,66 @@
 package com.topitech.oneminai;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
+import android.webkit.URLUtil;
 import android.webkit.WebView;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.WebViewListener;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -29,6 +70,23 @@ public class MainActivity extends BridgeActivity {
         STARTING,
         READY,
         EXITED,
+    }
+
+    private static final class StagedShareFile {
+
+        final String id;
+        final File file;
+        final String name;
+        final String mimeType;
+        final long size;
+
+        StagedShareFile(String id, File file, String name, String mimeType, long size) {
+            this.id = id;
+            this.file = file;
+            this.name = name;
+            this.mimeType = mimeType;
+            this.size = size;
+        }
     }
 
     private static final String TAG = "OneMinAiMainActivity";
@@ -43,13 +101,27 @@ public class MainActivity extends BridgeActivity {
     private static final String BFF_HEALTH_URL = BFF_ROOT_URL + "api/health";
     private static final long HEALTH_TIMEOUT_MS = 30_000L;
     private static final long HEALTH_POLL_INTERVAL_MS = 250L;
+    private static final long BACK_EXIT_WINDOW_MS = 2000L;
+    private static final long MAX_SHARED_FILE_BYTES = 25L * 1024L * 1024L;
 
     // node::Start() relies on process-wide V8 singletons that cannot be restarted cleanly once exited.
     private static final AtomicReference<NodeState> nodeState = new AtomicReference<>(NodeState.NOT_STARTED);
     private static volatile int nodeExitCode = 0;
 
     private final AtomicBoolean webViewListenerRegistered = new AtomicBoolean(false);
+    private final AtomicBoolean webViewConfigured = new AtomicBoolean(false);
+    private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
+    private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
+
     private volatile String pendingStartupError = null;
+    private volatile String currentPageUrl = null;
+    private volatile long lastBackPressedAt = 0L;
+
+    private volatile int lastInsetTopDp = 0;
+    private volatile int lastInsetBottomDp = 0;
+    private volatile int lastInsetLeftDp = 0;
+    private volatile int lastInsetRightDp = 0;
+    private volatile boolean lastImeVisible = false;
 
     static {
         System.loadLibrary("native-lib");
@@ -66,8 +138,226 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cleanupSharedTempDirs();
+        setupEdgeToEdgeAndInsets();
+        setupBackPressHandler();
+        configureWebViewDefaults();
         registerWebViewListener();
+        handleIncomingIntent(getIntent());
         ensureNodeServerAndNavigate();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+        notifyWebViewActionAvailable();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setupEdgeToEdgeAndInsets() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        boolean systemDark =
+            (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES;
+        applySystemBarsTheme(systemDark);
+
+        View contentRoot = findViewById(android.R.id.content);
+        if (contentRoot == null) {
+            return;
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (view, windowInsets) -> {
+            Insets sysInsets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+
+            float density = getResources().getDisplayMetrics().density;
+            if (density <= 0f) {
+                density = 1f;
+            }
+
+            lastInsetTopDp = Math.round(sysInsets.top / density);
+            lastInsetBottomDp = imeVisible ? 0 : Math.round(sysInsets.bottom / density);
+            lastInsetLeftDp = Math.round(sysInsets.left / density);
+            lastInsetRightDp = Math.round(sysInsets.right / density);
+            lastImeVisible = imeVisible;
+
+            int bottomPadding = imeVisible ? imeInsets.bottom : 0;
+            if (view.getPaddingBottom() != bottomPadding) {
+                view.setPadding(0, 0, 0, bottomPadding);
+            }
+
+            deliverInsetsToWebView();
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(contentRoot);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarsTheme(boolean isDark) {
+        if (isDestroyed() || isFinishing()) {
+            return;
+        }
+        int barColor = isDark ? Color.parseColor("#07090e") : Color.parseColor("#eaeef5");
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            getWindow().setStatusBarColor(barColor);
+            getWindow().setNavigationBarColor(barColor);
+        }
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+            getWindow(),
+            getWindow().getDecorView()
+        );
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!isDark);
+            controller.setAppearanceLightNavigationBars(!isDark);
+        }
+    }
+
+    private void deliverInsetsToWebView() {
+        Bridge bridge = getBridge();
+        if (bridge == null) {
+            return;
+        }
+        WebView webView = bridge.getWebView();
+        if (webView == null) {
+            return;
+        }
+        String js = String.format(
+            Locale.US,
+            "window.__updateAndroidInsets && window.__updateAndroidInsets(%d, %d, %d, %d, %s);",
+            lastInsetTopDp,
+            lastInsetBottomDp,
+            lastInsetLeftDp,
+            lastInsetRightDp,
+            lastImeVisible ? "true" : "false"
+        );
+        webView.post(() -> webView.evaluateJavascript(js, null));
+    }
+
+    private void setupBackPressHandler() {
+        getOnBackPressedDispatcher()
+            .addCallback(
+                this,
+                new OnBackPressedCallback(true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        Bridge bridge = getBridge();
+                        WebView webView = bridge != null ? bridge.getWebView() : null;
+                        if (webView != null && isTrustedBffUrl(currentPageUrl)) {
+                            webView.evaluateJavascript(
+                                "window.__handleAndroidBack ? Boolean(window.__handleAndroidBack()) : false;",
+                                result -> {
+                                    if ("true".equals(result)) {
+                                        return;
+                                    }
+                                    if (webView.canGoBack()) {
+                                        webView.goBack();
+                                        return;
+                                    }
+                                    handleRootBackExit();
+                                }
+                            );
+                            return;
+                        }
+                        if (webView != null && webView.canGoBack()) {
+                            webView.goBack();
+                            return;
+                        }
+                        handleRootBackExit();
+                    }
+                }
+            );
+    }
+
+    private void handleRootBackExit() {
+        long now = System.currentTimeMillis();
+        if (now - lastBackPressedAt <= BACK_EXIT_WINDOW_MS) {
+            finish();
+            return;
+        }
+        lastBackPressedAt = now;
+        Toast.makeText(this, "もう一度戻るとアプリを終了します", Toast.LENGTH_SHORT).show();
+    }
+
+    private void configureWebViewDefaults() {
+        Bridge bridge = getBridge();
+        if (bridge == null) {
+            return;
+        }
+        WebView webView = bridge.getWebView();
+        if (webView == null || !webViewConfigured.compareAndSet(false, true)) {
+            return;
+        }
+
+        webView.addJavascriptInterface(new OneMinAndroidBridge(), "OneMinAndroid");
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            if (!isTrustedBffUrl(url)) {
+                Log.w(TAG, "Blocked WebView download from untrusted origin");
+                return;
+            }
+            final String cookies = CookieManager.getInstance().getCookie(url);
+            new Thread(
+                () -> downloadLoopbackFile(url, cookies, contentDisposition, mimeType),
+                "android-download"
+            ).start();
+        });
+    }
+
+    private void downloadLoopbackFile(
+        String urlStr,
+        String cookies,
+        String contentDisposition,
+        String mimeType
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(60_000);
+            if (cookies != null && !cookies.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+            int status = conn.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw new IOException("HTTP " + status);
+            }
+            String resolvedMime = conn.getContentType();
+            if (resolvedMime == null || resolvedMime.isEmpty()) {
+                resolvedMime = mimeType != null && !mimeType.isEmpty() ? mimeType : "application/octet-stream";
+            }
+            int semi = resolvedMime.indexOf(';');
+            if (semi > 0) {
+                resolvedMime = resolvedMime.substring(0, semi).trim();
+            }
+            String fileName = URLUtil.guessFileName(urlStr, contentDisposition, resolvedMime);
+            byte[] bytes = readStreamBounded(conn.getInputStream(), 50L * 1024L * 1024L);
+            SaveResult saved = saveBytesToDeviceStorage(bytes, resolvedMime, fileName);
+            runOnUiThread(() ->
+                Toast.makeText(
+                    MainActivity.this,
+                    "保存しました: " + saved.fileName,
+                    Toast.LENGTH_SHORT
+                ).show()
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Download failed", e);
+            runOnUiThread(() ->
+                Toast.makeText(
+                    MainActivity.this,
+                    "保存に失敗しました: " + e.getMessage(),
+                    Toast.LENGTH_LONG
+                ).show()
+            );
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     private void registerWebViewListener() {
@@ -75,10 +365,25 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null || !webViewListenerRegistered.compareAndSet(false, true)) {
             return;
         }
+        configureWebViewDefaults();
         bridge.addWebViewListener(
             new WebViewListener() {
                 @Override
+                public void onPageStarted(WebView webView) {
+                    if (webView != null) {
+                        currentPageUrl = webView.getUrl();
+                    }
+                }
+
+                @Override
                 public void onPageLoaded(WebView webView) {
+                    if (webView != null) {
+                        currentPageUrl = webView.getUrl();
+                    }
+                    deliverInsetsToWebView();
+                    if (isTrustedBffUrl(currentPageUrl)) {
+                        notifyWebViewActionAvailable();
+                    }
                     String err = pendingStartupError;
                     if (err != null && webView != null) {
                         deliverStartupErrorToWebView(webView, err);
@@ -213,6 +518,7 @@ public class MainActivity extends BridgeActivity {
             if (isDestroyed() || isFinishing() || getBridge() == null) {
                 return;
             }
+            configureWebViewDefaults();
             WebView webView = getBridge().getWebView();
             if (webView != null) {
                 webView.loadUrl(BFF_ROOT_URL);
@@ -242,6 +548,633 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        JSONObject payload = new JSONObject();
+        boolean hasPayload = false;
+
+        try {
+            String targetView = intent.getStringExtra("target_view");
+            boolean newChat = intent.getBooleanExtra("new_chat", false);
+            if (targetView != null && !targetView.isEmpty()) {
+                payload.put("view", targetView);
+                hasPayload = true;
+            }
+            if (newChat) {
+                payload.put("newChat", true);
+                hasPayload = true;
+            }
+
+            if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+                String sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+                if (sharedText != null && !sharedText.isEmpty()) {
+                    payload.put("shareText", sharedText);
+                    hasPayload = true;
+                }
+                if (sharedSubject != null && !sharedSubject.isEmpty()) {
+                    payload.put("shareSubject", sharedSubject);
+                    hasPayload = true;
+                }
+
+                List<Uri> uris = extractStreamUris(intent, action);
+                if (!uris.isEmpty()) {
+                    JSONArray filesArr = new JSONArray();
+                    for (Uri uri : uris) {
+                        StagedShareFile staged = stageIncomingShareUri(uri);
+                        if (staged != null) {
+                            stagedShareFiles.put(staged.id, staged);
+                            JSONObject fileObj = new JSONObject();
+                            fileObj.put("id", staged.id);
+                            fileObj.put("name", staged.name);
+                            fileObj.put("mimeType", staged.mimeType);
+                            fileObj.put("size", staged.size);
+                            filesArr.put(fileObj);
+                        }
+                    }
+                    if (filesArr.length() > 0) {
+                        payload.put("shareFiles", filesArr);
+                        hasPayload = true;
+                    }
+                }
+            }
+
+            if (hasPayload) {
+                pendingActionRef.set(payload);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed parsing incoming intent", e);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<Uri> extractStreamUris(Intent intent, String action) {
+        List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri single;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                single = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            } else {
+                single = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            }
+            if (single != null) {
+                uris.add(single);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
+            } else {
+                list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            }
+            if (list != null) {
+                uris.addAll(list);
+            }
+        }
+        return uris;
+    }
+
+    private StagedShareFile stageIncomingShareUri(Uri uri) {
+        ContentResolver resolver = getContentResolver();
+        if (uri == null || resolver == null) {
+            return null;
+        }
+        String mimeType = resolver.getType(uri);
+        if (mimeType == null || mimeType.isEmpty()) {
+            mimeType = "application/octet-stream";
+        }
+        String displayName = queryDisplayName(resolver, uri);
+        if (displayName == null || displayName.isEmpty()) {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+            displayName = "shared-" + System.currentTimeMillis() + (ext != null ? "." + ext : ".bin");
+        }
+        displayName = sanitizeFileName(displayName);
+
+        File incomingDir = new File(getCacheDir(), "shared-incoming");
+        if (!incomingDir.exists() && !incomingDir.mkdirs()) {
+            return null;
+        }
+        String fileId = UUID.randomUUID().toString();
+        File destFile = new File(incomingDir, fileId + "_" + displayName);
+
+        long totalBytes = 0L;
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) {
+                return null;
+            }
+            try (OutputStream out = new FileOutputStream(destFile)) {
+                byte[] buf = new byte[16 * 1024];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    totalBytes += read;
+                    if (totalBytes > MAX_SHARED_FILE_BYTES) {
+                        throw new IOException("Shared file exceeds 25MB limit");
+                    }
+                    out.write(buf, 0, read);
+                }
+                out.flush();
+            }
+            return new StagedShareFile(fileId, destFile, displayName, mimeType, totalBytes);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to stage shared file", e);
+            if (destFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                destFile.delete();
+            }
+            return null;
+        }
+    }
+
+    private static String queryDisplayName(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    return cursor.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+            // Fallback to generated name
+        }
+        return null;
+    }
+
+    private void notifyWebViewActionAvailable() {
+        if (pendingActionRef.get() == null) {
+            return;
+        }
+        runOnUiThread(() -> {
+            Bridge bridge = getBridge();
+            WebView webView = bridge != null ? bridge.getWebView() : null;
+            if (webView != null && isTrustedBffUrl(webView.getUrl())) {
+                webView.evaluateJavascript(
+                    "window.__onAndroidActionAvailable && window.__onAndroidActionAvailable();",
+                    null
+                );
+            }
+        });
+    }
+
+    private void cleanupSharedTempDirs() {
+        for (String dirName : new String[] { "shared", "shared-incoming" }) {
+            File dir = new File(getCacheDir(), dirName);
+            if (dir.exists()) {
+                try {
+                    deleteRecursively(dir);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup
+                }
+            }
+        }
+    }
+
+    private boolean isTrustedBffUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        return (
+            url.equals("http://127.0.0.1:" + BFF_PORT) ||
+            url.startsWith("http://127.0.0.1:" + BFF_PORT + "/") ||
+            url.equals("http://localhost:" + BFF_PORT) ||
+            url.startsWith("http://localhost:" + BFF_PORT + "/")
+        );
+    }
+
+    private boolean isTrustedLoaderOrBff() {
+        String url = resolveCurrentWebViewUrl();
+        if (isTrustedBffUrl(url)) {
+            return true;
+        }
+        return url != null && (url.startsWith("https://localhost") || url.startsWith("http://localhost"));
+    }
+
+    private String resolveCurrentWebViewUrl() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Bridge bridge = getBridge();
+            WebView webView = bridge != null ? bridge.getWebView() : null;
+            return webView != null ? webView.getUrl() : currentPageUrl;
+        }
+        final AtomicReference<String> urlRef = new AtomicReference<>(currentPageUrl);
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                Bridge bridge = getBridge();
+                WebView webView = bridge != null ? bridge.getWebView() : null;
+                if (webView != null) {
+                    urlRef.set(webView.getUrl());
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return urlRef.get();
+    }
+
+    private boolean isCallerTrustedBff() {
+        return isTrustedBffUrl(resolveCurrentWebViewUrl());
+    }
+
+    private static final class SaveResult {
+
+        final String fileName;
+        final String location;
+
+        SaveResult(String fileName, String location) {
+            this.fileName = fileName;
+            this.location = location;
+        }
+    }
+
+    private SaveResult saveBytesToDeviceStorage(byte[] data, String mimeType, String rawFileName)
+        throws IOException {
+        String resolvedMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+        String safeName = ensureExtension(sanitizeFileName(rawFileName), resolvedMime);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime);
+
+            Uri collection;
+            String relativeDir;
+            if (resolvedMime.startsWith("image/")) {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                relativeDir = Environment.DIRECTORY_PICTURES + "/1min AI";
+            } else if (resolvedMime.startsWith("video/")) {
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                relativeDir = Environment.DIRECTORY_MOVIES + "/1min AI";
+            } else {
+                collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                relativeDir = Environment.DIRECTORY_DOWNLOADS + "/1min AI";
+            }
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri itemUri = resolver.insert(collection, values);
+            if (itemUri == null) {
+                throw new IOException("Failed to create MediaStore entry");
+            }
+            try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                if (out == null) {
+                    throw new IOException("Failed to open output stream for MediaStore");
+                }
+                out.write(data);
+                out.flush();
+            } catch (IOException e) {
+                resolver.delete(itemUri, null, null);
+                throw e;
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(itemUri, values, null, null);
+            return new SaveResult(safeName, relativeDir + "/" + safeName);
+        }
+
+        File targetDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (targetDir == null) {
+            targetDir = new File(getFilesDir(), "downloads");
+        }
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw new IOException("Failed to create downloads directory");
+        }
+        File outFile = new File(targetDir, safeName);
+        try (OutputStream out = new FileOutputStream(outFile)) {
+            out.write(data);
+            out.flush();
+        }
+        return new SaveResult(safeName, outFile.getAbsolutePath());
+    }
+
+    private static byte[] decodeBase64Payload(String base64Input) {
+        if (base64Input == null) {
+            return new byte[0];
+        }
+        String trimmed = base64Input.trim();
+        int commaIdx = trimmed.indexOf(',');
+        if (trimmed.startsWith("data:") && commaIdx > 0) {
+            trimmed = trimmed.substring(commaIdx + 1);
+        }
+        return Base64.decode(trimmed, Base64.DEFAULT);
+    }
+
+    private static byte[] readStreamBounded(InputStream in, long maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16 * 1024];
+        long total = 0;
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("Download exceeds maximum allowed size");
+            }
+            baos.write(buf, 0, read);
+        }
+        return baos.toByteArray();
+    }
+
+    private static String sanitizeFileName(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return "1min-ai-file";
+        }
+        String base = new File(name.trim()).getName();
+        String sanitized = base.replaceAll("[^a-zA-Z0-9._-]", "_").replaceAll("^\\.+", "");
+        return sanitized.isEmpty() ? "1min-ai-file" : sanitized;
+    }
+
+    private static String ensureExtension(String fileName, String mimeType) {
+        if (fileName.contains(".") && !fileName.endsWith(".")) {
+            return fileName;
+        }
+        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+        if (ext == null || ext.isEmpty()) {
+            if ("image/png".equals(mimeType)) ext = "png";
+            else if ("image/jpeg".equals(mimeType)) ext = "jpg";
+            else if ("image/webp".equals(mimeType)) ext = "webp";
+            else if ("video/mp4".equals(mimeType)) ext = "mp4";
+            else ext = "bin";
+        }
+        return fileName + "." + ext;
+    }
+
+    private class OneMinAndroidBridge {
+
+        @JavascriptInterface
+        public String getAppInfo() {
+            if (!isCallerTrustedBff()) {
+                return "{}";
+            }
+            JSONObject obj = new JSONObject();
+            try {
+                PackageInfo info = getPackageInfoCompat();
+                obj.put("platform", "android");
+                obj.put("appName", getString(R.string.app_name));
+                obj.put("packageName", getPackageName());
+                obj.put("versionName", info != null ? info.versionName : "1.0");
+                if (info != null) {
+                    long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? info.getLongVersionCode()
+                        : info.versionCode;
+                    obj.put("versionCode", code);
+                }
+                obj.put("sdkInt", Build.VERSION.SDK_INT);
+                obj.put("deviceModel", Build.MANUFACTURER + " " + Build.MODEL);
+                obj.put("bffPort", BFF_PORT);
+                obj.put("nodeState", nodeState.get().name());
+                obj.put("insetsTop", lastInsetTopDp);
+                obj.put("insetsBottom", lastInsetBottomDp);
+                obj.put("insetsLeft", lastInsetLeftDp);
+                obj.put("insetsRight", lastInsetRightDp);
+                obj.put("imeOpen", lastImeVisible);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed building getAppInfo JSON", e);
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void setSystemTheme(boolean isDark) {
+            if (!isCallerTrustedBff()) {
+                return;
+            }
+            runOnUiThread(() -> applySystemBarsTheme(isDark));
+        }
+
+        @JavascriptInterface
+        public void hapticFeedback(String type) {
+            if (!isCallerTrustedBff()) {
+                return;
+            }
+            runOnUiThread(() -> {
+                Bridge bridge = getBridge();
+                WebView webView = bridge != null ? bridge.getWebView() : null;
+                if (webView == null) {
+                    return;
+                }
+                int constant = HapticFeedbackConstants.VIRTUAL_KEY;
+                if ("medium".equals(type)) {
+                    constant = HapticFeedbackConstants.LONG_PRESS;
+                } else if ("confirm".equals(type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    constant = HapticFeedbackConstants.CONFIRM;
+                } else if ("reject".equals(type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    constant = HapticFeedbackConstants.REJECT;
+                }
+                webView.performHapticFeedback(constant);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean copyToClipboard(String text) {
+            if (!isCallerTrustedBff() || text == null) {
+                return false;
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicBoolean ok = new AtomicBoolean(false);
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("1min AI", text));
+                        ok.set(true);
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ok.get();
+        }
+
+        @JavascriptInterface
+        public boolean shareText(String title, String text) {
+            if (!isCallerTrustedBff() || text == null || text.isEmpty()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType("text/plain");
+                if (title != null && !title.isEmpty()) {
+                    shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                }
+                shareIntent.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(shareIntent, title != null && !title.isEmpty() ? title : "共有"));
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public String saveMediaBase64(String base64Data, String mimeType, String fileName) {
+            JSONObject res = new JSONObject();
+            if (!isCallerTrustedBff()) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", "Untrusted origin");
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+                return res.toString();
+            }
+            try {
+                byte[] bytes = decodeBase64Payload(base64Data);
+                if (bytes.length == 0) {
+                    throw new IOException("Empty media payload");
+                }
+                SaveResult saved = saveBytesToDeviceStorage(bytes, mimeType, fileName);
+                res.put("ok", true);
+                res.put("fileName", saved.fileName);
+                res.put("location", saved.location);
+            } catch (Exception e) {
+                Log.e(TAG, "saveMediaBase64 failed", e);
+                try {
+                    res.put("ok", false);
+                    res.put("error", e.getMessage());
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String shareMediaBase64(String base64Data, String mimeType, String fileName) {
+            JSONObject res = new JSONObject();
+            if (!isCallerTrustedBff()) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", "Untrusted origin");
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+                return res.toString();
+            }
+            try {
+                byte[] bytes = decodeBase64Payload(base64Data);
+                if (bytes.length == 0) {
+                    throw new IOException("Empty media payload");
+                }
+                String resolvedMime =
+                    (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+                String safeName = ensureExtension(sanitizeFileName(fileName), resolvedMime);
+                File shareDir = new File(getCacheDir(), "shared");
+                if (!shareDir.exists() && !shareDir.mkdirs()) {
+                    throw new IOException("Failed to create share cache directory");
+                }
+                File outFile = new File(shareDir, safeName);
+                try (OutputStream out = new FileOutputStream(outFile)) {
+                    out.write(bytes);
+                    out.flush();
+                }
+                Uri contentUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    outFile
+                );
+                runOnUiThread(() -> {
+                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                    shareIntent.setType(resolvedMime);
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(shareIntent, safeName));
+                });
+                res.put("ok", true);
+            } catch (Exception e) {
+                Log.e(TAG, "shareMediaBase64 failed", e);
+                try {
+                    res.put("ok", false);
+                    res.put("error", e.getMessage());
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String consumePendingAction() {
+            if (!isCallerTrustedBff()) {
+                return "";
+            }
+            JSONObject payload = pendingActionRef.getAndSet(null);
+            return payload != null ? payload.toString() : "";
+        }
+
+        @JavascriptInterface
+        public String readSharedFileChunk(String fileId, int offset, int length) {
+            if (!isCallerTrustedBff() || fileId == null) {
+                return "";
+            }
+            StagedShareFile staged = stagedShareFiles.get(fileId);
+            if (staged == null || !staged.file.exists()) {
+                return "";
+            }
+            int safeOffset = Math.max(0, offset);
+            int safeLen = Math.min(Math.max(1, length), 512 * 1024);
+            try (FileInputStream fis = new FileInputStream(staged.file)) {
+                long skipped = fis.skip(safeOffset);
+                if (skipped < safeOffset) {
+                    return "";
+                }
+                byte[] buf = new byte[safeLen];
+                int read = fis.read(buf);
+                if (read <= 0) {
+                    return "";
+                }
+                return Base64.encodeToString(buf, 0, read, Base64.NO_WRAP);
+            } catch (IOException e) {
+                Log.w(TAG, "Failed reading shared file chunk", e);
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void releaseSharedFile(String fileId) {
+            if (!isCallerTrustedBff() || fileId == null) {
+                return;
+            }
+            StagedShareFile staged = stagedShareFiles.remove(fileId);
+            if (staged != null && staged.file.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                staged.file.delete();
+            }
+        }
+
+        @JavascriptInterface
+        public void retryBootstrap() {
+            if (!isTrustedLoaderOrBff()) {
+                return;
+            }
+            runOnUiThread(() -> {
+                pendingStartupError = null;
+                ensureNodeServerAndNavigate();
+            });
+        }
+    }
+
+    private PackageInfo getPackageInfoCompat() throws PackageManager.NameNotFoundException {
+        PackageManager pm = getPackageManager();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0));
+        }
+        return getLegacyPackageInfo(pm);
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getLegacyPackageInfo(PackageManager pm) throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(getPackageName(), 0);
+    }
+
     private void syncNodeProjectAssetsIfNeeded(File nodeProjectDir)
         throws PackageManager.NameNotFoundException, IOException {
         long currentUpdateTime = getApkLastUpdateTime();
@@ -265,14 +1198,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private long getApkLastUpdateTime() throws PackageManager.NameNotFoundException {
-        PackageManager pm = getPackageManager();
-        PackageInfo info;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            info = pm.getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0));
-        } else {
-            info = pm.getPackageInfo(getPackageName(), 0);
-        }
-        return info.lastUpdateTime;
+        return getPackageInfoCompat().lastUpdateTime;
     }
 
     private static void deleteDirectoryPreserving(File dir, String... preservedChildNames) throws IOException {
@@ -326,7 +1252,7 @@ public class MainActivity extends BridgeActivity {
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw new IOException("Failed to create parent directory: " + parent);
                 }
-                copyStream(in, destDir);
+                copyStream(in, destFileForAsset(destDir));
             }
             return;
         }
@@ -337,6 +1263,10 @@ public class MainActivity extends BridgeActivity {
         for (String entry : entries) {
             copyAssetFolder(assets, assetPath + "/" + entry, new File(destDir, entry));
         }
+    }
+
+    private static File destFileForAsset(File destDir) {
+        return destDir;
     }
 
     private static void copyStream(InputStream in, File destFile) throws IOException {

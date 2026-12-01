@@ -5,9 +5,15 @@
   height: 100vh;
   width: 100%;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow: hidden;
   position: relative;
   z-index: 1;
+}
+
+@supports (height: 100dvh) {
+  #app {
+    height: 100dvh;
+  }
 }
 
 /* Sidebar — Frosted Rail */
@@ -129,6 +135,10 @@
   fill: none;
   flex-shrink: 0;
   opacity: 0.85;
+}
+
+.nav-label-short {
+  display: none;
 }
 
 .nav:hover {
@@ -398,7 +408,7 @@
 .view {
   display: none;
   padding: 20px 24px;
-  height: calc(100vh - var(--topbar-height));
+  flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
@@ -406,6 +416,89 @@
 .view.active {
   display: flex;
   flex-direction: column;
+}
+
+.topbar-theme-btn {
+  display: none;
+  padding: 0 !important;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md) !important;
+}
+
+.drawer-header-row {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.drawer-header-row h2 {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.drawer-close-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0 !important;
+}
+
+.mobile-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--surface-backdrop-modal);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 980;
+}
+
+.studio-mobile-pane-tabs {
+  display: none;
+}
+
+.android-app-info-box {
+  display: none;
+}
+
+html[data-platform='android'] .android-app-info-box {
+  display: block;
+}
+
+html[data-platform='android'] .settings-setup-grid {
+  display: none;
+}
+
+.android-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.android-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  border: 1px solid var(--glass-border);
+}
+
+.android-info-item .label-muted-sm {
+  margin-bottom: 0;
+}
+
+.android-info-item code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+  word-break: break-word;
 }
 
 #coding.view {
@@ -615,8 +708,12 @@
   .topbar {
     height: calc(var(--topbar-height) + var(--safe-area-inset-top, 0px));
     padding-top: var(--safe-area-inset-top, 0px);
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: calc(14px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(14px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar-theme-btn {
+    display: inline-flex;
   }
 
   .sidebar {
@@ -625,16 +722,21 @@
     left: 0;
     right: 0;
     width: 100%;
-    height: calc(64px + var(--safe-area-inset-bottom, 0px));
+    height: calc(var(--bottom-nav-height) + var(--safe-area-inset-bottom, 0px));
     flex-direction: row;
-    padding: 6px 12px calc(6px + var(--safe-area-inset-bottom, 0px));
+    padding: 6px calc(8px + var(--safe-area-inset-right, 0px)) calc(6px + var(--safe-area-inset-bottom, 0px))
+      calc(8px + var(--safe-area-inset-left, 0px));
     border-right: 0;
     border-top: 1px solid var(--glass-border);
     box-shadow: inset 0 1px 0 var(--glass-specular);
     z-index: 99;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-around;
-    gap: 8px;
+    gap: 4px;
+  }
+
+  html.ime-open .sidebar {
+    display: none;
   }
 
   .brand,
@@ -647,75 +749,92 @@
     justify-content: space-around;
     align-items: center;
     overflow: visible;
-    gap: 6px;
+    gap: 4px;
+    padding: 0;
   }
 
   .nav {
-    width: 44px;
-    height: 44px;
+    flex: 1 1 0;
+    max-width: 132px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
     margin: 0;
-    padding: 0;
-    min-width: 44px;
-    min-height: 44px;
+    padding: 4px 6px;
+    flex-direction: column;
     justify-content: center;
-    font-size: 0;
+    gap: 3px;
     border-radius: var(--radius-md);
-    flex-shrink: 0;
   }
 
   .nav svg {
     margin: 0;
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
   }
 
-  .nav span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
+  .nav-label-full {
+    display: none;
+  }
+
+  .nav-label-short {
+    display: block;
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.1;
+    max-width: 100%;
     overflow: hidden;
-    clip: rect(0, 0, 0, 0);
+    text-overflow: ellipsis;
     white-space: nowrap;
-    border: 0;
   }
 
   .nav.active::before {
-    left: 20%;
-    right: 20%;
-    bottom: -1px;
-    top: auto;
+    left: 24%;
+    right: 24%;
+    bottom: auto;
+    top: -1px;
     height: 3px;
     width: auto;
-    border-radius: 3px 3px 0 0;
+    border-radius: 0 0 3px 3px;
   }
 
   .main {
-    padding-bottom: calc(64px + var(--safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-area-inset-bottom, 0px));
+  }
+
+  html.ime-open .main {
+    padding-bottom: 0;
   }
 
   .view {
-    height: calc(100vh - 120px - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
-    padding: 16px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 14px;
     overflow-y: auto;
   }
 
-  .panel.two,
+  #chat.view {
+    overflow: hidden;
+  }
+
+  #chat .panel.two {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    grid-template-columns: 1fr;
+  }
+
   #image .panel.two {
     grid-template-columns: 1fr;
     height: auto;
     flex: 0 0 auto;
-    gap: 16px;
+    gap: 14px;
   }
 
-  #chat .log {
-    height: 44vh;
-    min-height: 200px;
-  }
-
-  #editor {
-    height: 50vh;
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    overflow: visible;
+    min-height: auto;
   }
 
   .mobile-only-settings-box {
@@ -731,6 +850,29 @@
 }
 
 @media (max-width: 1024px) {
+  #chat .card.side {
+    position: fixed;
+    top: var(--safe-area-inset-top, 0px);
+    right: 0;
+    bottom: 0;
+    width: min(380px, 92vw);
+    z-index: 990;
+    border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+    padding-bottom: calc(20px + var(--safe-area-inset-bottom, 0px));
+    transform: translateX(104%);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow-y: auto;
+    box-shadow: var(--glass-shadow-float);
+  }
+
+  #chat .card.side.is-open {
+    transform: translateX(0);
+  }
+
+  #chat .card.side .drawer-header-row {
+    display: flex;
+  }
+
   .ide {
     grid-template-columns: 210px minmax(0, 1fr);
     grid-template-rows: minmax(420px, 1fr) auto;
@@ -751,7 +893,8 @@
 @media (max-width: 768px) {
   .topbar {
     gap: 8px;
-    padding: 0 12px;
+    padding-left: calc(12px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(12px + var(--safe-area-inset-right, 0px));
     padding-top: var(--safe-area-inset-top, 0px);
   }
 
@@ -779,7 +922,7 @@
 
   .provider-select {
     min-width: 0;
-    max-width: 110px;
+    max-width: 108px;
   }
 
   #healthBtn {
@@ -787,45 +930,90 @@
   }
 
   .view {
-    padding: 12px;
+    padding: 10px;
     overflow-x: hidden;
   }
 
-  #coding.view {
-    padding: 10px;
+  #chat.view {
+    padding: 8px;
   }
 
-  .settings-setup-grid {
-    grid-template-columns: 1fr;
+  #chat .card.grow {
+    padding: 12px;
+  }
+
+  /* Prevent mobile WebView auto-zoom on input focus */
+  textarea,
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select {
+    font-size: 16px;
+  }
+
+  .studio-mobile-pane-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 10px;
+    border-radius: var(--radius-md);
+    background: var(--surface-recessed);
+    border: 1px solid var(--glass-border);
+    flex-shrink: 0;
+  }
+
+  #image[data-mobile-studio-pane='controls'] #studioResultsCard {
+    display: none;
+  }
+
+  #image[data-mobile-studio-pane='results'] #studioControlsCard {
+    display: none;
+  }
+
+  #coding.view {
+    padding: 8px;
+    overflow-y: auto;
   }
 
   .ide {
     grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  #coding[data-mobile-ide-pane='files'] .editorWrap.card,
+  #coding[data-mobile-ide-pane='files'] .assistant.card {
+    display: none;
+  }
+
+  #coding[data-mobile-ide-pane='editor'] .files.card,
+  #coding[data-mobile-ide-pane='editor'] .assistant.card {
+    display: none;
+  }
+
+  #coding[data-mobile-ide-pane='agent'] .files.card,
+  #coding[data-mobile-ide-pane='agent'] .editorWrap.card {
+    display: none;
   }
 
   .files.card,
   .editorWrap.card,
   .assistant.card {
     grid-column: 1;
-  }
-
-  .files.card {
-    max-height: 32vh;
-    overflow-y: auto;
-  }
-
-  .assistant.card {
-    max-height: 44vh;
+    max-height: none;
+    min-height: 360px;
   }
 
   #editor {
     height: 48vh;
   }
 
+  .settings-setup-grid {
+    grid-template-columns: 1fr;
+  }
+
   .msg {
     max-width: 94%;
-    padding: 12px 14px;
+    padding: 11px 13px;
   }
 
   .gallery {
@@ -834,21 +1022,64 @@
   }
 }
 
+@media (max-width: 640px) {
+  #chat .card.side {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 85vh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    transform: translateY(104%);
+  }
+
+  @supports (max-height: 85dvh) {
+    #chat .card.side {
+      max-height: 85dvh;
+    }
+  }
+
+  #chat .card.side.is-open {
+    transform: translateY(0);
+  }
+
+  .image-input-source .row,
+  .reference-images-section .row,
+  #textToImageParams .row,
+  #imageToImageParams .row,
+  #videoParams .row,
+  .api-key-card .row {
+    flex-wrap: wrap;
+  }
+
+  .api-key-card .row input {
+    flex: 1 1 100% !important;
+  }
+
+  .api-key-card .row button {
+    flex: 1 1 0;
+    min-height: 40px;
+  }
+}
+
 @media (max-width: 480px) {
   #status {
-    display: none;
+    padding: 5px;
+    font-size: 0;
+    gap: 0;
   }
 
   .provider-select {
-    max-width: 96px;
+    max-width: 92px;
   }
 
   .log {
-    padding: 14px;
+    padding: 10px;
   }
 
   .msg {
-    padding: 11px 13px;
+    padding: 10px 12px;
   }
 
   .msg p {
@@ -860,7 +1091,7 @@
   }
 
   .gallery {
-    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
     gap: 10px;
   }
 }

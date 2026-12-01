@@ -7,6 +7,7 @@
 import { t } from './i18n.js';
 import { api } from './api.js';
 import { toast } from './toast.js';
+import { getAndroidAppInfo, isAndroidNativeApp } from './android-bridge.js';
 
 const STORAGE_KEYS = {
   WEB_SEARCH: 'monaco_client_code_web_search',
@@ -21,6 +22,8 @@ const STORAGE_KEYS = {
 const LOCAL_STORAGE_KEYS = [
   ...Object.values(STORAGE_KEYS),
   'monaco_client_conversation',
+  'monaco_client_chat_sessions',
+  'monaco_client_active_session',
   'monaco_client_credit_saving',
   'monaco_client_perf_mode',
   'monaco_client_theme',
@@ -157,10 +160,14 @@ export function applyProviderCapabilitiesToUi(providerId = getActiveProvider()) 
   }
 
   const dot = document.getElementById('providerConfigDot');
+  const configured = Boolean(_providersMeta[providerId]?.configured);
   if (dot) {
-    const configured = Boolean(_providersMeta[providerId]?.configured);
     dot.classList.toggle('is-configured', configured);
     dot.title = configured ? t('provider_key_configured') : t('provider_key_missing');
+  }
+  const chatBanner = document.getElementById('chatApiKeyBanner');
+  if (chatBanner?.classList && _providersStatusLoaded) {
+    chatBanner.classList.toggle('u-hidden', configured);
   }
 }
 
@@ -190,10 +197,13 @@ function renderKeyRowStatus(providerId, info) {
   }
 }
 
+let _providersStatusLoaded = false;
+
 export async function refreshProvidersStatus() {
   try {
     const data = await api('/api/settings/providers');
     if (data?.providers) {
+      _providersStatusLoaded = true;
       _providersMeta = {
         ..._providersMeta,
         ...data.providers,
@@ -467,6 +477,34 @@ function initProviderAndApiKeySettings() {
 
 let _settingsInitDone = false;
 
+function initAndroidPlatformInfo() {
+  if (typeof document === 'undefined' || !isAndroidNativeApp()) return;
+  const hint = document.getElementById('sidebarApiKeyHint');
+  if (hint) {
+    hint.removeAttribute('data-i18n-html');
+    hint.setAttribute('data-i18n', 'android_api_key_hint');
+    hint.textContent = t('android_api_key_hint');
+  }
+  const info = getAndroidAppInfo();
+  if (!info) return;
+  const verEl = document.getElementById('androidAppVersionVal');
+  const devEl = document.getElementById('androidAppDeviceVal');
+  const bffEl = document.getElementById('androidAppBffVal');
+  if (verEl) {
+    verEl.textContent = info.versionName
+      ? `v${info.versionName}${info.versionCode ? ` (${info.versionCode})` : ''}`
+      : '-';
+  }
+  if (devEl) {
+    devEl.textContent = info.deviceModel
+      ? `${info.deviceModel} (API ${info.sdkInt || '-'})`
+      : `API ${info.sdkInt || '-'}`;
+  }
+  if (bffEl) {
+    bffEl.textContent = `127.0.0.1:${info.bffPort || 38517} (${info.nodeState || 'READY'})`;
+  }
+}
+
 export function bootstrapSettings() {
   if (_settingsInitDone) return;
   _settingsInitDone = true;
@@ -475,4 +513,5 @@ export function bootstrapSettings() {
   initPerformanceModeSettings();
   initClearLocalData();
   initProviderAndApiKeySettings();
+  initAndroidPlatformInfo();
 }

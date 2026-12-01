@@ -6,40 +6,78 @@
     <title>1min AI Client - Starting...</title>
     <style>
       :root {
-        color-scheme: dark;
-        --bg: #0f1115;
-        --fg: #e6e8ec;
-        --muted: #9aa3b2;
-        --accent: #3b82f6;
-        --err: #ef4444;
+        color-scheme: dark light;
+        --bg: #07090e;
+        --panel: rgba(15, 20, 30, 0.84);
+        --border: rgba(255, 255, 255, 0.1);
+        --fg: #edf2f7;
+        --muted: #94a3b8;
+        --accent: #4f8cff;
+        --accent-tint: rgba(79, 140, 255, 0.14);
+        --err-bg: rgba(239, 68, 68, 0.12);
+        --err-border: rgba(239, 68, 68, 0.36);
+        --err-fg: #fecaca;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #eaeef5;
+          --panel: rgba(255, 255, 255, 0.88);
+          --border: rgba(15, 23, 42, 0.1);
+          --fg: #0f172a;
+          --muted: #475569;
+          --accent: #2563eb;
+          --accent-tint: rgba(37, 99, 235, 0.1);
+          --err-bg: rgba(239, 68, 68, 0.08);
+          --err-border: rgba(239, 68, 68, 0.3);
+          --err-fg: #b91c1c;
+        }
       }
       * {
         box-sizing: border-box;
       }
       body {
         margin: 0;
-        min-height: 100vh;
+        min-height: 100dvh;
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
-        background: var(--bg);
+        padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
+        background: radial-gradient(circle at 20% 15%, var(--accent-tint), transparent 55%), var(--bg);
         color: var(--fg);
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       }
       .loader-card {
         width: 100%;
         max-width: 360px;
+        padding: 28px 24px;
+        border-radius: 16px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        box-shadow: 0 20px 50px -16px rgba(0, 0, 0, 0.45);
         text-align: center;
       }
+      .brand-badge {
+        width: 52px;
+        height: 52px;
+        margin: 0 auto 16px;
+        border-radius: 14px;
+        background: var(--accent-tint);
+        border: 1px solid var(--border);
+        display: grid;
+        place-items: center;
+        font-weight: 800;
+        font-size: 18px;
+        color: var(--accent);
+        letter-spacing: -0.04em;
+      }
       .spinner {
-        width: 40px;
-        height: 40px;
-        margin: 0 auto 18px;
-        border: 3px solid rgba(255, 255, 255, 0.14);
+        width: 28px;
+        height: 28px;
+        margin: 0 auto 14px;
+        border: 3px solid var(--border);
         border-top-color: var(--accent);
         border-radius: 50%;
-        animation: spin 0.9s linear infinite;
+        animation: spin 0.85s linear infinite;
       }
       @keyframes spin {
         to {
@@ -49,22 +87,33 @@
       h1 {
         margin: 0 0 8px;
         font-size: 18px;
-        font-weight: 600;
+        font-weight: 700;
+        letter-spacing: -0.02em;
       }
       p {
         margin: 0;
         font-size: 13px;
-        line-height: 1.5;
+        line-height: 1.55;
         color: var(--muted);
+      }
+      .stage-pill {
+        display: inline-block;
+        margin-top: 14px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--accent-tint);
       }
       .error-box {
         display: none;
         margin-top: 16px;
         padding: 12px;
-        border-radius: 8px;
-        background: rgba(239, 68, 68, 0.12);
-        border: 1px solid rgba(239, 68, 68, 0.4);
-        color: #fecaca;
+        border-radius: 10px;
+        background: var(--err-bg);
+        border: 1px solid var(--err-border);
+        color: var(--err-fg);
         font-size: 12px;
         text-align: left;
         word-break: break-word;
@@ -72,29 +121,85 @@
       .error-box.is-visible {
         display: block;
       }
+      .retry-btn {
+        display: none;
+        width: 100%;
+        margin-top: 14px;
+        padding: 11px 16px;
+        border: none;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .retry-btn.is-visible {
+        display: block;
+      }
     </style>
   </head>
   <body>
     <main class="loader-card">
+      <div class="brand-badge" aria-hidden="true">1m</div>
       <div id="spinner" class="spinner" aria-hidden="true"></div>
       <h1 id="statusTitle">1min AI Client</h1>
-      <p id="statusMessage">ローカル AI サーバーを起動しています...</p>
+      <p id="statusMessage">ローカル AI エンジンを起動しています...</p>
+      <div id="stagePill" class="stage-pill">Node.js BFF 初期化中</div>
       <div id="errorBox" class="error-box" role="alert"></div>
+      <button id="retryBtn" type="button" class="retry-btn">再試行</button>
     </main>
     <script>
-      window.__showStartupError = function (message) {
-        var spinner = document.getElementById('spinner');
-        var title = document.getElementById('statusTitle');
-        var statusMessage = document.getElementById('statusMessage');
-        var errorBox = document.getElementById('errorBox');
-        if (spinner) spinner.style.display = 'none';
-        if (title) title.textContent = '起動に失敗しました';
-        if (statusMessage) statusMessage.textContent = 'ローカル BFF サーバーを初期化できませんでした。';
-        if (errorBox) {
-          errorBox.textContent = String(message || 'Unknown startup error');
-          errorBox.classList.add('is-visible');
+      (function () {
+        var stagePill = document.getElementById('stagePill');
+        var retryBtn = document.getElementById('retryBtn');
+        var stages = ['Node.js BFF 初期化中', 'ローカルサーバー準備中', 'UI 接続中...'];
+        var idx = 0;
+        var stageTimer = setInterval(function () {
+          idx = (idx + 1) % stages.length;
+          if (stagePill) stagePill.textContent = stages[idx];
+        }, 1600);
+
+        if (retryBtn) {
+          retryBtn.addEventListener('click', function () {
+            var spinner = document.getElementById('spinner');
+            var title = document.getElementById('statusTitle');
+            var statusMessage = document.getElementById('statusMessage');
+            var errorBox = document.getElementById('errorBox');
+            if (spinner) spinner.style.display = 'block';
+            if (title) title.textContent = '1min AI Client';
+            if (statusMessage) statusMessage.textContent = '再接続しています...';
+            if (stagePill) {
+              stagePill.style.display = 'inline-block';
+              stagePill.textContent = '再試行中...';
+            }
+            if (errorBox) errorBox.classList.remove('is-visible');
+            retryBtn.classList.remove('is-visible');
+            if (window.OneMinAndroid && typeof window.OneMinAndroid.retryBootstrap === 'function') {
+              window.OneMinAndroid.retryBootstrap();
+            } else {
+              window.location.reload();
+            }
+          });
         }
-      };
+
+        window.__showStartupError = function (message) {
+          clearInterval(stageTimer);
+          var spinner = document.getElementById('spinner');
+          var title = document.getElementById('statusTitle');
+          var statusMessage = document.getElementById('statusMessage');
+          var errorBox = document.getElementById('errorBox');
+          if (spinner) spinner.style.display = 'none';
+          if (stagePill) stagePill.style.display = 'none';
+          if (title) title.textContent = '起動に失敗しました';
+          if (statusMessage) statusMessage.textContent = 'ローカル BFF サーバーを初期化できませんでした。';
+          if (errorBox) {
+            errorBox.textContent = String(message || 'Unknown startup error');
+            errorBox.classList.add('is-visible');
+          }
+          if (retryBtn) retryBtn.classList.add('is-visible');
+        };
+      })();
     </script>
   </body>
 </html>

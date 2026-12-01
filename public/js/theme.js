@@ -71,11 +71,15 @@ export function updateThemeUI() {
   const mobileIconDark = document.getElementById('mobileThemeIconDark');
   const mobileIconLight = document.getElementById('mobileThemeIconLight');
   const mobileLabel = document.getElementById('mobileThemeLabel');
+  const topbarIconDark = document.getElementById('topbarThemeIconDark');
+  const topbarIconLight = document.getElementById('topbarThemeIconLight');
 
   if (iconDark) iconDark.classList.toggle('is-hidden', isDark);
   if (iconLight) iconLight.classList.toggle('is-hidden', !isDark);
   if (mobileIconDark) mobileIconDark.classList.toggle('is-hidden', isDark);
   if (mobileIconLight) mobileIconLight.classList.toggle('is-hidden', !isDark);
+  if (topbarIconDark) topbarIconDark.classList.toggle('is-hidden', isDark);
+  if (topbarIconLight) topbarIconLight.classList.toggle('is-hidden', !isDark);
 
   const key = isDark ? 'theme_light' : 'theme_dark';
   if (label) {
@@ -85,6 +89,14 @@ export function updateThemeUI() {
   if (mobileLabel) {
     mobileLabel.setAttribute?.('data-i18n', key);
     mobileLabel.textContent = t(key);
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.OneMinAndroid?.setSystemTheme?.(isDark);
+    } catch {
+      // Ignore native bridge sync error
+    }
   }
 
   return isDark;

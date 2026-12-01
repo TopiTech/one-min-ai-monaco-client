@@ -22,7 +22,7 @@ if (!existsSync(launcher)) {
 }
 
 const result = isWindows
-  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'gradlew.bat', 'assembleDebug'], {
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', launcher, 'assembleDebug'], {
       cwd: androidDir,
       stdio: 'inherit',
       shell: false,

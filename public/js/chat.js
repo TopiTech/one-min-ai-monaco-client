@@ -9,8 +9,13 @@ import { t } from './i18n.js';
 import { findTextCandidate } from './one-min-response.js';
 import { toast } from './toast.js';
 import { getActiveProvider, getProviderCapabilities } from './settings.js';
+import { copyTextSmart, shareTextSmart, triggerHaptic } from './android-bridge.js';
 
 const MAX_MESSAGES = 200;
+const CHAT_SESSIONS_STORAGE_KEY = 'monaco_client_chat_sessions';
+const CHAT_ACTIVE_SESSION_KEY = 'monaco_client_active_session';
+const MAX_STORED_SESSIONS = 25;
+const MAX_STORED_SESSION_MESSAGES = 60;
 const MAX_STREAM_MS = 5 * 60 * 1000;
 const UPLOAD_CONCURRENCY = 3;
 const MAX_STREAM_RETRIES = 2;
@@ -55,11 +60,242 @@ export function createChatState() {
     attachments: [],
     abortController: null,
     history: [],
+    currentSessionId: null,
   };
 }
 
 export function createChatManager(dom, state) {
   const MAX_CHAT_LENGTH = 50000;
+  let _sessions = [];
+  let _activeSessionId = null;
+
+  function readStoredSessions() {
+    try {
+      if (typeof localStorage === 'undefined') return [];
+      const raw = localStorage.getItem(CHAT_SESSIONS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeStoredSessions() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(
+        CHAT_SESSIONS_STORAGE_KEY,
+        JSON.stringify(_sessions.slice(0, MAX_STORED_SESSIONS)),
+      );
+      if (_activeSessionId) {
+        localStorage.setItem(CHAT_ACTIVE_SESSION_KEY, _activeSessionId);
+      } else {
+        localStorage.removeItem(CHAT_ACTIVE_SESSION_KEY);
+      }
+    } catch {
+      // Storage full or disabled — best-effort persistence
+    }
+  }
+
+  function ensureActiveSession() {
+    if (!_activeSessionId) {
+      _activeSessionId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      state.chat.currentSessionId = _activeSessionId;
+    }
+    let session = _sessions.find((s) => s.id === _activeSessionId);
+    if (!session) {
+      session = {
+        id: _activeSessionId,
+        title: dom.conversationTitle?.value?.trim() || t('chat_history_untitled'),
+        conversationId: dom.conversationId?.value?.trim() || '',
+        provider: getActiveProvider(),
+        model: dom.chatModel?.value || '',
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      _sessions.unshift(session);
+      if (_sessions.length > MAX_STORED_SESSIONS) {
+        _sessions.length = MAX_STORED_SESSIONS;
+      }
+    }
+    return session;
+  }
+
+  function deriveSessionTitle(messages, fallback) {
+    const firstUser = messages.find((m) => m.role === 'user' && m.content);
+    if (firstUser) {
+      const compact = firstUser.content.replace(/\s+/g, ' ').trim();
+      if (compact) return compact.length > 36 ? compact.slice(0, 36) + '...' : compact;
+    }
+    return fallback || t('chat_history_untitled');
+  }
+
+  function recordMessageToSession(role, content) {
+    if (!content || typeof localStorage === 'undefined') return;
+    if (_sessions.length === 0) _sessions = readStoredSessions();
+    const session = ensureActiveSession();
+    session.messages.push({ role, content: String(content) });
+    if (session.messages.length > MAX_STORED_SESSION_MESSAGES) {
+      session.messages.splice(0, session.messages.length - MAX_STORED_SESSION_MESSAGES);
+    }
+    session.conversationId = dom.conversationId?.value?.trim() || session.conversationId || '';
+    session.provider = getActiveProvider();
+    session.model = dom.chatModel?.value || session.model || '';
+    session.updatedAt = Date.now();
+    const customTitle = dom.conversationTitle?.value?.trim();
+    const isDefaultTitle = !customTitle || customTitle === 'My AI Conversation';
+    session.title = isDefaultTitle ? deriveSessionTitle(session.messages, customTitle) : customTitle;
+    _sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    writeStoredSessions();
+    renderHistoryList();
+  }
+
+  function renderHistoryList() {
+    if (typeof document === 'undefined') return;
+    const list = document.getElementById('chatHistoryList');
+    if (!list) return;
+    list.textContent = '';
+
+    const visible = _sessions.filter((s) => Array.isArray(s.messages) && s.messages.length > 0);
+    if (visible.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'chat-history-empty';
+      empty.textContent = t('chat_history_empty');
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const session of visible) {
+      const row = document.createElement('div');
+      row.className = `chat-history-item${session.id === _activeSessionId ? ' is-active' : ''}`;
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'chat-history-select';
+      selectBtn.onclick = () => {
+        loadSession(session.id);
+        window.dispatchEvent(new CustomEvent('chat-session-selected', { detail: { id: session.id } }));
+      };
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'chat-history-title';
+      titleSpan.textContent = session.title || t('chat_history_untitled');
+      selectBtn.appendChild(titleSpan);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'chat-history-del';
+      delBtn.setAttribute('aria-label', t('chat_history_delete'));
+      delBtn.title = t('chat_history_delete');
+      delBtn.textContent = '×';
+      delBtn.onclick = (e) => {
+        e.stopPropagation();
+        deleteSession(session.id);
+      };
+
+      row.appendChild(selectBtn);
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    }
+  }
+
+  function syncEmptyState() {
+    if (typeof document === 'undefined') return;
+    const emptyEl = document.getElementById('chatEmptyState');
+    if (!emptyEl || !dom.chatLog) return;
+    const hasMessages = (dom.chatLog.children?.length || 0) > 0;
+    emptyEl.classList?.toggle('u-hidden', hasMessages);
+  }
+
+  function syncScrollBottomBtn() {
+    if (typeof document === 'undefined') return;
+    const btn = document.getElementById('chatScrollBottomBtn');
+    const log = dom.chatLog;
+    if (!btn || !log) return;
+    const hasOverflow = log.scrollHeight - log.clientHeight > 60;
+    const nearBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 100;
+    btn.classList?.toggle('u-hidden', !hasOverflow || nearBottom);
+  }
+
+  function enhanceCodeBlocks(container) {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      typeof container?.querySelectorAll !== 'function'
+    ) {
+      return;
+    }
+    const pres = container.querySelectorAll('pre');
+    if (!pres || pres.length === 0) return;
+    for (const pre of pres) {
+      if (pre.parentElement?.classList?.contains?.('code-block-wrap')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'code-block-wrap';
+      pre.parentNode?.insertBefore?.(wrap, pre);
+      wrap.appendChild(pre);
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'code-copy-btn';
+      copyBtn.textContent = t('btn_copy');
+      copyBtn.onclick = async () => {
+        const codeText = pre.querySelector?.('code')?.textContent || pre.textContent || '';
+        const copied = await copyTextSmart(codeText).catch(() => false);
+        if (copied) {
+          copyBtn.textContent = t('btn_copied');
+          setTimeout(() => {
+            copyBtn.textContent = t('btn_copy');
+          }, 1500);
+        }
+      };
+      wrap.appendChild(copyBtn);
+    }
+  }
+
+  function appendMessageActions(msgDiv, getText) {
+    if (
+      !msgDiv ||
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      msgDiv.querySelector?.('.msg-actions')
+    ) {
+      return;
+    }
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'msg-action-btn';
+    copyBtn.textContent = t('btn_copy');
+    copyBtn.onclick = async () => {
+      const copied = await copyTextSmart(getText()).catch(() => false);
+      if (copied) {
+        copyBtn.textContent = t('btn_copied');
+        setTimeout(() => {
+          copyBtn.textContent = t('btn_copy');
+        }, 1500);
+      }
+    };
+    actions.appendChild(copyBtn);
+
+    const canShare = Boolean(
+      typeof window !== 'undefined' && (window.OneMinAndroid?.shareText || navigator?.share),
+    );
+    if (canShare) {
+      const shareBtn = document.createElement('button');
+      shareBtn.type = 'button';
+      shareBtn.className = 'msg-action-btn';
+      shareBtn.textContent = t('btn_share');
+      shareBtn.onclick = () => {
+        shareTextSmart('1min AI Client', getText()).catch(() => {});
+      };
+      actions.appendChild(shareBtn);
+    }
+
+    msgDiv.appendChild(actions);
+  }
 
   function updateSendButton() {
     const prompt = dom.chatPrompt ? dom.chatPrompt.value.trim() : '';
@@ -76,8 +312,9 @@ export function createChatManager(dom, state) {
 
     const adjustHeight = () => {
       textarea.style.height = 'auto';
-      const minHeight = 90;
-      const maxHeight = 240;
+      const isCompact = typeof window !== 'undefined' && window.innerWidth <= 768;
+      const minHeight = isCompact ? 48 : 90;
+      const maxHeight = isCompact ? 150 : 240;
       const scrollHeight = textarea.scrollHeight;
       const newHeight = Math.min(Math.max(scrollHeight, minHeight), maxHeight);
       textarea.style.height = `${newHeight}px`;
@@ -96,6 +333,20 @@ export function createChatManager(dom, state) {
     };
 
     textarea.addEventListener('input', update);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', adjustHeight);
+    }
+    if (dom.chatLog && typeof dom.chatLog.addEventListener === 'function') {
+      dom.chatLog.addEventListener('scroll', syncScrollBottomBtn, { passive: true });
+    }
+    const scrollBottomBtn =
+      typeof document !== 'undefined' ? document.getElementById('chatScrollBottomBtn') : null;
+    scrollBottomBtn?.addEventListener?.('click', () => {
+      if (dom.chatLog) {
+        dom.chatLog.scrollTop = dom.chatLog.scrollHeight;
+        syncScrollBottomBtn();
+      }
+    });
     update(); // initial state
   }
 
@@ -130,7 +381,7 @@ export function createChatManager(dom, state) {
     }
   }
 
-  function addMsg(role, content, images = []) {
+  function addMsg(role, content, images = [], { persist = true } = {}) {
     const div = document.createElement('div');
     div.className = `msg ${role === 'user' ? 'user' : 'ai'}`;
 
@@ -171,12 +422,17 @@ export function createChatManager(dom, state) {
     contentDiv.className = 'msg-content';
     if (role === 'ai') {
       renderMarkdownSafely(contentDiv, content);
+      enhanceCodeBlocks(contentDiv);
     } else {
       contentDiv.textContent = content;
     }
     div.appendChild(contentDiv);
+    if (content) {
+      appendMessageActions(div, () => content);
+    }
 
     dom.chatLog.appendChild(div);
+    syncEmptyState();
 
     // F-6: Only auto-scroll if the user was already at (or near) the bottom.
     // This prevents yanking users back down when they've scrolled up to
@@ -185,8 +441,12 @@ export function createChatManager(dom, state) {
     if (isNearBottom) {
       dom.chatLog.scrollTop = dom.chatLog.scrollHeight;
     }
+    syncScrollBottomBtn();
 
     pruneChatLog();
+    if (persist) {
+      recordMessageToSession(role, content);
+    }
   }
 
   function updateAttachmentPreview() {
@@ -412,6 +672,7 @@ export function createChatManager(dom, state) {
     aiContentDiv.appendChild(streamingIndicator);
     aiMsgDiv.appendChild(aiContentDiv);
     dom.chatLog.appendChild(aiMsgDiv);
+    syncEmptyState();
     dom.chatLog.setAttribute('aria-busy', 'true');
     // F-6: Only auto-scroll if the user was already near the bottom when they
     // sent the message. This prevents yanking users who had scrolled up to
@@ -762,8 +1023,13 @@ export function createChatManager(dom, state) {
       }
 
       renderMarkdownSafely(aiContentDiv, fullText);
+      enhanceCodeBlocks(aiContentDiv);
       aiMsgDiv.classList.remove('streaming');
+      appendMessageActions(aiMsgDiv, () => fullText);
+      recordMessageToSession('ai', fullText);
+      triggerHaptic('light');
       pruneChatLog();
+      syncScrollBottomBtn();
     } catch (e) {
       aiMsgDiv.classList.remove('streaming');
       exitedWithError = true;
@@ -818,6 +1084,92 @@ export function createChatManager(dom, state) {
     }
   }
 
+  function clearLogDom() {
+    if (!dom.chatLog) return;
+    while (dom.chatLog.firstChild) {
+      const child = dom.chatLog.firstChild;
+      if (child?._blobUrls && typeof URL?.revokeObjectURL === 'function') {
+        for (const u of child._blobUrls) URL.revokeObjectURL(u);
+      }
+      dom.chatLog.removeChild(child);
+    }
+    syncEmptyState();
+    syncScrollBottomBtn();
+  }
+
+  function startNewChat() {
+    if (state.chat.abortController) {
+      abortChat();
+    }
+    clearLogDom();
+    state.chat.history = [];
+    if (dom.conversationId) dom.conversationId.value = '';
+    if (dom.conversationTitle) dom.conversationTitle.value = 'My AI Conversation';
+    window.__saveConvState?.();
+    _activeSessionId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    state.chat.currentSessionId = _activeSessionId;
+    writeStoredSessions();
+    renderHistoryList();
+    triggerHaptic('light');
+  }
+
+  function loadSession(sessionId) {
+    if (_sessions.length === 0) _sessions = readStoredSessions();
+    const session = _sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    if (state.chat.abortController) {
+      abortChat();
+    }
+    _activeSessionId = session.id;
+    state.chat.currentSessionId = session.id;
+    clearLogDom();
+    if (dom.conversationId) dom.conversationId.value = session.conversationId || '';
+    if (dom.conversationTitle && session.title) dom.conversationTitle.value = session.title;
+    window.__saveConvState?.();
+    state.chat.history = [];
+    for (const msg of session.messages || []) {
+      addMsg(msg.role, msg.content, [], { persist: false });
+      state.chat.history.push({
+        role: msg.role === 'user' ? 'user' : 'assistant',
+        content: msg.content,
+      });
+    }
+    if (state.chat.history.length > 40) {
+      state.chat.history.splice(0, state.chat.history.length - 40);
+    }
+    writeStoredSessions();
+    renderHistoryList();
+  }
+
+  function deleteSession(sessionId) {
+    _sessions = _sessions.filter((s) => s.id !== sessionId);
+    if (_activeSessionId === sessionId) {
+      _activeSessionId = null;
+      writeStoredSessions();
+      startNewChat();
+      return;
+    }
+    writeStoredSessions();
+    renderHistoryList();
+  }
+
+  function initSessionHistory() {
+    _sessions = readStoredSessions();
+    try {
+      const savedActive =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_ACTIVE_SESSION_KEY) : null;
+      if (savedActive && _sessions.some((s) => s.id === savedActive && s.messages?.length > 0)) {
+        loadSession(savedActive);
+      } else {
+        renderHistoryList();
+        syncEmptyState();
+      }
+    } catch {
+      renderHistoryList();
+      syncEmptyState();
+    }
+  }
+
   return {
     addMsg,
     updateAttachmentPreview,
@@ -825,5 +1177,10 @@ export function createChatManager(dom, state) {
     abortChat,
     pruneChatLog,
     initCharCounter,
+    startNewChat,
+    loadSession,
+    deleteSession,
+    initSessionHistory,
+    syncEmptyState,
   };
 }
