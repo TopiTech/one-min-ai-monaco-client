@@ -108,6 +108,9 @@
   --sidebar-max-width: 320px;
   --topbar-height: 56px;
   --bottom-nav-height: 64px;
+  /* Height of the on-screen keyboard that overlaps the app shell (0 when closed
+     or when the native Android shell already resized the WebView). */
+  --keyboard-inset: 0px;
   --safe-area-inset-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
   --safe-area-inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
   --safe-area-inset-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
@@ -254,6 +257,8 @@ html,
 body {
   max-width: 100%;
   overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

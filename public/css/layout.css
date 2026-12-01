@@ -16,6 +16,13 @@
   }
 }
 
+/* Reserve only the part of the shell the mobile keyboard actually covers.
+   The native Android shell reports 0 here because Capacitor resizes the
+   WebView itself. */
+#app {
+  padding-bottom: var(--keyboard-inset, 0px);
+}
+
 /* Sidebar — Frosted Rail */
 .sidebar {
   padding: 18px 14px 16px;
@@ -931,11 +938,16 @@ html[data-platform='android'] .settings-setup-grid {
 
   .view {
     padding: 10px;
+    padding-left: calc(10px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(10px + var(--safe-area-inset-right, 0px));
     overflow-x: hidden;
+    overscroll-behavior: contain;
   }
 
   #chat.view {
     padding: 8px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
   }
 
   #chat .card.grow {
@@ -947,6 +959,52 @@ html[data-platform='android'] .settings-setup-grid {
   input:not([type='checkbox']):not([type='radio']):not([type='range']),
   select {
     font-size: 16px;
+  }
+
+  /* Component rules are more specific than the rule above, so re-state the
+     16px floor for the composer to keep Android/iOS from zooming on focus. */
+  .chat-input-wrap textarea,
+  .model-picker-search-row input {
+    font-size: 16px;
+  }
+
+  /* Media studio header and mode switch stack instead of squeezing. */
+  .media-header-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .media-mode-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .media-mode-tabs .picker-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 38px;
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  .studio-mobile-pane-tabs .picker-tab {
+    min-height: 40px;
+    font-size: 0.8rem;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    min-width: 0;
+    padding: 14px;
+  }
+
+  #imagePrompt {
+    min-height: 96px;
+  }
+
+  .studio-controls-card {
+    overscroll-behavior: contain;
   }
 
   .studio-mobile-pane-tabs {
@@ -970,6 +1028,8 @@ html[data-platform='android'] .settings-setup-grid {
 
   #coding.view {
     padding: 8px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
     overflow-y: auto;
   }
 
@@ -1064,14 +1124,47 @@ html[data-platform='android'] .settings-setup-grid {
 }
 
 @media (max-width: 480px) {
+  .topbar {
+    padding-left: calc(10px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(10px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar h2 {
+    font-size: 0.88rem;
+  }
+
+  .topbar-theme-btn {
+    width: 32px;
+    height: 32px;
+  }
+
   #status {
     padding: 5px;
     font-size: 0;
     gap: 0;
   }
 
+  .provider-switcher {
+    padding: 0 6px;
+  }
+
   .provider-select {
-    max-width: 92px;
+    min-width: 0;
+    max-width: 84px;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    padding: 12px;
+  }
+
+  #image .image-input-source,
+  #image .image-parameters-box {
+    padding: 10px 12px;
+  }
+
+  .image-result-grid {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   }
 
   .log {

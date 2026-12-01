@@ -181,7 +181,6 @@ public class MainActivity extends BridgeActivity {
             Insets sysInsets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
-            Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
             boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
 
             float density = getResources().getDisplayMetrics().density;
@@ -195,11 +194,10 @@ public class MainActivity extends BridgeActivity {
             lastInsetRightDp = Math.round(sysInsets.right / density);
             lastImeVisible = imeVisible;
 
-            int bottomPadding = imeVisible ? imeInsets.bottom : 0;
-            if (view.getPaddingBottom() != bottomPadding) {
-                view.setPadding(0, 0, 0, bottomPadding);
-            }
-
+            // Capacitor's SystemBars plugin already pads the decor view by the IME
+            // height and forwards the safe-area insets to the WebView. Adding the
+            // IME height here as well shrank the WebView twice, which showed up as
+            // a blank band between the app content and the keyboard.
             deliverInsetsToWebView();
             return windowInsets;
         });

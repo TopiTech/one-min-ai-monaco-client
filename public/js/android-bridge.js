@@ -282,24 +282,39 @@ export function initAndroidIntegration({ onAction, onBackRequest } = {}) {
     applyInsets(info.insetsTop, info.insetsBottom, info.insetsLeft, info.insetsRight, info.imeOpen);
   }
 
-  // Mobile web fallback: detect virtual keyboard via visualViewport shrink on small screens
-  if (!getNativeBridge() && window.visualViewport) {
-    let baseHeight = window.innerHeight;
+  // Mobile web fallback: in a plain browser the virtual keyboard only shrinks the
+  // visual viewport, so reserve exactly the covered height for the app shell.
+  // The native shell reports its IME state above and Capacitor already resizes the
+  // WebView, so this must not run there or the inset would be counted twice.
+  if (!getNativeBridge()) {
+    let frameId = 0;
     const syncViewportIme = () => {
-      if (window.innerWidth > 1024) {
-        root.classList.remove('ime-open');
-        return;
-      }
-      baseHeight = Math.max(baseHeight, window.innerHeight);
-      const activeTag = document.activeElement?.tagName;
-      const isTextFocused = activeTag === 'TEXTAREA' || activeTag === 'INPUT';
-      const heightDiff = baseHeight - window.visualViewport.height;
-      root.classList.toggle('ime-open', isTextFocused && heightDiff > 140);
+      frameId = 0;
+      const viewport = window.visualViewport;
+      const layoutHeight = window.innerHeight || 0;
+      const visibleHeight = viewport ? viewport.height : layoutHeight;
+      const offsetTop = viewport ? viewport.offsetTop : 0;
+      const zoomed = viewport ? viewport.scale > 1.05 : false;
+      const covered = Math.round(layoutHeight - visibleHeight - offsetTop);
+      const keyboardInset = !zoomed && covered > 80 ? covered : 0;
+      root.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
+      root.classList.toggle('ime-open', keyboardInset > 0);
     };
-    window.visualViewport.addEventListener('resize', syncViewportIme);
-    document.addEventListener('focusout', () => {
-      setTimeout(syncViewportIme, 80);
-    });
+    const scheduleViewportSync = () => {
+      if (frameId) return;
+      frameId = window.requestAnimationFrame
+        ? window.requestAnimationFrame(syncViewportIme)
+        : setTimeout(syncViewportIme, 16);
+    };
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', scheduleViewportSync);
+      window.visualViewport.addEventListener('scroll', scheduleViewportSync);
+    }
+    window.addEventListener('resize', scheduleViewportSync);
+    window.addEventListener('orientationchange', scheduleViewportSync);
+    document.addEventListener('focusin', () => setTimeout(scheduleViewportSync, 250));
+    document.addEventListener('focusout', () => setTimeout(scheduleViewportSync, 80));
+    syncViewportIme();
   }
 
   // Back button handler invoked by MainActivity
