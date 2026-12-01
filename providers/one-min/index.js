@@ -232,7 +232,7 @@ export const oneMinProvider = {
       signal,
       timeout,
     });
-    const normalizedDataRes = await normalizeOneMinRawResponse(dataRes, { context });
+    const normalizedDataRes = await normalizeOneMinRawResponse(dataRes, { context, signal });
     if (isFailedResponse(normalizedDataRes)) {
       throw new HttpError(
         502,
@@ -281,6 +281,14 @@ export const oneMinProvider = {
     const aiRecord = dataRes?.aiRecord || dataRes;
     const jobId = aiRecord?.uuid || null;
     if (isPendingStatusResponse(dataRes)) {
+      if (!jobId) {
+        throw new HttpError(
+          502,
+          '1min.ai video generate returned pending status without job uuid',
+          'UPSTREAM_INVALID_RESPONSE',
+          dataRes,
+        );
+      }
       return {
         status: 'PROCESSING',
         jobId,

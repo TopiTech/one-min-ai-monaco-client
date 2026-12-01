@@ -548,6 +548,23 @@ describe('FS Routes', () => {
       expect(renameMissingParentRes.status).toBe(400);
     });
 
+    test('POST /api/fs/create rejects existing directory and POST /api/fs/rename blocks overwriting existing files', async () => {
+      const existingDir = path.join(tmpDir, 'already-exists-dir');
+      await fs.mkdir(existingDir, { recursive: true });
+      const dirRes = await request(app).post('/api/fs/create').send({ path: existingDir, type: 'directory' });
+      expect(dirRes.status).toBe(400);
+
+      const src = path.join(tmpDir, 'src.txt');
+      const dest = path.join(tmpDir, 'dest.txt');
+      await fs.writeFile(src, 'source-data', 'utf-8');
+      await fs.writeFile(dest, 'precious-dest-data', 'utf-8');
+
+      const renameRes = await request(app).post('/api/fs/rename').send({ oldPath: src, newPath: dest });
+      expect(renameRes.status).toBe(400);
+      expect(await fs.readFile(dest, 'utf-8')).toBe('precious-dest-data');
+      expect(await fs.readFile(src, 'utf-8')).toBe('source-data');
+    });
+
     test('GET /api/fs/list does not set truncated: true when only protected entries remain', async () => {
       const { serverConfig } = await import('../config/server.js');
       const prevMax = serverConfig.fsMaxListEntries;

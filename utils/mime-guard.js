@@ -48,7 +48,13 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
   // starting with the letters "MZ" are not falsely rejected.
   const isPE = !isTextLikeMime && hex.startsWith('4D5A'); // MZ header (Windows executable)
   const isELF = hex.startsWith('7F454C46'); // ELF header (Linux executable)
-  if (isPE || isELF) {
+  const isMachO =
+    !isTextLikeMime &&
+    (hex.startsWith('FEEDFACE') ||
+      hex.startsWith('FEEDFACF') ||
+      hex.startsWith('CEFAEDFE') ||
+      hex.startsWith('CFFAEDFE'));
+  if (isPE || isELF || isMachO) {
     return false;
   }
 
@@ -93,6 +99,24 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     return hex.startsWith('00000100');
   }
 
+  // BMP: 42 4D ('BM')
+  if (mime === 'image/bmp') {
+    return hex.startsWith('424D');
+  }
+
+  // TIFF: 49 49 2A 00 (little-endian) or 4D 4D 00 2A (big-endian)
+  if (mime === 'image/tiff') {
+    return hex.startsWith('49492A00') || hex.startsWith('4D4D002A');
+  }
+
+  // AVIF: offset 4 ftyp (66 74 79 70) + brand avif/avis/mif1
+  if (mime === 'image/avif') {
+    if (buffer.length < 12) return false;
+    const isFtyp = buffer.toString('hex', 4, 8).toUpperCase() === '66747970';
+    const brand = buffer.toString('ascii', 8, 12);
+    return isFtyp && (brand === 'avif' || brand === 'avis' || brand === 'mif1');
+  }
+
   // PDF: %PDF (25 50 44 46)
   if (mime === 'application/pdf') {
     return hex.startsWith('25504446');
@@ -112,13 +136,46 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     return hex.startsWith('D0CF11E0A1B11AE1');
   }
 
-  // MP4: offset 4 ftyp (66 74 79 70)
-  if (mime === 'video/mp4') {
+  // MP4 / M4A: offset 4 ftyp (66 74 79 70)
+  if (mime === 'video/mp4' || mime === 'audio/mp4' || mime === 'audio/x-m4a') {
     if (buffer.length < 8) return false;
     return buffer.toString('hex', 4, 8).toUpperCase() === '66747970';
   }
 
-  // MP3: ID3 (49 44 33) or MPEG frame sync (FF FB / FF F3)
+  // QuickTime MOV: offset 4 ftyp / moov / mdat / wide / free
+  if (mime === 'video/quicktime') {
+    if (buffer.length < 8) return false;
+    const atom = buffer.toString('ascii', 4, 8);
+    return atom === 'ftyp' || atom === 'moov' || atom === 'mdat' || atom === 'wide' || atom === 'free';
+  }
+
+  // WebM / Matroska: EBML header (1A 45 DF A3)
+  if (mime === 'video/webm' || mime === 'audio/webm' || mime === 'video/x-matroska') {
+    return hex.startsWith('1A45DFA3');
+  }
+
+  // AVI: RIFF ... AVI
+  if (mime === 'video/x-msvideo') {
+    if (buffer.length < 12) return false;
+    return hex.startsWith('52494646') && buffer.toString('ascii', 8, 12) === 'AVI ';
+  }
+
+  // Ogg: OggS (4F 67 67 53)
+  if (mime === 'audio/ogg' || mime === 'video/ogg') {
+    return hex.startsWith('4F676753');
+  }
+
+  // FLAC: fLaC (66 4C 61 43)
+  if (mime === 'audio/flac') {
+    return hex.startsWith('664C6143');
+  }
+
+  // AAC: ADTS sync (FF F1 / FF F9) or ADIF (41 44 49 46)
+  if (mime === 'audio/aac') {
+    return hex.startsWith('FFF1') || hex.startsWith('FFF9') || hex.startsWith('41444946');
+  }
+
+  // MP3: ID3 (49 44 33) or MPEG frame sync (FF Fx)
   if (mime === 'audio/mpeg' || mime === 'audio/mp3') {
     return hex.startsWith('494433') || hex.startsWith('FFF');
   }

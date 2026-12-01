@@ -25,7 +25,7 @@ import { assetProxyHandler } from './services/asset-proxy.js';
 import { upload, mapMulterError, UPLOAD_TMP_DIR } from './middlewares/upload.js';
 import { startupCleanup, startPeriodicCleanup } from './services/tmp-cleanup.js';
 import { killAllActiveProcesses } from './services/command-runner.js';
-import { HttpError, ForbiddenError, BadRequestError } from './utils/errors.js';
+import { HttpError, ForbiddenError, BadRequestError, shouldExposeErrorText } from './utils/errors.js';
 import aiRoutes from './routes/ai/index.js';
 import { bindRequestAbortSignal } from './routes/ai/utils.js';
 import fsRoutes from './routes/fs.js';
@@ -50,14 +50,7 @@ export function shouldExposeDetails(req) {
   return dynamicExposeErrorDetails && isLocalHost;
 }
 
-export function shouldExposeErrorText(status, req) {
-  const isDev = process.env.NODE_ENV === 'development';
-  const isProduction =
-    process.env.NODE_ENV === 'production' ||
-    (!process.env.NODE_ENV && process.env.EXPOSE_ERROR_DETAILS !== 'true');
-  const isLocalHost = isDev || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req?.get?.('host') || '');
-  return status < 500 || !isProduction || isLocalHost;
-}
+export { shouldExposeErrorText };
 
 const MAX_IN_MEMORY_ASSET_FALLBACK_SIZE = 8 * 1024 * 1024;
 
@@ -550,7 +543,7 @@ export function createApp(options = {}) {
   protectedRouter.post('/assets/upload', (req, res, next) => {
     upload.single('asset')(req, res, (err) => {
       if (err) return next(mapMulterError(err));
-      handleAssetUpload(req, res, next);
+      Promise.resolve(handleAssetUpload(req, res, next)).catch(next);
     });
   });
 

@@ -26,7 +26,7 @@ jest.unstable_mockModule('../utils/api-client.js', () => ({
 
 const { createApp } = await import('../server.js');
 const { repairAndParseJson, parseXMLTags, parseAgentResponse } = await import('../public/js/utils.js');
-const { validateCodeSyntax, extractSymbols, getProjectMetadata } =
+const { validateCodeSyntax, validateCodeSyntaxAsync, extractSymbols, getProjectMetadata } =
   await import('../services/code-analyzer.js');
 
 describe('Agent Supercharge: Parser Robustness & JSON Self-Repair', () => {
@@ -237,6 +237,21 @@ export const deleteUser = async (id) => {
   test('validateCodeSyntax handles regex literals with quotes/brackets in TypeScript', () => {
     const tsWithRegex = `const singleRe = /['"(]/;\nconst multiRe = /[a-z]/g;\nexport function ok(v: string) { return singleRe.test(v); }`;
     expect(validateCodeSyntax(tsWithRegex, 'typescript').valid).toBe(true);
+  });
+
+  test('validateCodeSyntax handles JSX self-closing after expression props and CSS url(https://...)', async () => {
+    expect(validateCodeSyntax('return (<Foo x={1} />);', 'tsx')).toEqual({ valid: true });
+    expect(validateCodeSyntax('a { background: url(https://example.com/bg.png); }', 'css')).toEqual({
+      valid: true,
+    });
+    expect(
+      validateCodeSyntax('// { comment\na { background: url(https://example.com/bg.png); }', 'scss'),
+    ).toEqual({ valid: true });
+
+    expect(await validateCodeSyntaxAsync('export const ok = 1;', 'javascript')).toEqual({ valid: true });
+    const badAsync = await validateCodeSyntaxAsync('const broken = ;', 'javascript');
+    expect(badAsync.valid).toBe(false);
+    expect(badAsync.line).toBe(1);
   });
 
   test('extractSymbols ignores declarations inside multiline block comments and string literals', () => {

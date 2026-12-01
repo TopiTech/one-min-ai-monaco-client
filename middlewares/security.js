@@ -38,16 +38,28 @@ export function isAllowedHostHeader(hostStr) {
 }
 
 export function isAllowedOriginStr(originStr) {
+  if (!originStr || typeof originStr !== 'string') return false;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?$/i.test(originStr)) return true;
-  let normalized = originStr;
-  try {
-    if (/^https?:\/\//i.test(originStr)) {
-      normalized = new URL(originStr).origin;
+  if (/^https?:\/\//i.test(originStr)) {
+    try {
+      const parsed = new URL(originStr);
+      // Require an exact canonical origin string (no trailing slash, path, query, hash, or credentials)
+      if (
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash ||
+        originStr.endsWith('/')
+      ) {
+        return false;
+      }
+      if (normalizedCustomOrigins.includes(parsed.origin)) return true;
+      return customOrigins.some((o) => o.toLowerCase() === parsed.origin);
+    } catch {
+      return false;
     }
-  } catch {
-    // keep raw originStr
   }
-  if (normalizedCustomOrigins.includes(normalized)) return true;
   // Fallback: exact match against raw custom origins
   return customOrigins.includes(originStr);
 }

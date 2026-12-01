@@ -349,8 +349,33 @@ export function pickOneForAllSize(entry, { size, aspectRatio } = {}) {
 
   if (size && /^\d+x\d+$/.test(String(size)) && codes.length > 0) {
     // Match a pixel size to the ratio the catalog advertises for it.
-    const matched = enabled.find((item) => item.ratio === size || item.code === size);
-    if (matched) return matched.code;
+    const [wStr, hStr] = String(size).split('x');
+    const w = Number(wStr);
+    const h = Number(hStr);
+    if (w > 0 && h > 0) {
+      const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+      const d = gcd(w, h);
+      const reducedRatio = `${w / d}:${h / d}`;
+      const exactMatch = enabled.find((item) => item.ratio === reducedRatio || item.code === reducedRatio);
+      if (exactMatch) return exactMatch.code;
+
+      const targetAspect = w / h;
+      let closest = null;
+      let bestDiff = Infinity;
+      for (const item of enabled) {
+        const match = String(item.ratio || item.code || '').match(/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/);
+        if (!match) continue;
+        const rw = Number(match[1]);
+        const rh = Number(match[2]);
+        if (rw <= 0 || rh <= 0) continue;
+        const diff = Math.abs(Math.log(targetAspect / (rw / rh)));
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          closest = item;
+        }
+      }
+      if (closest) return closest.code;
+    }
   }
 
   const defaultSize = enabled.find((item) => item.default);

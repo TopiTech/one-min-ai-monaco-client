@@ -915,5 +915,41 @@ describe('AI Routes Integration Tests', () => {
       expect(plusJsonRes.status).toBe(200);
       expect(plusJsonRes.text).toContain('plus-json fallback');
     });
+
+    test('rejects aggregate oversized messages, non-string prompt objects, and handles /code/run edge cases', async () => {
+      // Non-string prompt must return 400 instead of coercing "[object Object]"
+      const objPromptRes = await request(app)
+        .post('/api/chat')
+        .send({ prompt: { bad: true } });
+      expect(objPromptRes.status).toBe(400);
+
+      // Aggregate messages > 200,000 chars must return 400
+      const bigMessages = Array.from({ length: 5 }, () => ({ role: 'user', content: 'x'.repeat(45000) }));
+      const bigMsgRes = await request(app).post('/api/chat').send({ messages: bigMessages });
+      expect(bigMsgRes.status).toBe(400);
+
+      // /code/run with code: "", uppercase extension, and missing parent dir
+      const { serverConfig } = await import('../config/server.js');
+      const prevRun = serverConfig.enableCodeRun;
+      serverConfig.enableCodeRun = true;
+      try {
+        const emptyCodeRes = await request(app).post('/api/code/run').send({
+          code: '',
+          language: 'javascript',
+          extension: 'JS',
+        });
+        expect(emptyCodeRes.status).toBe(200);
+        expect(emptyCodeRes.body.exitCode).toBe(0);
+
+        const missingDirRes = await request(app).post('/api/code/run').send({
+          filePath: 'nonexistent-parent-dir-xyz/app.js',
+          code: 'console.log(1)',
+          language: 'javascript',
+        });
+        expect(missingDirRes.status).toBe(404);
+      } finally {
+        serverConfig.enableCodeRun = prevRun;
+      }
+    });
   });
 });

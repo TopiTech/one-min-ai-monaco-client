@@ -15,11 +15,11 @@ const videoGenerateSchema = z
   .object({
     provider: z.enum(['1min', '1forall']).optional(),
     prompt: z
-      .preprocess((v) => (v === undefined || v === null ? '' : String(v)), z.string().max(20_000))
+      .preprocess((v) => (v === undefined || v === null ? '' : v), z.string().max(20_000))
       .optional()
       .default(''),
     imageUrl: z
-      .preprocess((v) => (v === undefined || v === null ? '' : String(v)), z.string().max(4096))
+      .preprocess((v) => (v === undefined || v === null ? '' : v), z.string().max(4096))
       .optional()
       .default(''),
     model: z.string().max(200, 'model is too long').optional(),

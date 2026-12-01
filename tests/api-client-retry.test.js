@@ -767,4 +767,41 @@ describe('normalizeOneMinResponse', () => {
       name: 'AbortError',
     });
   });
+
+  test('creates retry attempt timeout signal after backoff delay rather than before', async () => {
+    const { serverConfig } = await import('../config/server.js');
+    const prevAttempts = serverConfig.apiRetryAttempts;
+    serverConfig.apiRetryAttempts = 1;
+
+    try {
+      let attemptCount = 0;
+      globalThis.fetch = jest.fn(async (_url, init) => {
+        attemptCount++;
+        if (attemptCount === 1) {
+          return new Response('rate limited', {
+            status: 429,
+            headers: { 'Retry-After': '1' },
+          });
+        }
+        // Retry backoff was 1000ms while timeout is 300ms: signal must NOT be aborted yet!
+        expect(init.signal.aborted).toBe(false);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const { createHttpClient } = await import('../utils/http-client.js');
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({}),
+      });
+      const res = await client('/models', { method: 'GET', timeout: 300 });
+      expect(res).toEqual({ ok: true });
+      expect(attemptCount).toBe(2);
+    } finally {
+      serverConfig.apiRetryAttempts = prevAttempts;
+    }
+  });
 });

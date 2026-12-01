@@ -27,7 +27,7 @@ const codeGenerateSchema = z.object({
   provider: z.enum(['1min', '1forall']).optional(),
   useOpenAiCompat: z.boolean().optional(),
   instruction: z.preprocess(
-    (val) => (val === undefined || val === null ? '' : String(val)),
+    (val) => (val === undefined || val === null ? '' : val),
     z
       .string()
       .refine((val) => val.trim().length > 0, { message: 'instruction is required' })
@@ -36,7 +36,7 @@ const codeGenerateSchema = z.object({
   fileName: z.string().default('untitled'),
   language: z.string().default('plaintext'),
   code: z.preprocess(
-    (val) => (val === undefined || val === null ? '' : String(val)),
+    (val) => (val === undefined || val === null ? '' : val),
     z.string().refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   ),
   model: z.string().optional(),
@@ -355,7 +355,9 @@ router.post('/run', async (req, res, next) => {
       resolvedFilePath = validatePath(filePath);
       assertNotProtectedPath(resolvedFilePath);
     }
-    const ext = extension || (resolvedFilePath ? pathPkg.extname(resolvedFilePath).replace('.', '') : '');
+    const ext = (
+      extension || (resolvedFilePath ? pathPkg.extname(resolvedFilePath).replace('.', '') : '')
+    ).toLowerCase();
 
     const isPython = ext === 'py' || language === 'python';
     const isJavascript = ext === 'js' || ext === 'mjs' || ext === 'cjs' || language === 'javascript';
@@ -381,7 +383,7 @@ router.post('/run', async (req, res, next) => {
     // directory instead of the path that was actually authorized.
     targetPath = resolvedFilePath;
 
-    if (code) {
+    if (code !== undefined) {
       // SEC-5: Defense-in-depth. The schema already restricts `extension` to
       // alphanumeric, but sanitize again and assert the resolved tmp path stays
       // inside tmpDir before writing anything to disk.
@@ -392,7 +394,7 @@ router.post('/run', async (req, res, next) => {
           .slice(0, 10) || defaultExt;
       const writeSnippet = async (dir) => {
         const tmpDir = pathPkg.resolve(dir);
-        await fsPkg.mkdir(tmpDir, { recursive: true });
+        await fsPkg.mkdir(tmpDir, { recursive: true, mode: 0o700 });
         const candidate = pathPkg.join(
           tmpDir,
           `code_run_${cryptoPkg.randomBytes(6).toString('hex')}.${safeExt}`,
@@ -400,7 +402,7 @@ router.post('/run', async (req, res, next) => {
         if (!pathPkg.resolve(candidate).startsWith(tmpDir + pathPkg.sep)) {
           throw new HttpError(400, 'Invalid extension', 'INVALID_EXTENSION');
         }
-        await fsPkg.writeFile(candidate, code, 'utf-8');
+        await fsPkg.writeFile(candidate, code, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
         return candidate;
       };
       let tmpFile;
@@ -422,6 +424,17 @@ router.post('/run', async (req, res, next) => {
     }
 
     const cwd = resolvedFilePath ? pathPkg.dirname(resolvedFilePath) : PROJECT_ROOT;
+    try {
+      const cwdStat = await fsPkg.stat(cwd);
+      if (!cwdStat.isDirectory()) {
+        return res.status(400).json({ error: 'Working directory is not a directory.' });
+      }
+    } catch (cwdErr) {
+      if (cwdErr?.code === 'ENOENT') {
+        return res.status(404).json({ error: 'Working directory does not exist.' });
+      }
+      throw cwdErr;
+    }
 
     const safeEnv = getSafeEnv();
 

@@ -9,8 +9,24 @@ const STORAGE_KEY_THEME = 'monaco_client_theme';
 
 let _themeToggleTimer = null;
 
+function safeThemeStorageGet() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY_THEME) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeThemeStorageSet(value) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY_THEME, value);
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
+
 export function initTheme() {
-  const saved = localStorage.getItem(STORAGE_KEY_THEME);
+  const saved = safeThemeStorageGet();
   if (saved) {
     document.documentElement.setAttribute('data-theme', saved);
   } else {
@@ -24,7 +40,7 @@ export function initTheme() {
   if (!saved) {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
       // Only auto-switch if user has never explicitly set a theme
-      if (!localStorage.getItem(STORAGE_KEY_THEME)) {
+      if (!safeThemeStorageGet()) {
         document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
         updateThemeUI();
       }
@@ -54,7 +70,7 @@ export function toggleTheme() {
   }
 
   document.documentElement.setAttribute('data-theme', next);
-  localStorage.setItem(STORAGE_KEY_THEME, next);
+  safeThemeStorageSet(next);
   updateThemeUI();
 
   return next;
@@ -103,7 +119,7 @@ export function updateThemeUI() {
 }
 
 export function getSavedTheme() {
-  return localStorage.getItem(STORAGE_KEY_THEME);
+  return safeThemeStorageGet();
 }
 
 export function isDarkTheme() {

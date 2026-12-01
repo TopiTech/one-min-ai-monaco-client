@@ -582,4 +582,37 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  test('Phase 2 provider edge cases: missing jobId, pixel-to-ratio sizing, and null min_max_tokens', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(JSON.stringify({ status: 'pending' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    await expect(
+      oneForAllProvider.generateImage({
+        prompt: 'test',
+        model: 'flux-1',
+        async: true,
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_INVALID_RESPONSE' });
+
+    const { pickOneForAllSize } = await import('../providers/one-for-all/images.js');
+    const ratioEntry = {
+      meta: {
+        sizes: [
+          { code: '1:1', ratio: '1:1', default: true, enabled: true },
+          { code: '16:9', ratio: '16:9', enabled: true },
+          { code: '3:4', ratio: '3:4', enabled: true },
+        ],
+      },
+    };
+    expect(pickOneForAllSize(ratioEntry, { size: '1280x720' })).toBe('16:9');
+    expect(pickOneForAllSize(ratioEntry, { size: '1792x1024' })).toBe('16:9');
+
+    const { registerOneForAllModelLimits } = await import('../providers/one-for-all/models.js');
+    registerOneForAllModelLimits([{ id: 'null-min-model', min_max_tokens: null, default_max_tokens: null }]);
+    expect(resolveOneForAllMaxTokens({ requestedMaxTokens: 0.5, model: 'null-min-model' })).toBe(1);
+  });
 });

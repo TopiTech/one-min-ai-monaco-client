@@ -73,6 +73,8 @@ describe('services/key-store.js', () => {
 
   test('maskApiKey never reveals full key', () => {
     expect(maskApiKey('')).toBeNull();
+    expect(maskApiKey('abcd')).toBe('****');
+    expect(maskApiKey('a')).toBe('****');
     expect(maskApiKey('12345678')).toBe('12...78');
     expect(maskApiKey('sk_live_abcdef123456')).toBe('sk_l...3456');
   });

@@ -292,6 +292,7 @@ describe('Video, Jobs, and Multi-Provider Route Integration Tests', () => {
           data: [{ url: 'https://voicegen-storage.s3.amazonaws.com/img.png' }],
           code_ref: 'ref-abort-test',
           status: 'pending',
+          aiRecord: { uuid: 'vid-abort-test', status: 'PROCESSING' },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );

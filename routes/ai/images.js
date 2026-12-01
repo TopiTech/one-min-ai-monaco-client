@@ -38,7 +38,7 @@ const imagePromptSchema = z
   .refine((val) => val.trim().length > 0, { message: 'prompt is required' });
 
 const optionalPromptSchema = z.preprocess(
-  (val) => (val === undefined || val === null ? undefined : String(val)),
+  (val) => (val === undefined || val === null ? undefined : val),
   imagePromptSchema.optional(),
 );
 
@@ -57,7 +57,7 @@ const imageReferenceSchema = z
   .refine((val) => val.trim().length > 0, { message: 'imageUrl or asset key is required' });
 
 const optionalReferenceSchema = z.preprocess(
-  (val) => (val === undefined || val === null ? undefined : String(val)),
+  (val) => (val === undefined || val === null ? undefined : val),
   imageReferenceSchema.optional(),
 );
 

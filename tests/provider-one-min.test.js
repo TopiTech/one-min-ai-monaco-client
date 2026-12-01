@@ -295,4 +295,20 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
       }),
     ).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_API_ERROR' });
   });
+
+  test('generateVideo rejects pending response when aiRecord.uuid is missing', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(JSON.stringify({ aiRecord: { status: 'PROCESSING' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await expect(
+      oneMinProvider.generateVideo({
+        model: 'kling',
+        prompt: 'waves',
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_INVALID_RESPONSE' });
+  });
 });

@@ -5,7 +5,7 @@
  * Only the marked.min.js and DOMPurify purify.min.js bundles are vendored;
  * Monaco is handled separately by copy-monaco.js.
  */
-import { cpSync, existsSync, mkdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,12 +34,19 @@ for (const f of files) {
     console.error(`Vendor source missing: ${f.src}`);
     process.exit(1);
   }
-  // Always overwrite vendored files so dependency updates (especially
-  // security fixes in DOMPurify/marked) are reflected on the next start.
+  // Always overwrite vendored files via temp+rename so dependency updates (especially
+  // security fixes in DOMPurify/marked) are reflected atomically on the next start.
+  const tmpDest = `${f.dest}.tmp-${process.pid}`;
   try {
-    cpSync(f.src, f.dest, { recursive: false });
+    cpSync(f.src, tmpDest, { recursive: false });
+    renameSync(tmpDest, f.dest);
     copied++;
   } catch (err) {
+    try {
+      unlinkSync(tmpDest);
+    } catch {
+      // Best-effort cleanup of incomplete temp file
+    }
     console.error(`Failed to copy vendor asset from ${f.src} to ${f.dest}:`, err.message);
     console.error(
       `Please verify that you have write permissions to ${vendorDir} and that node_modules is properly installed (npm install).`,

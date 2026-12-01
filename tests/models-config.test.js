@@ -378,6 +378,82 @@ describe('config/models.js', () => {
       const grokNonReasoning = getChatModels('1min').find((m) => m.id === 'grok-4-fast-non-reasoning');
       expect(grokNonReasoning).toBeDefined();
       expect(grokNonReasoning.tags).not.toContain('reasoning');
+
+      const { getVideoModels } = await import('../config/models.js');
+      const veo3 = getVideoModels('1min').find((m) => m.id === 'veo3-video');
+      expect(veo3).toBeDefined();
+      expect(veo3.tags).not.toContain('reasoning');
+    });
+
+    test('coalesces queued extended model fetches while non-extended fetches run concurrently', async () => {
+      const prevKey = process.env.ONE_MIN_AI_API_KEY;
+      process.env.ONE_MIN_AI_API_KEY = 'test-1min-key';
+
+      try {
+        const resolversWave1 = [];
+        const resolversWave2 = [];
+
+        globalThis.fetch = jest.fn((url) => {
+          const urlStr = String(url);
+          const isExtendedOnly = urlStr.includes('VIDEO') || urlStr.includes('/openai/v1/models');
+          return new Promise((resolve) => {
+            if (!isExtendedOnly && resolversWave1.length < 4 && resolversWave2.length === 0) {
+              resolversWave1.push(resolve);
+            } else {
+              resolversWave2.push(resolve);
+            }
+          });
+        });
+
+        const { fetchModels } = await import('../config/models.js');
+        const okJson = (items = []) => ({
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => ({ models: items }),
+          text: async () => JSON.stringify({ models: items }),
+        });
+
+        // Start a non-extended fetch (4 feature endpoints)
+        const p1 = fetchModels({ provider: '1min', includeAll: false });
+        // Wait until wave 1's 4 requests are all in flight
+        for (let i = 0; i < 20 && resolversWave1.length < 4; i++) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        expect(resolversWave1).toHaveLength(4);
+
+        // Queue an extended fetch behind p1 — it must wait without starting wave 2 yet
+        const p2 = fetchModels({ provider: '1min', includeAll: true });
+        await new Promise((r) => setTimeout(r, 15));
+        expect(resolversWave2).toHaveLength(0);
+
+        // Complete wave 1
+        for (const r of resolversWave1) r(okJson([{ type: 'CHAT', id: 'm1', label: 'M1' }]));
+        await p1;
+
+        // Now p2's wave 2 starts (6 feature calls, then 1 compat catalog call)
+        for (let i = 0; i < 20 && resolversWave2.length < 6; i++) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        expect(resolversWave2).toHaveLength(6);
+        for (const r of resolversWave2.splice(0)) {
+          r(okJson([{ type: 'CHAT', id: 'm2', label: 'M2' }]));
+        }
+        // Resolve the compat catalog call that follows Promise.allSettled
+        for (let i = 0; i < 20 && resolversWave2.length < 1; i++) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        for (const r of resolversWave2.splice(0)) {
+          r(okJson([]));
+        }
+        await p2;
+      } finally {
+        if (prevKey === undefined) {
+          delete process.env.ONE_MIN_AI_API_KEY;
+        } else {
+          process.env.ONE_MIN_AI_API_KEY = prevKey;
+        }
+      }
     });
 
     test('ignores stale in-flight sync results if resetProviderModels runs mid-fetch', async () => {

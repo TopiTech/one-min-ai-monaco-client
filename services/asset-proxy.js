@@ -49,13 +49,20 @@ export function isTrustedAssetUrl(parsed) {
   if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) {
     return false;
   }
-  const apiHost = new URL(serverConfig.apiBaseUrl).hostname;
-  const assetHost = new URL(serverConfig.assetBaseUrl).hostname;
-  const oneForAllHost = new URL(serverConfig.oneForAllApiBaseUrl).hostname;
-  const allowedHosts = [assetHost, apiHost, 'storage.1min.ai', oneForAllHost];
+  const allowedOrigins = [
+    new URL(serverConfig.assetBaseUrl).origin,
+    new URL(serverConfig.apiBaseUrl).origin,
+    new URL(serverConfig.oneForAllApiBaseUrl).origin,
+    'https://storage.1min.ai',
+  ];
 
-  if (allowedHosts.some((h) => parsed.hostname === h)) {
+  if (allowedOrigins.includes(parsed.origin)) {
     return true;
+  }
+
+  // Cloud S3 buckets are only trusted over standard HTTPS without custom ports.
+  if (parsed.protocol !== 'https:' || parsed.port !== '') {
+    return false;
   }
 
   if (serverConfig.s3Bucket && isS3BucketUrl(parsed, [serverConfig.s3Bucket])) {
@@ -71,6 +78,7 @@ export function isTrustedAssetUrl(parsed) {
 
 export async function assetProxyHandler(req, res, next) {
   let abort = null;
+  const clientClosedRef = { value: false };
   try {
     const { url: rawUrl, key: rawKey } = req.query;
     if (
@@ -106,10 +114,9 @@ export async function assetProxyHandler(req, res, next) {
     }
 
     abort = buildAssetProxyAbortSignal(serverConfig.assetProxyTimeoutMs);
-    let clientClosed = false;
     const onClose = () => {
       if (!res.writableEnded) {
-        clientClosed = true;
+        clientClosedRef.value = true;
         abort.abort();
       }
     };
@@ -130,7 +137,7 @@ export async function assetProxyHandler(req, res, next) {
           }
           response = await fetch(currentUrl, fetchOpts);
         } catch (err) {
-          if (clientClosed || res.destroyed || res.writableEnded) {
+          if (clientClosedRef.value || res.destroyed || res.writableEnded) {
             return;
           }
           if (err?.name === 'AbortError' || abort.isTimedOut()) {
@@ -175,15 +182,21 @@ export async function assetProxyHandler(req, res, next) {
       const contentType = response.headers.get('content-type') || 'application/octet-stream';
       const normalizedMime = contentType.split(';')[0].trim().toLowerCase();
       if (
-        /^(?:text\/html|application\/(?:x-)?(?:javascript|ecmascript)|text\/(?:javascript|ecmascript|xsl)|image\/svg\+xml|application\/(?:xhtml|xslt|rdf|mathml)\+xml|text\/xml|application\/xml)$/i.test(
+        /^(?:text\/html|application\/(?:x-)?(?:javascript|ecmascript)|text\/(?:javascript|ecmascript|xsl)|multipart\/x-mixed-replace|text\/xml|application\/xml)$/i.test(
           normalizedMime,
-        )
+        ) ||
+        /\+xml$/i.test(normalizedMime)
       ) {
         await response.body?.cancel?.().catch(() => {});
         return res.status(403).json({ error: 'Unsupported content type from upstream' });
       }
+      const isInlineSafeMedia =
+        /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/.test(normalizedMime) ||
+        normalizedMime.startsWith('video/') ||
+        normalizedMime.startsWith('audio/') ||
+        normalizedMime === 'application/pdf';
       res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Content-Disposition', isInlineSafeMedia ? 'inline' : 'attachment');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300, stale-while-revalidate=600');
       const acceptRanges = response.headers.get('accept-ranges');
@@ -213,27 +226,42 @@ export async function assetProxyHandler(req, res, next) {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (clientClosed || res.destroyed || res.writableEnded) {
+            if (clientClosedRef.value || res.destroyed || res.writableEnded) {
               await reader.cancel().catch(() => {});
               return;
             }
             if (value && value.byteLength > 0) {
               const canContinue = res.write(value);
               if (!canContinue && res.once) {
-                await new Promise((resolve) => {
-                  const doneWait = () => {
-                    res.off?.('drain', doneWait);
-                    res.off?.('close', doneWait);
-                    res.off?.('error', doneWait);
-                    abort.signal?.removeEventListener?.('abort', doneWait);
-                    resolve(undefined);
-                  };
-                  res.once('drain', doneWait);
-                  res.once('close', doneWait);
-                  res.once('error', doneWait);
-                  abort.signal?.addEventListener?.('abort', doneWait, { once: true });
-                });
-                if (abort.signal?.aborted || clientClosed || res.destroyed || res.writableEnded) {
+                if (
+                  !abort.signal?.aborted &&
+                  !clientClosedRef.value &&
+                  !res.destroyed &&
+                  !res.writableEnded
+                ) {
+                  await new Promise((resolve) => {
+                    const doneWait = () => {
+                      res.off?.('drain', doneWait);
+                      res.off?.('close', doneWait);
+                      res.off?.('error', doneWait);
+                      abort.signal?.removeEventListener?.('abort', doneWait);
+                      resolve(undefined);
+                    };
+                    res.once('drain', doneWait);
+                    res.once('close', doneWait);
+                    res.once('error', doneWait);
+                    abort.signal?.addEventListener?.('abort', doneWait, { once: true });
+                    if (
+                      abort.signal?.aborted ||
+                      clientClosedRef.value ||
+                      res.destroyed ||
+                      res.writableEnded
+                    ) {
+                      doneWait();
+                    }
+                  });
+                }
+                if (abort.signal?.aborted || clientClosedRef.value || res.destroyed || res.writableEnded) {
                   await reader.cancel().catch(() => {});
                   if (abort.signal?.aborted && !res.destroyed && !res.writableEnded) {
                     res.destroy();
@@ -256,7 +284,7 @@ export async function assetProxyHandler(req, res, next) {
       abort.clear();
     }
   } catch (err) {
-    if (res.destroyed || res.writableEnded) {
+    if (clientClosedRef.value || res.destroyed || res.writableEnded) {
       return;
     }
     const clearResponseStreamHeaders = () => {

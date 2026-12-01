@@ -18,12 +18,30 @@ let _translations = {};
 let _loadingPromise = null;
 let _langRequestId = 0;
 
+function safeStorageGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
+
 /**
  * Get nested value from object by dot-separated key.
  * e.g. deepGet({ a: { b: 'val' } }, 'a.b') => 'val'
  */
 function deepGet(obj, keyPath) {
-  return keyPath.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : undefined), obj);
+  return keyPath
+    .split('.')
+    .reduce((acc, k) => (acc && typeof acc === 'object' && Object.hasOwn(acc, k) ? acc[k] : undefined), obj);
 }
 
 /**
@@ -50,7 +68,7 @@ async function loadTranslations(lang, reqId) {
         if (reqId === _langRequestId) {
           _translations = fallbackData;
           _currentLang = DEFAULT_LANG;
-          localStorage.setItem(I18N_STORAGE_KEY, DEFAULT_LANG);
+          safeStorageSet(I18N_STORAGE_KEY, DEFAULT_LANG);
         }
         return true;
       } catch {
@@ -164,7 +182,7 @@ export function t(key, params, fallback) {
  * Call this once at application startup.
  */
 export async function initI18n() {
-  const saved = localStorage.getItem(I18N_STORAGE_KEY);
+  const saved = safeStorageGet(I18N_STORAGE_KEY);
   const initialLang = SUPPORTED_LANGS.includes(saved) ? saved : DEFAULT_LANG;
   const reqId = ++_langRequestId;
   _currentLang = initialLang;
@@ -192,7 +210,7 @@ export async function setLanguage(lang) {
   }
   const reqId = ++_langRequestId;
   _currentLang = lang;
-  localStorage.setItem(I18N_STORAGE_KEY, lang);
+  safeStorageSet(I18N_STORAGE_KEY, lang);
   const loaded = await loadTranslations(lang, reqId);
   if (!loaded || reqId !== _langRequestId) return;
   applyTranslations();

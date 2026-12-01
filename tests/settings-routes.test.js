@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import request from 'supertest';
-import { resetKeyStoreCache, setKeyStoreFilePath } from '../services/key-store.js';
+import { resetKeyStoreCache, setKeyStoreFilePath, setApiKey } from '../services/key-store.js';
 
 const { createApp } = await import('../server.js');
 
@@ -160,5 +160,21 @@ describe('Settings API routes (/api/settings)', () => {
 
     expect(failRes.status).toBe(401);
     expect(cancelErrSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('POST /api/settings/keys rejects non-401 upstream 5xx/429 errors without overwriting existing key', async () => {
+    await setApiKey('1forall', 'sk_live_existing_working_key');
+    globalThis.fetch = jest.fn(async () => new Response('Service Unavailable', { status: 503 }));
+
+    const res = await request(app).post('/api/settings/keys').send({
+      provider: '1forall',
+      apiKey: 'sk_live_unverified_replacement',
+      verify: true,
+    });
+
+    expect(res.status).toBe(502);
+    expect(res.body.code).toBe('KEY_VERIFICATION_FAILED');
+    const providersRes = await request(app).get('/api/settings/providers');
+    expect(providersRes.body.providers['1forall'].masked).toBe('sk_l..._key');
   });
 });

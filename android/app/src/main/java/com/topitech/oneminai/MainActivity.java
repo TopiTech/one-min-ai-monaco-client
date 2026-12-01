@@ -106,6 +106,7 @@ public class MainActivity extends BridgeActivity {
     private static final long HEALTH_POLL_INTERVAL_MS = 250L;
     private static final long BACK_EXIT_WINDOW_MS = 2000L;
     private static final long MAX_SHARED_FILE_BYTES = 25L * 1024L * 1024L;
+    private static final long MAX_MEDIA_BASE64_BYTES = 50L * 1024L * 1024L;
 
     // node::Start() relies on process-wide V8 singletons that cannot be restarted cleanly once exited.
     private static final AtomicReference<NodeState> nodeState = new AtomicReference<>(NodeState.NOT_STARTED);
@@ -113,6 +114,7 @@ public class MainActivity extends BridgeActivity {
 
     private final AtomicBoolean webViewListenerRegistered = new AtomicBoolean(false);
     private final AtomicBoolean webViewConfigured = new AtomicBoolean(false);
+    private final AtomicBoolean webViewPageLoaded = new AtomicBoolean(false);
     private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
     private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
@@ -327,6 +329,7 @@ public class MainActivity extends BridgeActivity {
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(15_000);
             conn.setReadTimeout(60_000);
@@ -381,6 +384,7 @@ public class MainActivity extends BridgeActivity {
             new WebViewListener() {
                 @Override
                 public void onPageStarted(WebView webView) {
+                    webViewPageLoaded.set(false);
                     if (webView != null) {
                         currentPageUrl = webView.getUrl();
                     }
@@ -393,6 +397,7 @@ public class MainActivity extends BridgeActivity {
                     }
                     deliverInsetsToWebView();
                     if (isTrustedBffUrl(currentPageUrl)) {
+                        webViewPageLoaded.set(true);
                         notifyWebViewActionAvailable();
                     }
                     String err = pendingStartupError;
@@ -602,7 +607,7 @@ public class MainActivity extends BridgeActivity {
         if (streamUris.isEmpty()) {
             if (hasPayload) {
                 replacePendingActionAndReleaseStale(payload);
-                if (notifyWhenReady) {
+                if (notifyWhenReady || webViewPageLoaded.get()) {
                     notifyWebViewActionAvailable();
                 }
             }
@@ -644,7 +649,7 @@ public class MainActivity extends BridgeActivity {
                         stagedShareFiles.put(staged.id, staged);
                     }
                     replacePendingActionAndReleaseStale(payload);
-                    if (notifyWhenReady) {
+                    if (notifyWhenReady || webViewPageLoaded.get()) {
                         notifyWebViewActionAvailable();
                     }
                 }
@@ -946,16 +951,44 @@ public class MainActivity extends BridgeActivity {
         return new SaveResult(safeName, outFile.getAbsolutePath());
     }
 
-    private static byte[] decodeBase64Payload(String base64Input) {
+    private static byte[] decodeBase64Payload(String base64Input) throws IOException {
         if (base64Input == null) {
             return new byte[0];
         }
         String trimmed = base64Input.trim();
         int commaIdx = trimmed.indexOf(',');
         if (trimmed.startsWith("data:") && commaIdx > 0) {
-            trimmed = trimmed.substring(commaIdx + 1);
+            trimmed = trimmed.substring(commaIdx + 1).trim();
         }
-        return Base64.decode(trimmed, Base64.DEFAULT);
+        if (trimmed.isEmpty()) {
+            return new byte[0];
+        }
+        // Reject oversized inputs before Base64.decode allocates a large buffer.
+        long maxEncodedUpperBound = ((MAX_MEDIA_BASE64_BYTES + 2L) / 3L) * 4L;
+        int nonWhitespace = 0;
+        int padding = 0;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (Character.isWhitespace(ch)) {
+                continue;
+            }
+            nonWhitespace++;
+            if (ch == '=') {
+                padding++;
+            }
+            if ((long) nonWhitespace > maxEncodedUpperBound + 4L) {
+                throw new IOException("Media payload exceeds maximum allowed size");
+            }
+        }
+        long estimatedDecoded = Math.max(0L, ((long) nonWhitespace * 3L) / 4L - Math.min(padding, 2));
+        if (estimatedDecoded > MAX_MEDIA_BASE64_BYTES) {
+            throw new IOException("Media payload exceeds maximum allowed size");
+        }
+        byte[] decoded = Base64.decode(trimmed, Base64.DEFAULT);
+        if ((long) decoded.length > MAX_MEDIA_BASE64_BYTES) {
+            throw new IOException("Media payload exceeds maximum allowed size");
+        }
+        return decoded;
     }
 
     private static byte[] readStreamBounded(InputStream in, long maxBytes) throws IOException {

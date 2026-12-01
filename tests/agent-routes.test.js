@@ -849,5 +849,77 @@ replaced
         await fs.rm(localTmpDir, { recursive: true, force: true }).catch(() => {});
       }
     });
+
+    test('Phase 3 agent hardening: session id allowlist, truncated diff rejection, Tier 3 indent, tokenize validation, and cwd checks', async () => {
+      for (const badId of ['system:sessions-create', 'id with space', 'bad?query=1', 'bad#hash']) {
+        const res = await request(app).post('/api/agent/sessions').send({ id: badId });
+        expect(res.status).toBe(400);
+      }
+
+      // Truncated second SEARCH/REPLACE block must return [] instead of partial edit
+      const partialDiff = [
+        '<<<<<<< SEARCH',
+        'alpha',
+        '=======',
+        'beta',
+        '>>>>>>> REPLACE',
+        '<<<<<<< SEARCH',
+        'unclosed-second-block',
+      ].join('\n');
+      expect(parseSearchReplaceBlocks(partialDiff)).toEqual([]);
+
+      // Tokenize rejects non-string array entries and >500k aggregate chars
+      expect(
+        (
+          await request(app)
+            .post('/api/agent/tokenize')
+            .send({ texts: [{ bad: 1 }] })
+        ).status,
+      ).toBe(400);
+      const hugeBatch = Array.from({ length: 6 }, () => 'a'.repeat(90000));
+      expect((await request(app).post('/api/agent/tokenize').send({ texts: hugeBatch })).status).toBe(400);
+
+      // Tier 3 indent does not double-indent replacement lines already prefixed with fileIndent
+      const { serverConfig } = await import('../config/server.js');
+      const localTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-phase3-'));
+      const prevRoots = process.env.ALLOWED_ROOTS;
+      const prevExec = serverConfig.enableCommandExecution;
+      const prevAuto = serverConfig.agentAutoApprove;
+      process.env.ALLOWED_ROOTS = localTmpDir;
+      clearAllowedRootsCache();
+
+      try {
+        const indentFile = path.join(localTmpDir, 'indent.py');
+        await fs.writeFile(indentFile, 'def f():\n    x = 1\n    return x\n', 'utf-8');
+        const sessRes = await request(app).post('/api/agent/sessions').send({ cwd: localTmpDir });
+        const sid = sessRes.body.session.id;
+
+        const diffBody = ['<<<<<<< SEARCH', 'x = 1', '=======', '    x = 2', '>>>>>>> REPLACE'].join('\n');
+        const diffRes = await request(app)
+          .post(`/api/agent/sessions/${sid}/diff`)
+          .send({ path: indentFile, diff: diffBody });
+        expect(diffRes.status).toBe(200);
+        expect(await fs.readFile(indentFile, 'utf-8')).toBe('def f():\n    x = 2\n    return x\n');
+
+        // /commands rejects non-existent cwd and file cwd instead of failing later in spawn
+        serverConfig.enableCommandExecution = true;
+        serverConfig.agentAutoApprove = true;
+        const missingCwdRes = await request(app)
+          .post(`/api/agent/sessions/${sid}/commands`)
+          .send({ command: 'node --version', cwd: 'does-not-exist' });
+        expect(missingCwdRes.status).toBe(404);
+        const fileCwdRes = await request(app)
+          .post(`/api/agent/sessions/${sid}/commands`)
+          .send({ command: 'node --version', cwd: 'indent.py' });
+        expect(fileCwdRes.status).toBe(400);
+      } finally {
+        serverConfig.enableCommandExecution = prevExec;
+        serverConfig.agentAutoApprove = prevAuto;
+        if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
+        else process.env.ALLOWED_ROOTS = prevRoots;
+        clearAllowedRootsCache();
+        await fs.rm(localTmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });

@@ -1,7 +1,8 @@
 import vm from 'node:vm';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import * as childProcess from 'node:child_process';
+import { getSafeEnv } from '../utils/env-guard.js';
 
 function parseNodeCheckError(stderr) {
   if (!stderr) return { error: 'Unknown syntax error' };
@@ -41,6 +42,34 @@ function didSyntaxCheckRun(result) {
  */
 function syntaxCheckFailure(result) {
   return result?.error instanceof Error ? result.error : new Error('node --check did not run');
+}
+
+function validateJsInMemory(code) {
+  try {
+    new vm.Script(code, { filename: 'syntax_check.js' });
+    return { valid: true };
+  } catch (err) {
+    const msg = err?.message || '';
+    if (
+      msg.includes('Cannot use import statement outside a module') ||
+      msg.includes("Unexpected token 'export'")
+    ) {
+      const bracketErrors = checkBracketsBalance(code);
+      if (bracketErrors) {
+        return { valid: false, error: bracketErrors };
+      }
+      return { valid: true };
+    }
+    let line = undefined;
+    let col = undefined;
+    const stack = err.stack || '';
+    const match = stack.match(/syntax_check\.js:(\d+)(?::(\d+))?/);
+    if (match) {
+      line = Number(match[1]);
+      col = match[2] ? Number(match[2]) : undefined;
+    }
+    return { valid: false, error: msg, line, column: col };
+  }
 }
 
 /**
@@ -83,9 +112,10 @@ export function validateCodeSyntax(code, language = 'javascript') {
   // JavaScript Validation (ES module and script parsing via Node V8 AST check without executing)
   if (['javascript', 'js', 'mjs', 'cjs', 'node'].includes(lang)) {
     const runNodeCheck = (args) =>
-      spawnSync(process.execPath, args, {
+      childProcess.spawnSync(process.execPath, args, {
         input: code,
         encoding: 'utf-8',
+        env: getSafeEnv(),
         timeout: 2000,
         windowsHide: true,
       });
@@ -131,32 +161,7 @@ export function validateCodeSyntax(code, language = 'javascript') {
       const parsed = parseNodeCheckError(res.stderr);
       return { valid: false, ...parsed };
     } catch {
-      // In-memory fallback via vm.Script if process spawn fails
-      try {
-        new vm.Script(code, { filename: 'syntax_check.js' });
-        return { valid: true };
-      } catch (err) {
-        const msg = err?.message || '';
-        if (
-          msg.includes('Cannot use import statement outside a module') ||
-          msg.includes("Unexpected token 'export'")
-        ) {
-          const bracketErrors = checkBracketsBalance(code);
-          if (bracketErrors) {
-            return { valid: false, error: bracketErrors };
-          }
-          return { valid: true };
-        }
-        let line = undefined;
-        let col = undefined;
-        const stack = err.stack || '';
-        const match = stack.match(/syntax_check\.js:(\d+)(?::(\d+))?/);
-        if (match) {
-          line = Number(match[1]);
-          col = match[2] ? Number(match[2]) : undefined;
-        }
-        return { valid: false, error: msg, line, column: col };
-      }
+      return validateJsInMemory(code);
     }
   }
 
@@ -172,7 +177,10 @@ export function validateCodeSyntax(code, language = 'javascript') {
 
   // CSS Validation (basic balanced braces)
   if (['css', 'scss', 'less'].includes(lang)) {
-    const errors = checkBracketsBalance(code, { isCss: true });
+    const errors = checkBracketsBalance(code, {
+      isCss: true,
+      allowSlashComments: lang !== 'css',
+    });
     if (errors) {
       return { valid: false, error: errors };
     }
@@ -183,13 +191,100 @@ export function validateCodeSyntax(code, language = 'javascript') {
 }
 
 /**
+ * Non-blocking syntax check suitable for Express handlers: uses async `spawn`
+ * with a sanitized environment and falls back to `vm.Script` on spawn failure.
+ *
+ * @param {string} code - Source code string.
+ * @param {string} [language='javascript'] - Target language.
+ * @returns {Promise<{ valid: boolean, error?: string, line?: number, column?: number }>}
+ */
+export async function validateCodeSyntaxAsync(code, language = 'javascript') {
+  if (typeof code !== 'string') {
+    return { valid: false, error: 'Code must be a string' };
+  }
+  const lang = String(language).toLowerCase().trim();
+  if (!['javascript', 'js', 'mjs', 'cjs', 'node'].includes(lang)) {
+    return validateCodeSyntax(code, language);
+  }
+
+  const runNodeCheckAsync = (args) =>
+    new Promise((resolve) => {
+      if (typeof childProcess.spawn !== 'function') {
+        resolve({ error: new Error('spawn unavailable'), status: null, stderr: '' });
+        return;
+      }
+      let settled = false;
+      let stderr = '';
+      let timer = null;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(result);
+      };
+      let child;
+      try {
+        child = childProcess.spawn(process.execPath, args, {
+          env: getSafeEnv(),
+          stdio: ['pipe', 'ignore', 'pipe'],
+          windowsHide: true,
+        });
+      } catch (err) {
+        finish({ error: err instanceof Error ? err : new Error(String(err)), status: null, stderr: '' });
+        return;
+      }
+      timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
+        finish({ error: new Error('ETIMEDOUT'), status: null, stderr });
+      }, 2000);
+      timer.unref?.();
+      child.stderr?.setEncoding('utf-8');
+      child.stderr?.on('data', (chunk) => {
+        if (stderr.length < 32768) stderr += chunk;
+      });
+      child.on('error', (err) => finish({ error: err, status: null, stderr }));
+      child.on('close', (status) => finish({ error: null, status, stderr }));
+      child.stdin?.on('error', () => {
+        /* ignore EPIPE if node exited early */
+      });
+      child.stdin?.end(code);
+    });
+
+  try {
+    if (lang === 'cjs') {
+      const cjsRes = await runNodeCheckAsync(['--check']);
+      if (cjsRes.status === 0) return { valid: true };
+      if (!didSyntaxCheckRun(cjsRes)) throw syntaxCheckFailure(cjsRes);
+      return { valid: false, ...parseNodeCheckError(cjsRes.stderr) };
+    }
+
+    const res = await runNodeCheckAsync(['--input-type=module', '--check']);
+    if (res.status === 0) return { valid: true };
+    if (!didSyntaxCheckRun(res)) throw syntaxCheckFailure(res);
+    if (res.stderr && res.stderr.includes('Illegal return statement')) {
+      const cjsRes = await runNodeCheckAsync(['--check']);
+      if (cjsRes.status === 0) return { valid: true };
+      if (!didSyntaxCheckRun(cjsRes)) throw syntaxCheckFailure(cjsRes);
+      return { valid: false, ...parseNodeCheckError(cjsRes.stderr) };
+    }
+    return { valid: false, ...parseNodeCheckError(res.stderr) };
+  } catch {
+    return validateJsInMemory(code);
+  }
+}
+
+/**
  * Check balanced pairs of braces, brackets, and parentheses with full state tracking
  * for strings, template literals with ${...}, and single-line/block comments.
  * @param {string} code
- * @param {{ isCss?: boolean }} [options]
+ * @param {{ isCss?: boolean, allowSlashComments?: boolean }} [options]
  */
 function checkBracketsBalance(code, options = {}) {
-  const { isCss = false } = options;
+  const { isCss = false, allowSlashComments = !isCss } = options;
   const stack = [];
   const pairs = { '}': '{', ']': '[', ')': '(' };
   let state = 'code'; // 'code' | 'line_comment' | 'block_comment' | 'single_quote' | 'double_quote' | 'template' | 'regex'
@@ -255,7 +350,12 @@ function checkBracketsBalance(code, options = {}) {
     }
 
     if (state === 'code') {
-      if (ch === '/' && code[i + 1] === '/') {
+      if (
+        ch === '/' &&
+        code[i + 1] === '/' &&
+        allowSlashComments &&
+        !(isCss && i > 0 && code[i - 1] === ':')
+      ) {
         state = 'line_comment';
         currentWord = '';
         i++;
@@ -270,7 +370,7 @@ function checkBracketsBalance(code, options = {}) {
         col++;
         continue;
       }
-      if (!isCss && ch === '/' && canPrecedeRegex) {
+      if (!isCss && ch === '/' && canPrecedeRegex && code[i + 1] !== '>') {
         state = 'regex';
         regexInClass = false;
         canPrecedeRegex = false;

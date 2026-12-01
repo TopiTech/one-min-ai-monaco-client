@@ -276,5 +276,17 @@ Sources:
       expect(response.status).toBe(200);
       expect(response.body.text).toBe('<thinking>Portfolio built</thinking><finish>All done</finish>');
     });
+
+    test('rejects whitespace-only messages array with 400 before calling upstream', async () => {
+      const response = await request(app)
+        .post('/api/agent/chat')
+        .send({
+          messages: [{ role: 'user', content: '   \n\t  ' }],
+          model: 'deepseek-v4-flash',
+        });
+
+      expect(response.status).toBe(400);
+      expect(callOneMin).not.toHaveBeenCalled();
+    });
   });
 });

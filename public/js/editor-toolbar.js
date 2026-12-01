@@ -26,6 +26,24 @@ let _editorState = null;
 let _outputVisible = false;
 let _isRunning = false;
 
+function safeStorageGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
 function parseClampedInt(raw, fallback, min, max) {
   const n = Number.parseInt(raw ?? '', 10);
   if (!Number.isFinite(n)) return fallback;
@@ -38,10 +56,10 @@ export function initEditorToolbar(editorManager, editorState) {
   _editorState = editorState;
 
   // Restore persisted preferences
-  const savedFontSize = parseClampedInt(localStorage.getItem(STORAGE_KEY_FONT), DEFAULT_FONT_SIZE, 8, 32);
-  const savedWrap = localStorage.getItem(STORAGE_KEY_WRAP) !== 'off';
-  const savedMinimap = localStorage.getItem(STORAGE_KEY_MINIMAP) !== 'false';
-  const savedTabSize = parseClampedInt(localStorage.getItem(STORAGE_KEY_TAB_SIZE), 2, 1, 8);
+  const savedFontSize = parseClampedInt(safeStorageGet(STORAGE_KEY_FONT), DEFAULT_FONT_SIZE, 8, 32);
+  const savedWrap = safeStorageGet(STORAGE_KEY_WRAP) !== 'off';
+  const savedMinimap = safeStorageGet(STORAGE_KEY_MINIMAP) !== 'false';
+  const savedTabSize = parseClampedInt(safeStorageGet(STORAGE_KEY_TAB_SIZE), 2, 1, 8);
 
   const instance = editorManager.instance;
   if (instance) {
@@ -94,7 +112,7 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
     wrapBtn.onclick = () => {
       _wrapOn = !_wrapOn;
       _editorManager?.instance?.updateOptions({ wordWrap: _wrapOn ? 'on' : 'off' });
-      localStorage.setItem(STORAGE_KEY_WRAP, _wrapOn ? 'on' : 'off');
+      safeStorageSet(STORAGE_KEY_WRAP, _wrapOn ? 'on' : 'off');
       _syncWrapBtn();
     };
   }
@@ -113,7 +131,7 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
     mapBtn.onclick = () => {
       _minimapOn = !_minimapOn;
       _editorManager?.instance?.updateOptions({ minimap: { enabled: _minimapOn } });
-      localStorage.setItem(STORAGE_KEY_MINIMAP, String(_minimapOn));
+      safeStorageSet(STORAGE_KEY_MINIMAP, String(_minimapOn));
       _syncMapBtn();
     };
   }
@@ -124,7 +142,7 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
   const _syncFont = () => {
     if (fontDisplay) fontDisplay.textContent = _fontSize + 'px';
     _editorManager?.instance?.updateOptions({ fontSize: _fontSize });
-    localStorage.setItem(STORAGE_KEY_FONT, String(_fontSize));
+    safeStorageSet(STORAGE_KEY_FONT, String(_fontSize));
   };
   if (fontDisplay) fontDisplay.textContent = _fontSize + 'px';
 
@@ -160,7 +178,7 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
     tabBtn2.onclick = () => {
       _tabSize = 2;
       _editorManager?.instance?.updateOptions({ tabSize: 2 });
-      localStorage.setItem(STORAGE_KEY_TAB_SIZE, '2');
+      safeStorageSet(STORAGE_KEY_TAB_SIZE, '2');
       _syncTabBtns();
     };
   }
@@ -168,7 +186,7 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
     tabBtn4.onclick = () => {
       _tabSize = 4;
       _editorManager?.instance?.updateOptions({ tabSize: 4 });
-      localStorage.setItem(STORAGE_KEY_TAB_SIZE, '4');
+      safeStorageSet(STORAGE_KEY_TAB_SIZE, '4');
       _syncTabBtns();
     };
   }
@@ -321,7 +339,7 @@ async function _runCurrentFile() {
           filePath,
           code,
           language: langId,
-          extension: ext,
+          extension: typeof ext === 'string' && /^[a-zA-Z0-9]{1,10}$/.test(ext) ? ext : undefined,
         }),
       });
 

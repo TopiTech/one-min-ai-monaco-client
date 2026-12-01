@@ -455,6 +455,7 @@ select:focus-visible {
     --surface-elevated: #141b29;
   }
 
+  :root:not([data-theme='dark']),
   :root[data-theme='light'] {
     --surface-rail: #f8fafc;
     --surface-panel: #ffffff;
@@ -487,6 +488,7 @@ select:focus-visible {
     --glass-border-hover: rgba(255, 255, 255, 0.5);
   }
 
+  :root:not([data-theme='dark']),
   :root[data-theme='light'] {
     --glass-border: rgba(15, 23, 42, 0.32);
     --glass-border-hover: rgba(15, 23, 42, 0.5);

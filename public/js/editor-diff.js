@@ -27,12 +27,14 @@ function getSafeModelUris(filePath) {
       .split(/[\\/]/)
       .pop()
       ?.replace(/[^a-zA-Z0-9_.-]/g, '_') || 'file';
+  const dotIdx = baseName.lastIndexOf('.');
+  const extSuffix = dotIdx > 0 && dotIdx < baseName.length - 1 ? baseName.slice(dotIdx) : '';
   const uniqueId = `${baseName}-${hashString(filePath)}`;
   const safePath = `/${uniqueId}`;
 
   return {
-    originalUri: monaco.Uri.from({ scheme: DIFF_MODEL_SCHEME, path: `${safePath}/original` }),
-    modifiedUri: monaco.Uri.from({ scheme: DIFF_MODEL_SCHEME, path: `${safePath}/modified` }),
+    originalUri: monaco.Uri.from({ scheme: DIFF_MODEL_SCHEME, path: `${safePath}/original${extSuffix}` }),
+    modifiedUri: monaco.Uri.from({ scheme: DIFF_MODEL_SCHEME, path: `${safePath}/modified${extSuffix}` }),
   };
 }
 
@@ -197,7 +199,12 @@ export function createDiffDialog({ t, getThemeName }) {
         }
       }, 0);
 
-      const isInline = localStorage.getItem('diffRenderInline') === 'true';
+      let isInline = false;
+      try {
+        isInline = localStorage.getItem('diffRenderInline') === 'true';
+      } catch {
+        // Ignore storage access errors
+      }
       if (inlineToggle) {
         inlineToggle.checked = isInline;
       }
@@ -221,6 +228,7 @@ export function createDiffDialog({ t, getThemeName }) {
       disposeActiveModels();
       const { originalUri, modifiedUri } = getSafeModelUris(filePath);
       const originalModel = monaco.editor.createModel(oldContent ?? '', undefined, originalUri);
+      activeModels = { original: originalModel, modified: null };
       const modifiedModel = monaco.editor.createModel(newContent ?? '', undefined, modifiedUri);
       activeModels = { original: originalModel, modified: modifiedModel };
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
@@ -302,7 +310,11 @@ export function createDiffDialog({ t, getThemeName }) {
         if (inlineToggle) {
           inlineToggle.onchange = (event) => {
             const inline = event.target.checked;
-            localStorage.setItem('diffRenderInline', String(inline));
+            try {
+              localStorage.setItem('diffRenderInline', String(inline));
+            } catch {
+              // Ignore storage quota/access errors
+            }
             if (diffEditor) {
               diffEditor.updateOptions({ renderSideBySide: !inline });
               diffEditor.layout();

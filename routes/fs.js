@@ -65,18 +65,18 @@ const readSchema = z
     },
   );
 const writeSchema = z.object({
-  path: z.string().min(1, 'path is required'),
+  path: z.string().min(1, 'path is required').max(4096, 'path is too long'),
   content: z.string({ message: 'content is required' }),
 });
 const createSchema = z.object({
-  path: z.string().min(1, 'path is required'),
+  path: z.string().min(1, 'path is required').max(4096, 'path is too long'),
   type: z.enum(['file', 'directory']).default('file'),
   content: z.string().default(''),
 });
-const deleteSchema = z.object({ path: z.string().min(1, 'path is required') });
+const deleteSchema = z.object({ path: z.string().min(1, 'path is required').max(4096, 'path is too long') });
 const renameSchema = z.object({
-  oldPath: z.string().min(1, 'oldPath is required'),
-  newPath: z.string().min(1, 'newPath is required'),
+  oldPath: z.string().min(1, 'oldPath is required').max(4096, 'oldPath is too long'),
+  newPath: z.string().min(1, 'newPath is required').max(4096, 'newPath is too long'),
 });
 
 /**
@@ -400,7 +400,8 @@ router.post('/create', async (req, res, next) => {
 
     try {
       if (type === 'directory') {
-        await fs.mkdir(realPath, { recursive: true });
+        await fs.mkdir(path.dirname(realPath), { recursive: true });
+        await fs.mkdir(realPath);
       } else {
         const dir = path.dirname(realPath);
         await fs.mkdir(dir, { recursive: true });
@@ -524,6 +525,28 @@ async function renameWithErrorMapping(src, dest) {
   }
 }
 
+async function assertDestinationDoesNotExist(srcPath, destPath, srcLstat) {
+  let destLstat;
+  try {
+    destLstat = await fs.lstat(destPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return;
+    throw err;
+  }
+  const isCaseInsensitiveFs = process.platform === 'win32' || process.platform === 'darwin';
+  const isSameFileCaseOnlyRename =
+    isCaseInsensitiveFs &&
+    srcPath.toLowerCase() === destPath.toLowerCase() &&
+    srcPath !== destPath &&
+    srcLstat &&
+    destLstat &&
+    srcLstat.dev === destLstat.dev &&
+    srcLstat.ino === destLstat.ino;
+  if (!isSameFileCaseOnlyRename) {
+    throw new BadRequestError('Cannot rename target: destination already exists');
+  }
+}
+
 router.post('/rename', async (req, res, next) => {
   try {
     const result = renameSchema.safeParse(req.body);
@@ -544,6 +567,7 @@ router.post('/rename', async (req, res, next) => {
       const safeOldPath = path.join(realOldParent, path.basename(resolvedOld));
       assertNotWriteProtectedPath(safeOldPath);
       const realNew = await getSafeRealPath(resolvedNew);
+      await assertDestinationDoesNotExist(safeOldPath, realNew, lstatOld);
       await renameWithErrorMapping(safeOldPath, realNew);
       return res.json({ ok: true, oldPath: safeOldPath, newPath: realNew });
     }
@@ -569,6 +593,7 @@ router.post('/rename', async (req, res, next) => {
       }
     }
 
+    await assertDestinationDoesNotExist(realOld, realNew, oldStat);
     await renameWithErrorMapping(realOld, realNew);
     res.json({ ok: true, oldPath: realOld, newPath: realNew });
   } catch (err) {

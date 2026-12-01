@@ -71,3 +71,20 @@ export class GatewayTimeoutError extends HttpError {
 export function invalidRequestError(message, code = 'INVALID_REQUEST', details = {}) {
   return new HttpError(400, message, code, { message, ...details });
 }
+
+/**
+ * Determines whether an error's message text can be exposed to the caller
+ * (safe for client 4xx, non-production, or localhost requests).
+ *
+ * @param {number} status
+ * @param {import('express').Request | undefined} req
+ * @returns {boolean}
+ */
+export function shouldExposeErrorText(status, req) {
+  const isDev = process.env.NODE_ENV === 'development';
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (!process.env.NODE_ENV && process.env.EXPOSE_ERROR_DETAILS !== 'true');
+  const isLocalHost = isDev || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req?.get?.('host') || '');
+  return status < 500 || !isProduction || isLocalHost;
+}

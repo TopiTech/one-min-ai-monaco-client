@@ -13,6 +13,7 @@ let _activePickerType = null;
 let _activeTag = 'all';
 let _creditSaving = false; // synced from app state; gates fast-only filtering
 let _modelsCache = []; // cached models for current picker session
+let _loadModelsSeq = 0;
 
 /**
  * Sync the credit-saving flag from app state so the picker can restrict the
@@ -202,8 +203,10 @@ function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notif
 }
 
 export async function loadModels() {
+  const reqSeq = ++_loadModelsSeq;
   try {
     const data = await api('/api/models');
+    if (reqSeq !== _loadModelsSeq) return;
 
     if (data?.providers) {
       _providerCatalogs = {
@@ -236,6 +239,7 @@ export async function loadModels() {
       console.info(activeSync.error || t('model_fetch_warning'));
     }
   } catch (e) {
+    if (reqSeq !== _loadModelsSeq) return;
     console.warn(t('model_fetch_failed'), e);
     _allChatModels = FALLBACK_CHAT_MODELS;
     _allCodeModels = FALLBACK_CODE_MODELS;
@@ -299,7 +303,13 @@ async function handleModelRefreshClick(e) {
     // Re-open the picker if it is still showing so the list reflects the
     // freshly fetched catalog (and any newly available models).
     const dropdown = document.getElementById('modelPickerDropdown');
-    if (pickerBtn && dropdown && !dropdown.classList.contains('u-hidden')) {
+    if (
+      pickerBtn &&
+      dropdown &&
+      !dropdown.classList.contains('u-hidden') &&
+      _activePickerBtn === pickerBtn &&
+      _activePickerType === pickerType
+    ) {
       openModelPicker(pickerBtn, pickerType);
     }
   }

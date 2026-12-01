@@ -178,4 +178,29 @@ describe('api-client', () => {
       expect(() => extractText({ resultObject: cyclic })).not.toThrow();
     });
   });
+
+  describe('normalizeOneMinRawResponse', () => {
+    test('preserves streamed chunks when final-result has no text candidate', async () => {
+      const { normalizeOneMinRawResponse } = await import('../utils/api-client.js');
+      const sseBody = [
+        'event: content',
+        'data: {"content":"Hello "}',
+        '',
+        'event: content',
+        'data: {"content":"world"}',
+        '',
+        'event: final-result',
+        'data: {"aiRecord":{"status":"SUCCESS","aiRecordDetail":{"resultObject":[]}}}',
+        '',
+      ].join('\n');
+
+      const fakeResp = new Response(sseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+      const normalized = await normalizeOneMinRawResponse(fakeResp);
+      expect(normalized.result).toBe('Hello world');
+      expect(normalized.text).toBe('Hello world');
+    });
+  });
 });

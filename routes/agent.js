@@ -31,15 +31,17 @@ import {
   readJsonStoreFile,
 } from '../utils/fs-utils.js';
 import { countTokensMultiple } from '../utils/tokenizer.js';
-import { validateCodeSyntax, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors.js';
+import { validateCodeSyntaxAsync, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
+import { BadRequestError, ForbiddenError, NotFoundError, shouldExposeErrorText } from '../utils/errors.js';
+import { redactSecrets } from '../utils/sanitize.js';
 import { bindRequestAbortSignal, optionalNumberInput } from './ai/utils.js';
 
 const sessionCreateSchema = z.object({
   id: z
     .string()
     .max(128, 'session id is too long')
-    .refine((val) => val !== 'all' && !/[\\/]/.test(val) && !val.includes('..'), {
+    .regex(/^[A-Za-z0-9_-]+$/, 'session id contains reserved or invalid characters')
+    .refine((val) => val !== 'all', {
       message: 'session id contains reserved or invalid characters',
     })
     .optional(),
@@ -155,6 +157,7 @@ function getSession(req, res) {
 
 // --- Session Per-Key Lock ---
 const sessionLock = new SessionLock();
+const getSessionLockKey = (sessionId) => `session:${sessionId}`;
 
 /**
  * Atomically transition a session to running. The status check must be
@@ -162,12 +165,14 @@ const sessionLock = new SessionLock();
  * two concurrent HTTP requests execute commands in the same session.
  */
 async function beginSessionCommand(session) {
-  return sessionLock.acquire(session.id, async () => {
-    if (sessions.get(session.id) !== session) return 'missing';
-    if (session.status === 'running') return 'conflict';
+  return sessionLock.acquire(getSessionLockKey(session.id), async () => {
+    if (sessions.get(session.id) !== session) return { state: 'missing' };
+    if (session.status === 'running') return { state: 'conflict' };
+    const runningToken = crypto.randomUUID();
     session.status = 'running';
     session.runningSince = Date.now();
-    return 'ok';
+    session.runningToken = runningToken;
+    return { state: 'ok', runningToken };
   });
 }
 
@@ -509,7 +514,7 @@ function pushBoundedHistory(session, entry) {
 
 async function addHistoryEntry(session, entry) {
   const boundedEntry = buildBoundedHistoryEntry(entry);
-  const appended = await sessionLock.acquire(session.id, async () => {
+  const appended = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
     if (sessions.get(session.id) !== session) return false;
     pushBoundedHistory(session, boundedEntry);
     return true;
@@ -519,15 +524,18 @@ async function addHistoryEntry(session, entry) {
   }
 }
 
-async function recordCommandHistoryAndRelease(session, entry) {
+async function recordCommandHistoryAndRelease(session, entry, expectedRunningToken = null) {
   const boundedEntry = buildBoundedHistoryEntry(entry);
-  const persisted = await sessionLock.acquire(session.id, async () => {
+  const persisted = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
     const exists = sessions.get(session.id) === session;
     if (exists) {
       pushBoundedHistory(session, boundedEntry);
     }
-    session.status = 'idle';
-    delete session.runningSince;
+    if (!expectedRunningToken || session.runningToken === expectedRunningToken) {
+      session.status = 'idle';
+      delete session.runningSince;
+      delete session.runningToken;
+    }
     return exists;
   });
   if (persisted) {
@@ -556,18 +564,32 @@ function cleanupExpiredSessions() {
     if (session.status === 'running') {
       // M-5: Never reap a session that is actively executing a command.
       // However, detect zombie sessions stuck in "running" beyond the
-      // command timeout + grace period and force-reset them to idle.
-      // This handles cases where the client crashed or disconnected
-      // without cleanly stopping the agent.
+      // command timeout + grace period and force-reset them to idle under lock
+      // with token matching so a newer execution cannot be clobbered.
       const runningSince = session.runningSince || session.lastAccessedAt;
       const maxRunningMs = (serverConfig.commandTimeoutMs || 30_000) + serverConfig.agentZombieGraceMs;
       if (now - runningSince > maxRunningMs) {
-        logger.warn('Zombie running session detected, force-resetting to idle', { sessionId: id });
-        session.status = 'idle';
-        changed = true;
-      } else {
-        continue;
+        logger.warn('Zombie running session detected, scheduling idle reset', { sessionId: id });
+        const zombieToken = session.runningToken || null;
+        void sessionLock.acquire(getSessionLockKey(id), async () => {
+          const current = sessions.get(id);
+          if (!current || current !== session || current.status !== 'running') return;
+          if (zombieToken && current.runningToken !== zombieToken) return;
+          const elapsed = Date.now() - (current.runningSince || current.lastAccessedAt);
+          if (elapsed <= maxRunningMs) return;
+          current.status = 'idle';
+          delete current.runningSince;
+          delete current.runningToken;
+          if (Date.now() - current.lastAccessedAt > serverConfig.sessionTtlMs) {
+            sessions.delete(id);
+            if (purgePendingCommandsForSession(id)) {
+              savePendingCommands();
+            }
+          }
+          saveSessions();
+        });
       }
+      continue;
     }
     if (now - session.lastAccessedAt > serverConfig.sessionTtlMs) {
       sessions.delete(id);
@@ -676,7 +698,7 @@ router.post('/sessions', async (req, res, next) => {
           .sort((a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt);
         let evicted = false;
         for (const [candidateId, candidateSession] of evictableCandidates) {
-          const didEvict = await sessionLock.acquire(candidateId, async () => {
+          const didEvict = await sessionLock.acquire(getSessionLockKey(candidateId), async () => {
             if (sessions.get(candidateId) !== candidateSession || candidateSession.status === 'running') {
               return false;
             }
@@ -727,18 +749,39 @@ router.get('/sessions/:id', (req, res) => {
 /**
  * Tokenize text using js-tiktoken for accurate context management.
  */
+const MAX_TOKENIZE_TEXTS = 500;
+const MAX_TOKENIZE_TEXT_LENGTH = 100000;
+const MAX_TOKENIZE_TOTAL_CHARS = 500000;
+
+const tokenizeSchema = z.object({
+  texts: z
+    .array(
+      z.string().max(MAX_TOKENIZE_TEXT_LENGTH, `each text exceeds ${MAX_TOKENIZE_TEXT_LENGTH} characters`),
+    )
+    .max(MAX_TOKENIZE_TEXTS, `texts exceeds ${MAX_TOKENIZE_TEXTS} items`)
+    .optional(),
+  text: z
+    .string()
+    .max(MAX_TOKENIZE_TEXT_LENGTH, `text exceeds ${MAX_TOKENIZE_TEXT_LENGTH} characters`)
+    .optional(),
+});
+
 router.post('/tokenize', (req, res, next) => {
   try {
-    // Bound the input so a large `texts` array cannot trigger unbounded
-    // tokenizer work. Legitimate agent batches stay far below these caps
-    // (history is trimmed to ~40k tokens, i.e. tens of messages).
-    const MAX_TOKENIZE_TEXTS = 500;
-    const MAX_TOKENIZE_TEXT_LENGTH = 100000;
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const rawTexts = Array.isArray(body.texts) ? body.texts : [body.text || ''];
-    const texts = rawTexts
-      .slice(0, MAX_TOKENIZE_TEXTS)
-      .map((t) => String(t ?? '').slice(0, MAX_TOKENIZE_TEXT_LENGTH));
+    // Bound both per-item length and aggregate length so large `texts` batches
+    // cannot trigger synchronous BPE CPU DoS or coerce arbitrary objects.
+    const rawBody = req.body === undefined ? {} : req.body;
+    const parsed = tokenizeSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Validation error' });
+    }
+    const texts = parsed.data.texts !== undefined ? parsed.data.texts : [parsed.data.text ?? ''];
+    const totalChars = texts.reduce((sum, item) => sum + item.length, 0);
+    if (totalChars > MAX_TOKENIZE_TOTAL_CHARS) {
+      return res
+        .status(400)
+        .json({ error: `Total tokenize input exceeds ${MAX_TOKENIZE_TOTAL_CHARS} characters` });
+    }
     const counts = countTokensMultiple(texts);
     res.json({ counts, total: counts.reduce((a, b) => a + b, 0) });
   } catch (err) {
@@ -785,15 +828,14 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
 
     const isStream = req.query.stream === 'true';
 
-    // Validate working directory
+    // Validate working directory (existence, directory type, and containment)
     let workingDir = path.resolve(resolveAgentPath(cwd || session.cwd, session.cwd));
     try {
-      // Keep using the canonical path returned by validatePath. This avoids
-      // executing from a symlink that changes after the initial check.
-      workingDir = validatePath(workingDir);
-      assertNotProtectedPath(workingDir);
+      // Keep using the canonical path returned by resolveValidatedAgentDirectory. This avoids
+      // executing from a symlink or non-existent/non-directory cwd.
+      workingDir = await resolveValidatedAgentDirectory(validatePath(workingDir));
     } catch (err) {
-      return res.status(403).json({ error: `Invalid working directory: ${err.message}` });
+      return res.status(err.status || 403).json({ error: `Invalid working directory: ${err.message}` });
     }
 
     // Safety check
@@ -812,7 +854,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
     // If approval required, acquire the session lock before mutating pendingCommands
     // so concurrent DELETE /sessions/:id or running-state changes cannot race.
     if (effectiveRequireApproval) {
-      const approvalOutcome = await sessionLock.acquire(session.id, async () => {
+      const approvalOutcome = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
         if (sessions.get(session.id) !== session) {
           return { errorStatus: 404, error: 'Session not found' };
         }
@@ -856,13 +898,14 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       });
     }
 
-    const beginState = await beginSessionCommand(session);
-    if (beginState === 'missing') {
+    const beginOutcome = await beginSessionCommand(session);
+    if (beginOutcome.state === 'missing') {
       return res.status(404).json({ error: 'Session not found' });
     }
-    if (beginState !== 'ok') {
+    if (beginOutcome.state !== 'ok') {
       return res.status(409).json({ error: 'A command is already running in this session.' });
     }
+    const { runningToken } = beginOutcome;
     logger.info(`Executing command (auto-approved or bypass-auth)`, {
       sessionId: req.params.id,
       command: command.split(/\s+/)[0],
@@ -895,8 +938,11 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
     } catch (err) {
       if (isStream && res.headersSent) {
         if (!res.writableEnded && !res.destroyed) {
+          const safeError = shouldExposeErrorText(err?.status || 500, req)
+            ? redactSecrets(String(err?.message || 'Command execution error'))
+            : 'Command execution failed';
           res.write(`event: error\n`);
-          res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
           res.end();
         }
         return;
@@ -904,9 +950,14 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       throw err;
     } finally {
       requestAbort.cleanup();
-      if (!result && session.status === 'running') {
-        session.status = 'idle';
-        delete session.runningSince;
+      if (!result && session.status === 'running' && session.runningToken === runningToken) {
+        await sessionLock.acquire(getSessionLockKey(session.id), async () => {
+          if (session.status === 'running' && session.runningToken === runningToken) {
+            session.status = 'idle';
+            delete session.runningSince;
+            delete session.runningToken;
+          }
+        });
       }
     }
     logger.info(`Command execution finished`, {
@@ -915,13 +966,17 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       exitCode: result.exitCode,
       timedOut: result.timedOut,
     });
-    await recordCommandHistoryAndRelease(session, {
-      type: 'command',
-      command,
-      cwd: workingDir,
-      result,
-      timestamp: new Date().toISOString(),
-    });
+    await recordCommandHistoryAndRelease(
+      session,
+      {
+        type: 'command',
+        command,
+        cwd: workingDir,
+        result,
+        timestamp: new Date().toISOString(),
+      },
+      runningToken,
+    );
 
     if (isStream) {
       if (!res.writableEnded && !res.destroyed) {
@@ -930,6 +985,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
         res.end();
       }
     } else {
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
       res.json({
         executed: true,
         command,
@@ -968,7 +1024,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
     const { approvalToken, timeoutMs } = resultBody.data;
 
     const isStream = req.query.stream === 'true';
-    const outcome = await sessionLock.acquire(session.id, async () => {
+    const outcome = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
       if (sessions.get(session.id) !== session) {
         return { errorStatus: 404, error: 'Session not found' };
       }
@@ -1012,22 +1068,25 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       // directory and retry within its TTL.
       let validatedWorkingDir;
       try {
-        validatedWorkingDir = validatePath(path.resolve(resolveAgentPath(pending.cwd, session.cwd)));
-        assertNotProtectedPath(validatedWorkingDir);
+        validatedWorkingDir = await resolveValidatedAgentDirectory(
+          validatePath(path.resolve(resolveAgentPath(pending.cwd, session.cwd))),
+        );
       } catch (err) {
-        return { errorStatus: 403, error: `Invalid working directory: ${err.message}` };
+        return { errorStatus: err.status || 403, error: `Invalid working directory: ${err.message}` };
       }
 
       pendingCommands.delete(approvalToken);
+      const runningToken = crypto.randomUUID();
       session.status = 'running';
       session.runningSince = Date.now();
-      return { errorStatus: null, pending, validatedWorkingDir };
+      session.runningToken = runningToken;
+      return { errorStatus: null, pending, validatedWorkingDir, runningToken };
     });
 
     if (outcome.errorStatus) {
       return res.status(outcome.errorStatus).json(outcome.body || { error: outcome.error });
     }
-    const { pending, validatedWorkingDir } = outcome;
+    const { pending, validatedWorkingDir, runningToken } = outcome;
     savePendingCommands();
     logger.info(`Executing approved command`, {
       sessionId: req.params.id,
@@ -1061,8 +1120,11 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
     } catch (err) {
       if (isStream && res.headersSent) {
         if (!res.writableEnded && !res.destroyed) {
+          const safeError = shouldExposeErrorText(err?.status || 500, req)
+            ? redactSecrets(String(err?.message || 'Command execution error'))
+            : 'Command execution failed';
           res.write(`event: error\n`);
-          res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
           res.end();
         }
         return;
@@ -1070,9 +1132,14 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       throw err;
     } finally {
       requestAbort.cleanup();
-      if (!result && session.status === 'running') {
-        session.status = 'idle';
-        delete session.runningSince;
+      if (!result && session.status === 'running' && session.runningToken === runningToken) {
+        await sessionLock.acquire(getSessionLockKey(session.id), async () => {
+          if (session.status === 'running' && session.runningToken === runningToken) {
+            session.status = 'idle';
+            delete session.runningSince;
+            delete session.runningToken;
+          }
+        });
       }
     }
     logger.info(`Approved command finished`, {
@@ -1081,14 +1148,18 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       exitCode: result.exitCode,
       timedOut: result.timedOut,
     });
-    await recordCommandHistoryAndRelease(session, {
-      type: 'command',
-      command: pending.command,
-      cwd: validatedWorkingDir,
-      result,
-      approved: true,
-      timestamp: new Date().toISOString(),
-    });
+    await recordCommandHistoryAndRelease(
+      session,
+      {
+        type: 'command',
+        command: pending.command,
+        cwd: validatedWorkingDir,
+        result,
+        approved: true,
+        timestamp: new Date().toISOString(),
+      },
+      runningToken,
+    );
 
     if (isStream) {
       if (!res.writableEnded && !res.destroyed) {
@@ -1099,6 +1170,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
         res.end();
       }
     } else {
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
       res.json({
         executed: true,
         command: pending.command,
@@ -1185,7 +1257,7 @@ router.post('/sessions/:id/files', async (req, res, next) => {
       return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
     const { path: filePath, content } = resultBody.data;
 
-    const realPath = await sessionLock.acquire(session.id, async () => {
+    const realPath = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
       if (sessions.get(session.id) !== session) {
         throw new NotFoundError('Session not found');
       }
@@ -1428,7 +1500,9 @@ router.get('/sessions/:id/search', async (req, res, next) => {
       }
     } else {
       results = [];
-      await searchInDirectory(realSearchDir, query, results, limit);
+      const fallbackSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(15_000)]);
+      await searchInDirectory(realSearchDir, query, results, limit, 0, fallbackSignal);
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     }
 
     res.json({
@@ -1447,15 +1521,15 @@ router.get('/sessions/:id/search', async (req, res, next) => {
  * Sequential processing prevents race conditions on the shared `results` array
  * while still being fast enough for local filesystem searches.
  */
-async function searchInDirectory(dir, query, results, maxResults, depth = 0) {
-  if (results.length >= maxResults || depth > 8) return;
+async function searchInDirectory(dir, query, results, maxResults, depth = 0, signal = undefined) {
+  if (signal?.aborted || results.length >= maxResults || depth > 8) return;
 
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     const lowerQuery = query.toLowerCase();
 
     for (const entry of entries) {
-      if (results.length >= maxResults) break;
+      if (signal?.aborted || results.length >= maxResults) break;
 
       if (SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) {
         continue;
@@ -1474,7 +1548,7 @@ async function searchInDirectory(dir, query, results, maxResults, depth = 0) {
         try {
           const revalidatedDir = revalidateRealPath(fullPath);
           assertNotProtectedPath(revalidatedDir);
-          await searchInDirectory(revalidatedDir, query, results, maxResults, depth + 1);
+          await searchInDirectory(revalidatedDir, query, results, maxResults, depth + 1, signal);
         } catch {
           // Skip directories that fail re-validation or are protected
         }
@@ -1484,6 +1558,11 @@ async function searchInDirectory(dir, query, results, maxResults, depth = 0) {
           assertNotProtectedPath(revalidated);
           const stat = await fs.stat(revalidated);
           if (stat.size > 256 * 1024) continue;
+          if (stat.size > 0) {
+            const head = await readHeadBytes(revalidated, Math.min(8192, stat.size));
+            if (detectBinaryContent(head)) continue;
+          }
+          if (signal?.aborted) break;
 
           const content = await fs.readFile(revalidated, 'utf-8');
           const lines = content.split(/\r?\n/);
@@ -1824,7 +1903,7 @@ router.post('/sessions/:id/validate', async (req, res, next) => {
       return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
     }
     const { code, language } = resultBody.data;
-    const result = validateCodeSyntax(code, language);
+    const result = await validateCodeSyntaxAsync(code, language);
     res.json(result);
   } catch (err) {
     next(err);
@@ -1900,6 +1979,12 @@ export function parseSearchReplaceBlocks(diff) {
     }
   }
 
+  // Reject truncated / unclosed SEARCH or REPLACE blocks rather than
+  // silently applying a partial set of earlier blocks.
+  if (state !== 'IDLE') {
+    return [];
+  }
+
   return blocks;
 }
 
@@ -1917,7 +2002,7 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
     }
     const { path: filePath, diff, dryRun } = resultBody.data;
 
-    const responsePayload = await sessionLock.acquire(session.id, async () => {
+    const responsePayload = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
       if (sessions.get(session.id) !== session) {
         return { status: 404, body: { error: 'Session not found' } };
       }
@@ -2202,7 +2287,7 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
             return fileIndent + line.slice(searchIndent.length);
           }
           if (!searchIndent && fileIndent) {
-            return fileIndent + line;
+            return line.startsWith(fileIndent) ? line : fileIndent + line;
           }
           return line;
         });
@@ -2282,7 +2367,7 @@ router.delete('/sessions/all', async (req, res, next) => {
     let skippedRunning = 0;
     const sessionIds = Array.from(sessions.keys());
     for (const id of sessionIds) {
-      await sessionLock.acquire(id, async () => {
+      await sessionLock.acquire(getSessionLockKey(id), async () => {
         const session = sessions.get(id);
         if (!session) return;
         if (session.status === 'running') {
@@ -2323,7 +2408,7 @@ router.delete('/sessions/:id', async (req, res, next) => {
     const session = getSession(req, res);
     if (!session) return;
 
-    const result = await sessionLock.acquire(session.id, async () => {
+    const result = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
       if (sessions.get(session.id) !== session) {
         return { status: 404, body: { error: 'Session not found' } };
       }

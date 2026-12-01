@@ -92,11 +92,13 @@ const chatMessageSchema = z.object({
   content: z.string().max(50000).default(''),
 });
 
+const MAX_CHAT_MESSAGES_CHARS = 200_000;
+
 const chatRequestSchema = z
   .object({
     provider: z.enum(['1min', '1forall']).optional(),
     prompt: z.preprocess(
-      (val) => (val === undefined || val === null ? '' : String(val)),
+      (val) => (val === undefined || val === null ? '' : val),
       z.string().refine((val) => val.length <= 50000, {
         message: 'prompt exceeds maximum length of 50000 characters',
       }),
@@ -140,6 +142,15 @@ const chatRequestSchema = z
         code: z.ZodIssueCode.custom,
         message: 'prompt is required',
       });
+    }
+    if (Array.isArray(data.messages)) {
+      const totalChars = data.messages.reduce((sum, m) => sum + String(m.content || '').length, 0);
+      if (totalChars > MAX_CHAT_MESSAGES_CHARS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `messages exceed maximum aggregate length of ${MAX_CHAT_MESSAGES_CHARS} characters`,
+        });
+      }
     }
   });
 
@@ -330,13 +341,11 @@ async function handleOneForAllChatStream(req, res, data, controller) {
   const heartbeatInterval = startSseHeartbeat(res);
 
   let streamErrorMsg = null;
-  let accumulated = '';
   let finalUsage = null;
   try {
     const result = await consumeOpenAiSseStream(response, {
       signal: controller.signal,
       onContent: (chunk) => {
-        accumulated += chunk;
         if (!res.writableEnded && !res.destroyed) {
           res.write(`event: content\ndata: ${JSON.stringify({ content: chunk })}\n\n`);
           flushRes(res);
@@ -358,20 +367,22 @@ async function handleOneForAllChatStream(req, res, data, controller) {
       return;
     }
 
-    const finalText = result.text || accumulated;
-    if (!res.writableEnded && !res.destroyed) {
-      const finalRecord = {
-        aiRecord: {
-          status: 'SUCCESS',
-          model: data.model || serverConfig.defaultChatModel1ForAll,
-          aiRecordDetail: { resultObject: [finalText] },
-          ...(finalUsage ? { usage: finalUsage } : {}),
-        },
-      };
-      res.write(`event: final-result\ndata: ${JSON.stringify(finalRecord)}\n\n`);
-      res.write('data: [DONE]\n\n');
-      flushRes(res);
+    if (result.aborted || controller.signal.aborted || res.writableEnded || res.destroyed) {
+      return;
     }
+
+    const finalText = result.text || '';
+    const finalRecord = {
+      aiRecord: {
+        status: 'SUCCESS',
+        model: data.model || serverConfig.defaultChatModel1ForAll,
+        aiRecordDetail: { resultObject: [finalText] },
+        ...(finalUsage ? { usage: finalUsage } : {}),
+      },
+    };
+    res.write(`event: final-result\ndata: ${JSON.stringify(finalRecord)}\n\n`);
+    res.write('data: [DONE]\n\n');
+    flushRes(res);
   } catch (streamErr) {
     if (controller.signal.aborted || streamErr?.name === 'AbortError') {
       logger.info('1forall stream reading aborted due to client disconnection.');

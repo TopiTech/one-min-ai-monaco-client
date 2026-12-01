@@ -208,6 +208,25 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(mainActivity).toContain('new RandomAccessFile(staged.file, "r")');
       expect(mainActivity).toContain('.commit()');
       expect(mainActivity).toContain('shareExecutor.shutdownNow()');
+      expect(mainActivity).toContain('webViewPageLoaded');
+      expect(mainActivity).toContain('notifyWhenReady || webViewPageLoaded.get()');
+      expect(mainActivity).toContain('MAX_MEDIA_BASE64_BYTES');
+      expect(mainActivity).toContain('conn.setInstanceFollowRedirects(false)');
+    });
+
+    test('android build and vendor copy scripts harden Windows launcher and atomic writes', async () => {
+      const [androidBuildSrc, copyVendorSrc, syncSpecsSrc] = await Promise.all([
+        fs.readFile(new URL('../scripts/android-build.js', import.meta.url), 'utf8'),
+        fs.readFile(new URL('../scripts/copy-vendor.js', import.meta.url), 'utf8'),
+        fs.readFile(new URL('../scripts/sync-image-specs.js', import.meta.url), 'utf8'),
+      ]);
+
+      expect(androidBuildSrc).toMatch(/spawnSync\([^)]*'gradlew\.bat'/);
+      expect(copyVendorSrc).toContain('renameSync');
+      expect(copyVendorSrc).toContain('unlinkSync');
+      expect(syncSpecsSrc).toMatch(
+        /try\s*\{[\s\S]*await fs\.writeFile\(tmpOutPath[\s\S]*await fs\.rename\(tmpOutPath,\s*OUT_PATH\)[\s\S]*\}\s*finally\s*\{[\s\S]*unlink\(tmpOutPath\)/,
+      );
     });
   });
 });

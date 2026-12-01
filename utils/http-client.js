@@ -439,8 +439,8 @@ export function createHttpClient({
       Math.round(retryDelay * Math.pow(2, attempt) * (1 + (Math.random() * 0.2 - 0.1)));
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
-      const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
-      const attemptSignal = combineSignals(signal, timeoutSignal);
+      let timeoutSignal;
+      let attemptSignal;
       try {
         if (attempt > 0) {
           const waitTime = scheduledRetryDelay ?? exponentialRetryDelay(attempt - 1);
@@ -448,6 +448,11 @@ export function createHttpClient({
           logger.warn(`Retry ${attempt}/${effectiveRetries} for ${pathname} after ${waitTime}ms`);
           await delay(waitTime, signal);
         }
+
+        // Start the per-attempt timeout after any retry backoff delay so long
+        // Retry-After / exponential waits do not consume the network timeout.
+        timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+        attemptSignal = combineSignals(signal, timeoutSignal);
 
         const response = await fetchWithSignals(
           `${baseUrl}${pathname}`,

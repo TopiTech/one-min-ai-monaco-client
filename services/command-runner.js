@@ -1,8 +1,12 @@
 import { spawn, execFile } from 'child_process';
+import fs from 'fs';
 import { platform } from 'os';
+import path from 'path';
 import { StringDecoder } from 'string_decoder';
+import { PROJECT_ROOT } from '../config/paths.js';
 import { serverConfig } from '../config/server.js';
 import { getSafeEnv } from '../utils/env-guard.js';
+import { redactSecrets } from '../utils/sanitize.js';
 import logger from '../utils/logger.js';
 
 const activeProcesses = new Set();
@@ -107,6 +111,7 @@ const DANGEROUS_PATTERNS = [
   /ssh-add\s+-L/i,
   /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*(?:^|[~./\\])\.(?:ssh|aws|kube)(?:[/\\]|$)/i,
   /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*api_keys\.json(?:\s|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+(?:.*[\s/\\])?\.onemin-ai(?:[/\\\s]|$)/i,
   // Network exploration
   /nmap\s+/i,
   /netstat\s+/i,
@@ -220,6 +225,55 @@ function executeExitCommand(commandParts) {
   };
 }
 
+const WIN32_NODE_WRAPPED_COMMANDS = new Set(['npm', 'jest', 'tsc']);
+
+function findNodeCliEntrypoint(commandName, cwd) {
+  const candidates = [];
+  if (commandName === 'npm') {
+    if (process.env.npm_execpath && /\.(?:[cm]?js)$/i.test(process.env.npm_execpath)) {
+      candidates.push(process.env.npm_execpath);
+    }
+    candidates.push(path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    for (const entry of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(entry, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    }
+  } else {
+    const relTarget =
+      commandName === 'jest'
+        ? path.join('node_modules', 'jest', 'bin', 'jest.js')
+        : path.join('node_modules', 'typescript', 'bin', 'tsc');
+    let dir = path.resolve(cwd || process.cwd());
+    for (let i = 0; i < 8; i++) {
+      candidates.push(path.join(dir, relTarget));
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    candidates.push(path.join(PROJECT_ROOT, relTarget));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // ignore invalid path entries
+    }
+  }
+  return null;
+}
+
+function resolveSpawnInvocation(commandName, commandArgs, cwd) {
+  if (platform() === 'win32' && WIN32_NODE_WRAPPED_COMMANDS.has(commandName)) {
+    const cliEntry = findNodeCliEntrypoint(commandName, cwd);
+    if (cliEntry) {
+      return { executable: process.execPath, args: [cliEntry, ...commandArgs] };
+    }
+  }
+  return { executable: commandName, args: commandArgs };
+}
+
 function runProcess(commandParts, options = {}) {
   const {
     cwd = process.cwd(),
@@ -244,7 +298,8 @@ function runProcess(commandParts, options = {}) {
     });
   }
 
-  const child = spawn(commandName, commandParts.slice(1), {
+  const { executable, args } = resolveSpawnInvocation(commandName, commandParts.slice(1), cwd);
+  const child = spawn(executable, args, {
     cwd,
     env: getSafeEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -295,7 +350,7 @@ function createOutputCollector(limit, streamName, onOutput) {
       // Streaming output is best-effort and must not turn that UI event
       // into an unhandled exception in the command process.
       try {
-        onOutput(streamName, streamDecoder.write(buffer));
+        onOutput(streamName, redactSecrets(streamDecoder.write(buffer)));
       } catch {
         // Ignore consumer callback failures; continue collecting output.
       }
@@ -311,13 +366,13 @@ function createOutputCollector(limit, streamName, onOutput) {
       const tail = streamDecoder.end();
       if (tail) {
         try {
-          onOutput(streamName, tail);
+          onOutput(streamName, redactSecrets(tail));
         } catch {
           // Ignore consumer callback failures
         }
       }
     }
-    return { text: text.trim(), truncated };
+    return { text: redactSecrets(text.trim()), truncated };
   };
 
   return { pushChunk, finalize };
@@ -577,16 +632,61 @@ function hasDangerousInterpreterInvocation(tokens) {
   }
 
   if (exeBase === 'git') {
-    for (const arg of tokens.slice(1)) {
+    const args = tokens.slice(1);
+    let expectGlobalValue = false;
+    let subcommand = null;
+    for (const arg of args) {
       if (arg === '--') break;
-      if (!arg.startsWith('-')) continue;
-      const head = arg.split('=')[0];
-      if (
-        head === '-c' ||
-        /^-c.+/.test(head) ||
-        /^--(?:config-env|upload-pack|receive-pack|exec-path)$/i.test(head)
-      ) {
-        return `git config/exec flag: ${arg}`;
+      if (expectGlobalValue) {
+        expectGlobalValue = false;
+        continue;
+      }
+      if (arg.startsWith('-')) {
+        const head = arg.split('=')[0];
+        if (
+          head === '-c' ||
+          /^-c.+/.test(head) ||
+          head === '-x' ||
+          /^--(?:config|config-env|upload-pack|receive-pack|exec-path|exec)$/i.test(head)
+        ) {
+          return `git config/exec flag: ${arg}`;
+        }
+        if (
+          !arg.includes('=') &&
+          /^-(?:C|git-dir|work-tree|namespace|super-prefix)$/i.test(head.replace(/^--/, '-'))
+        ) {
+          expectGlobalValue = true;
+        }
+        continue;
+      }
+      if (!subcommand) {
+        subcommand = arg.toLowerCase();
+        if (subcommand === 'config') {
+          return 'git config subcommand';
+        }
+      }
+    }
+    return null;
+  }
+
+  if (exeBase === 'npm') {
+    const args = tokens.slice(1);
+    const blockedNpmSubcommands = new Set(['exec', 'x', 'config', 'c', 'set', 'init', 'create', 'explore']);
+    let subcommand = null;
+    for (const arg of args) {
+      if (arg === '--') break;
+      if (arg.startsWith('-')) {
+        const head = arg.toLowerCase().split('=')[0];
+        if (head === '--script-shell' || head === '--shell') {
+          return `npm shell override flag: ${arg}`;
+        }
+        continue;
+      }
+      if (!subcommand) {
+        subcommand = arg.toLowerCase();
+        if (blockedNpmSubcommands.has(subcommand)) {
+          return `npm subcommand: ${subcommand}`;
+        }
       }
     }
     return null;

@@ -62,9 +62,17 @@ export const agentChatSchema = z
     maxWord: optionalNumberInput(z.number().int().optional()),
   })
   .superRefine((data, ctx) => {
+    const hasNonWhitespaceMessage =
+      Array.isArray(data.messages) &&
+      data.messages.some((m) => typeof m.content === 'string' && m.content.trim().length > 0);
+    const hasPrompt = typeof data.prompt === 'string' && data.prompt.trim().length > 0;
     const promptText =
       Array.isArray(data.messages) && data.messages.length > 0 ? flattenMessages(data.messages) : data.prompt;
-    if (!promptText || !String(promptText).trim()) {
+    if (
+      (Array.isArray(data.messages) && data.messages.length > 0 ? !hasNonWhitespaceMessage : !hasPrompt) ||
+      !promptText ||
+      !String(promptText).trim()
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'prompt or messages is required',

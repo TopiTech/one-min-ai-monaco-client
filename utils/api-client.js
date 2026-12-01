@@ -1,6 +1,6 @@
 import { serverConfig } from '../config/server.js';
 import logger from './logger.js';
-import { extractTextFromOneMinResponse } from './one-min-response.js';
+import { extractTextFromOneMinResponse, findTextCandidate } from './one-min-response.js';
 import { sanitizeLogText } from './sanitize.js';
 import { HttpError } from './errors.js';
 import { getApiKey } from '../services/key-store.js';
@@ -153,7 +153,15 @@ function parseSseResponseText(text, options = {}) {
   if (resultPayload) {
     const isPlainObj =
       resultPayload !== null && typeof resultPayload === 'object' && !Array.isArray(resultPayload);
-    const extracted = extractTextFromOneMinResponse(resultPayload?.aiRecord || resultPayload);
+    const target = resultPayload?.aiRecord || resultPayload;
+    const candidate = findTextCandidate(target);
+    const streamedText = chunks.length > 0 ? chunks.join('') : undefined;
+    const extracted =
+      candidate !== undefined
+        ? candidate
+        : streamedText !== undefined
+          ? streamedText
+          : extractTextFromOneMinResponse(target);
     return {
       ...(isPlainObj ? resultPayload : {}),
       ...(extracted ? { result: extracted, text: extracted } : {}),

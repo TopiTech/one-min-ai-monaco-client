@@ -181,12 +181,20 @@ async function resolveOneForAllReferenceImages(entry, rawRefs, options) {
 }
 
 function buildOneForAllSubmitResponse(data, selectedModel, kind) {
-  const codeRef = data?.code_ref || String(data?.id || '');
+  const codeRef = data?.code_ref || (data?.id != null && data?.id !== '' ? String(data.id) : '');
   const normalized = normalizeOneForAllJobStatus(data, codeRef, kind);
   if (normalized.status === 'failed') {
     throw new HttpError(502, normalized.error || `1forall.ai ${kind} job failed`, 'UPSTREAM_API_ERROR', data);
   }
   const jobStatus = normalized.status === 'completed' ? 'SUCCESS' : 'PROCESSING';
+  if (jobStatus === 'PROCESSING' && !codeRef) {
+    throw new HttpError(
+      502,
+      `1forall.ai ${kind} job returned pending status without job identifier`,
+      'UPSTREAM_INVALID_RESPONSE',
+      data,
+    );
+  }
   return {
     status: jobStatus,
     jobId: codeRef,

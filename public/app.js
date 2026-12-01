@@ -523,16 +523,22 @@ async function checkHealth() {
 checkHealth();
 
 $('createConversation').onclick = async () => {
+  const btn = $('createConversation');
+  if (btn?.disabled) return;
+  const requestProvider = getActiveProvider();
+  const title = dom.conversationTitle?.value?.trim() || 'New AI Conversation';
+  if (btn) btn.disabled = true;
   try {
     const data = await api('/api/conversations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider: getActiveProvider(),
-        title: dom.conversationTitle.value,
+        title,
         model: dom.chatModel.value,
       }),
     });
+    if (getActiveProvider() !== requestProvider) return;
     const id =
       data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '';
     dom.conversationId.value = id;
@@ -540,6 +546,8 @@ $('createConversation').onclick = async () => {
     toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {
     toast.error(t('conversation_create_failed', { error: e.message }));
+  } finally {
+    if (btn) btn.disabled = false;
   }
 };
 
@@ -577,12 +585,21 @@ $('assetInput').onchange = async (e) => {
   }
 };
 
-dom.editorImageUrl.oninput = () => imageManager.updateEditorImagePreview();
+let _editorImageUrlDebounceTimer = null;
+dom.editorImageUrl.oninput = () => {
+  if (_editorImageUrlDebounceTimer !== null) {
+    clearTimeout(_editorImageUrlDebounceTimer);
+  }
+  _editorImageUrlDebounceTimer = setTimeout(() => {
+    _editorImageUrlDebounceTimer = null;
+    imageManager.updateEditorImagePreview();
+  }, 250);
+};
 
 dom.clearImageBtn.onclick = () => imageManager.clearImage();
 
 // Editor tab management (delegated to tabManager)
-const openFile = (filePath) => tabManager.openFile(filePath);
+const openFile = (filePath, options) => tabManager.openFile(filePath, options);
 const saveFile = () => tabManager.saveFile();
 
 // Initialize Monaco Editor (skipped in Android mode where public/vs is omitted)
@@ -1290,7 +1307,12 @@ function initCreditSavingMode() {
   const toggle = $('creditSavingToggle');
   const mobileToggle = $('mobileCreditSavingToggle');
 
-  const saved = localStorage.getItem(STORAGE_KEY_CREDIT_SAVING);
+  let saved = null;
+  try {
+    saved = localStorage.getItem(STORAGE_KEY_CREDIT_SAVING);
+  } catch {
+    // Ignore storage access errors (sandboxed/disabled storage)
+  }
   state.creditSaving = saved === 'true';
 
   if (toggle) toggle.checked = state.creditSaving;
@@ -1298,7 +1320,11 @@ function initCreditSavingMode() {
 
   const handleChange = (e) => {
     state.creditSaving = e.target.checked;
-    localStorage.setItem(STORAGE_KEY_CREDIT_SAVING, state.creditSaving);
+    try {
+      localStorage.setItem(STORAGE_KEY_CREDIT_SAVING, String(state.creditSaving));
+    } catch {
+      // Ignore storage quota/security errors
+    }
     if (toggle) toggle.checked = state.creditSaving;
     if (mobileToggle) mobileToggle.checked = state.creditSaving;
     applyCreditSavingMode();

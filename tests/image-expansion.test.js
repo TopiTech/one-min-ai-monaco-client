@@ -724,5 +724,17 @@ describe('Image generation expansion', () => {
       expect(out.issues).toEqual([]);
       expect(out.values).toEqual({ strength: 0.75, mode_id: '0' });
     });
+
+    test('validateParamValues skips whitespace-only optional image parameters', async () => {
+      const { describeOneForAllParams, validateParamValues } = await import('../services/image-schema.js');
+      const descriptors = describeOneForAllParams({
+        meta: {
+          additionalFields: [{ code: 'mask', name: 'Mask', type: 'IMAGE', required: false, enabled: true }],
+        },
+      });
+      const out = validateParamValues(descriptors, { mask: '   ' });
+      expect(out.issues).toEqual([]);
+      expect(out.values).toEqual({});
+    });
   });
 });

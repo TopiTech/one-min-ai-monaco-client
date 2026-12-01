@@ -4,13 +4,22 @@ import { BadRequestError } from './errors.js';
 /**
  * Validates and parses web search parameters.
  * @param {object} [params] - The parameters to validate.
- * @param {boolean} [params.webSearch] - Whether web search is enabled.
+ * @param {boolean|string} [params.webSearch] - Whether web search is enabled.
  * @param {number|string} [params.numOfSite] - Number of sites to search.
  * @param {number|string} [params.maxWord] - Maximum words per site.
  * @returns {{ parsedWebSearch: boolean, parsedNumOfSite?: number, parsedMaxWord?: number }}
  */
 export function parseWebSearchParams({ webSearch = false, numOfSite, maxWord } = {}) {
-  const parsedWebSearch = Boolean(webSearch);
+  let parsedWebSearch;
+  if (typeof webSearch === 'boolean') {
+    parsedWebSearch = webSearch;
+  } else if (typeof webSearch === 'string') {
+    const normalized = webSearch.trim().toLowerCase();
+    parsedWebSearch =
+      normalized !== '' && normalized !== 'false' && normalized !== '0' && normalized !== 'no';
+  } else {
+    parsedWebSearch = Boolean(webSearch);
+  }
 
   let parsedNumOfSite;
   if (numOfSite !== undefined && numOfSite !== null && numOfSite !== '') {

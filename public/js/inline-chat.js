@@ -11,6 +11,52 @@ import { toast } from './toast.js';
 import { getActiveProvider } from './settings.js';
 
 const WIDGET_ID = 'inline.chat.widget';
+const MAX_INLINE_CHAT_CODE_CHARS = 100000;
+
+/**
+ * Slice a large editor buffer around the cursor position so the API payload
+ * stays within MAX_INLINE_CHAT_CODE_CHARS while preserving relative cursor coordinates.
+ */
+function sliceCodeWindow(fullCode, lineNumber, column, maxChars = MAX_INLINE_CHAT_CODE_CHARS) {
+  if (typeof fullCode !== 'string' || fullCode.length <= maxChars) {
+    return { code: fullCode || '', line: lineNumber, column };
+  }
+  const lines = fullCode.split('\n');
+  const cursorIdx = Math.max(0, Math.min(lines.length - 1, (lineNumber || 1) - 1));
+  const cursorLine = lines[cursorIdx] ?? '';
+  if (cursorLine.length > maxChars) {
+    const colIdx = Math.max(0, Math.min(cursorLine.length, (column || 1) - 1));
+    const half = Math.floor(maxChars / 2);
+    const startCol = Math.max(0, Math.min(cursorLine.length - maxChars, colIdx - half));
+    return {
+      code: cursorLine.slice(startCol, startCol + maxChars),
+      line: 1,
+      column: Math.max(1, colIdx - startCol + 1),
+    };
+  }
+  let startIdx = cursorIdx;
+  let endIdx = cursorIdx;
+  let len = cursorLine.length;
+  while (startIdx > 0 || endIdx < lines.length - 1) {
+    let expanded = false;
+    if (startIdx > 0 && len + 1 + lines[startIdx - 1].length <= maxChars) {
+      startIdx--;
+      len += 1 + lines[startIdx].length;
+      expanded = true;
+    }
+    if (endIdx < lines.length - 1 && len + 1 + lines[endIdx + 1].length <= maxChars) {
+      endIdx++;
+      len += 1 + lines[endIdx].length;
+      expanded = true;
+    }
+    if (!expanded) break;
+  }
+  return {
+    code: lines.slice(startIdx, endIdx + 1).join('\n'),
+    line: cursorIdx - startIdx + 1,
+    column,
+  };
+}
 
 /**
  * Create the inline chat content widget and its control functions.
@@ -121,6 +167,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     const position = editorManager.instance.getPosition();
     const fileName = targetFilePath.split(/[\\/]/).pop();
     const language = targetModel?.getLanguageId() || 'plaintext';
+    const slicedPayload = sliceCodeWindow(code, position.lineNumber, position.column);
 
     let failed = false;
     try {
@@ -132,9 +179,9 @@ export function createInlineChatManager(editorState, editorManager, dom) {
         body: JSON.stringify({
           provider: activeProvider,
           prompt,
-          code,
-          line: position.lineNumber,
-          column: position.column,
+          code: slicedPayload.code,
+          line: slicedPayload.line,
+          column: slicedPayload.column,
           fileName,
           language,
           model: dom.codeModel.value,
@@ -155,6 +202,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           type: 'info',
         });
 
+        if (abortController.signal.aborted || sessionAtSubmit !== widgetSession) {
+          return;
+        }
+
         if (accepted) {
           const sameFilePath = editorState.activeFilePath === targetFilePath;
           const sameModel = editorManager.instance?.getModel() === targetModel;
@@ -168,8 +219,14 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           // Compare contents (not version ids) so an edit that was undone, or
           // a reopen that re-set identical content, is not rejected.
           const modelDisposed = typeof targetModel?.isDisposed === 'function' && targetModel.isDisposed();
+          const lineInBounds =
+            typeof targetModel?.getLineCount !== 'function' ||
+            position.lineNumber <= targetModel.getLineCount();
           const contentUnchanged =
-            !modelDisposed && typeof targetModel?.getValue === 'function' && targetModel.getValue() === code;
+            !modelDisposed &&
+            lineInBounds &&
+            typeof targetModel?.getValue === 'function' &&
+            targetModel.getValue() === code;
           if (!contentUnchanged) {
             toast.warning(t('inline_chat_content_changed'));
             return;
@@ -196,16 +253,16 @@ export function createInlineChatManager(editorState, editorManager, dom) {
         toast.error(t('inline_chat_failed', { error: e.message }));
       }
     } finally {
-      _isSubmitting = false;
       if (_submitAbortController === abortController) {
         _submitAbortController = null;
+        _isSubmitting = false;
+        // The widget DOM node is reused across opens, so its busy state must be
+        // cleared even when the widget was closed (or reopened) meanwhile;
+        // otherwise the next open shows a disabled input and a stuck spinner.
+        statusDiv.className = 'inline-chat-status';
+        statusDiv.classList.remove('is-shown', 'loading');
+        input.disabled = false;
       }
-      // The widget DOM node is reused across opens, so its busy state must be
-      // cleared even when the widget was closed (or reopened) meanwhile;
-      // otherwise the next open shows a disabled input and a stuck spinner.
-      statusDiv.className = 'inline-chat-status';
-      statusDiv.classList.remove('is-shown', 'loading');
-      input.disabled = false;
       if (sessionAtSubmit === widgetSession) {
         if (!failed) {
           input.value = '';
@@ -248,6 +305,16 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     if (_submitAbortController) {
       _submitAbortController.abort();
       _submitAbortController = null;
+    }
+    _isSubmitting = false;
+    if (widgetDom) {
+      const input = widgetDom.querySelector('#inlineChatPrompt');
+      const statusDiv = widgetDom.querySelector('#inlineChatStatus');
+      if (input) input.disabled = false;
+      if (statusDiv) {
+        statusDiv.className = 'inline-chat-status';
+        statusDiv.classList.remove('is-shown', 'loading');
+      }
     }
     if (isOpen) {
       editorManager.instance?.removeContentWidget(widget);

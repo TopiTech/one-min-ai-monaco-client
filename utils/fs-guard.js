@@ -243,6 +243,16 @@ function hasWindowsReservedName(targetPath) {
   return false;
 }
 
+function hasWindowsTrailingDotOrSpace(targetPath) {
+  if (process.platform !== 'win32') return false;
+  const parts = targetPath.split(/[\\/]/);
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') continue;
+    if (/[.\s]$/.test(part)) return true;
+  }
+  return false;
+}
+
 /**
  * Checks whether candidatePath is equal to or inside basePath.
  * Accurately handles filesystem and drive roots (e.g. C:\ or /) where
@@ -315,6 +325,13 @@ export function validatePath(targetPath, { resolveSymlinks = true } = {}) {
   // redirection to system devices or OS-level errors.
   if (hasWindowsReservedName(targetPath)) {
     throw new ForbiddenError('Access denied: Path contains a Windows reserved device name');
+  }
+
+  // On Windows, Win32/NTFS silently strips trailing dots and spaces from filenames
+  // (e.g. ".npmrc." or "credentials.json "), which could otherwise bypass protected
+  // file pattern checks when creating new files.
+  if (hasWindowsTrailingDotOrSpace(targetPath)) {
+    throw new ForbiddenError('Access denied: Path segment cannot end with a dot or space on Windows');
   }
 
   const isAbsolute = path.isAbsolute(targetPath);

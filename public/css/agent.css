@@ -161,9 +161,9 @@
 }
 
 .agent-step.approval .agent-step-card {
-  border-left: 2px solid var(--warn);
   background: var(--warn-bg);
   border-color: var(--warn-border);
+  border-left: 2px solid var(--warn);
 }
 
 .agent-step.error .agent-step-card {

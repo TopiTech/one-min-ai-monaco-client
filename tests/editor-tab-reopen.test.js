@@ -219,4 +219,64 @@ describe('openFile on an already open tab', () => {
     expect(instance.setModel).toHaveBeenCalled();
     expect(editorState.activeFilePath).toBe('/repo/keep.js');
   });
+
+  test('closeTab switches or detaches active editor model before disposing closed model', async () => {
+    const callOrder = [];
+    const modelA = {
+      uri: { toString: () => 'file:///repo/a.js' },
+      getAlternativeVersionId: () => 1,
+      dispose: jest.fn(() => callOrder.push('dispose:a')),
+    };
+    const modelB = {
+      uri: { toString: () => 'file:///repo/b.js' },
+      getAlternativeVersionId: () => 1,
+      dispose: jest.fn(() => callOrder.push('dispose:b')),
+    };
+    const blankModel = {
+      uri: { toString: () => 'inmemory:///__blank__' },
+      setValue: jest.fn(),
+      dispose: jest.fn(),
+    };
+    let currentModel = modelB;
+
+    const prevGetModel = global.monaco.editor.getModel;
+    const prevCreateModel = global.monaco.editor.createModel;
+    const prevUriFrom = global.monaco.Uri.from;
+    global.monaco.Uri.from = ({ scheme, path: p }) => ({ path: p, toString: () => `${scheme}://${p}` });
+    global.monaco.editor.getModel = (uri) => {
+      if (uri?.toString?.() === 'file:///repo/a.js') return modelA;
+      if (uri?.toString?.() === 'file:///repo/b.js') return modelB;
+      if (uri?.toString?.() === 'inmemory:///__blank__') return blankModel;
+      return null;
+    };
+    global.monaco.editor.createModel = jest.fn(() => blankModel);
+
+    try {
+      const { manager, editorState } = createManager({
+        instance: {
+          getModel: () => currentModel,
+          setModel: jest.fn((m) => {
+            currentModel = m;
+            if (m === modelA) callOrder.push('setModel:a');
+            else if (m === blankModel) callOrder.push('setModel:blank');
+            else callOrder.push('setModel:other');
+          }),
+        },
+      });
+
+      await manager.closeTab('/repo/b.js');
+      expect(callOrder).toEqual(['setModel:a', 'dispose:b']);
+      expect(editorState.activeFilePath).toBe('/repo/a.js');
+
+      callOrder.length = 0;
+      await manager.closeTab('/repo/a.js');
+      expect(callOrder).toEqual(['setModel:blank', 'dispose:a']);
+      expect(editorState.activeFilePath).toBeNull();
+    } finally {
+      global.monaco.editor.getModel = prevGetModel;
+      global.monaco.editor.createModel = prevCreateModel;
+      if (prevUriFrom === undefined) delete global.monaco.Uri.from;
+      else global.monaco.Uri.from = prevUriFrom;
+    }
+  });
 });

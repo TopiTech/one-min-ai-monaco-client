@@ -13,6 +13,7 @@ import {
 import { HttpError } from '../utils/errors.js';
 import { fetchWithTimeout } from '../utils/http-client.js';
 import logger from '../utils/logger.js';
+import { bindRequestAbortSignal } from './ai/utils.js';
 
 const router = express.Router();
 
@@ -24,7 +25,7 @@ const saveKeySchema = z.object({
   verify: z.boolean().optional().default(true),
 });
 
-async function verifyProviderApiKey(provider, normalizedKey) {
+async function verifyProviderApiKey(provider, normalizedKey, signal) {
   const timeoutMs = Math.min(serverConfig.apiTimeout, 15_000);
   const targetUrl =
     provider === '1min'
@@ -40,7 +41,7 @@ async function verifyProviderApiKey(provider, normalizedKey) {
           Authorization: `Bearer ${normalizedKey}`,
         };
 
-  const res = await fetchWithTimeout(targetUrl, { method: 'GET', headers }, timeoutMs);
+  const res = await fetchWithTimeout(targetUrl, { method: 'GET', headers, signal }, timeoutMs);
   try {
     if (res.status === 401 || res.status === 403) {
       const label = provider === '1min' ? '1min.ai' : '1forall.ai';
@@ -50,7 +51,10 @@ async function verifyProviderApiKey(provider, normalizedKey) {
         'INVALID_API_KEY',
       );
     }
-    return { verified: res.ok, status: res.status };
+    if (!res.ok) {
+      throw new Error(`Upstream verification returned HTTP ${res.status}`);
+    }
+    return { verified: true, status: res.status };
   } finally {
     await res.body?.cancel?.().catch(() => {});
   }
@@ -78,6 +82,7 @@ router.get('/providers', (_req, res) => {
 });
 
 router.post('/keys', async (req, res, next) => {
+  const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
     const parsed = saveKeySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -89,9 +94,12 @@ router.post('/keys', async (req, res, next) => {
     let verification = { verified: false, skipped: !verify };
     if (verify) {
       try {
-        const result = await verifyProviderApiKey(provider, normalizedKey);
+        const result = await verifyProviderApiKey(provider, normalizedKey, controller.signal);
         verification = { verified: result.verified, skipped: false };
       } catch (err) {
+        if (controller.signal.aborted || err?.status === 499) {
+          return;
+        }
         if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
           throw err;
         }
@@ -102,6 +110,8 @@ router.post('/keys', async (req, res, next) => {
         );
       }
     }
+
+    if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
 
     const status = await setApiKey(provider, normalizedKey);
     logger.info('API key updated via settings UI', { provider, verified: verification.verified });
@@ -120,7 +130,10 @@ router.post('/keys', async (req, res, next) => {
       verification,
     });
   } catch (err) {
+    if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
     next(err);
+  } finally {
+    cleanup();
   }
 });
 

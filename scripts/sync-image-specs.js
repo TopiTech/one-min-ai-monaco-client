@@ -436,8 +436,16 @@ async function main() {
 
   await fs.mkdir(path.dirname(OUT_PATH), { recursive: true });
   const tmpOutPath = `${OUT_PATH}.tmp-${process.pid}`;
-  await fs.writeFile(tmpOutPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
-  await fs.rename(tmpOutPath, OUT_PATH);
+  let renamed = false;
+  try {
+    await fs.writeFile(tmpOutPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
+    await fs.rename(tmpOutPath, OUT_PATH);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      await fs.unlink(tmpOutPath).catch(() => {});
+    }
+  }
   console.log(
     `Wrote ${path.relative(ROOT, OUT_PATH)} (${spec.pageCount} pages, ${Object.keys(spec.features).length} features, ${spec.failures.length} failures)`,
   );

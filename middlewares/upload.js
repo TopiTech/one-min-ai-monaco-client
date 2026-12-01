@@ -7,15 +7,40 @@ import { serverConfig } from '../config/server.js';
 import { TMP_DIR } from '../config/paths.js';
 import { UnsupportedMediaTypeError, PayloadTooLargeError, BadRequestError } from '../utils/errors.js';
 
-const ALLOWED_MIME_PREFIXES = [
-  'image/',
-  'video/',
-  'audio/',
-  'text/',
-  'application/vnd.openxmlformats-officedocument.',
-];
+const ALLOWED_MIME_PREFIXES = ['text/', 'application/vnd.openxmlformats-officedocument.'];
 
 const ALLOWED_EXACT_MIME_TYPES = new Set([
+  // Images
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'image/tiff',
+  'image/svg+xml',
+  // Videos
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-msvideo',
+  'video/x-matroska',
+  'video/ogg',
+  // Audio
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/flac',
+  'audio/aac',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/webm',
+  // Documents & structured text
   'application/pdf',
   'application/json',
   'application/xml',
@@ -26,19 +51,44 @@ const ALLOWED_EXACT_MIME_TYPES = new Set([
 // when several large uploads arrive concurrently. Each file lands in an
 // app-private temp directory (mode 0700) with a random suffix and is unlinked
 // after the upstream request finishes (success or failure).
+function isDirWritable(dirPath) {
+  try {
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    // On Windows, fs.accessSync ignores NTFS ACLs; probe file creation directly.
+    const probePath = path.join(
+      dirPath,
+      `.write-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
+    );
+    const fd = fs.openSync(probePath, 'wx', 0o600);
+    try {
+      fs.closeSync(fd);
+    } finally {
+      fs.unlinkSync(probePath);
+    }
+    return true;
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EROFS') {
+      return false;
+    }
+    throw err;
+  }
+}
+
 function resolveUploadTmpDir() {
   const preferred = path.join(TMP_DIR, 'uploads');
   try {
     fs.mkdirSync(preferred, { recursive: true, mode: 0o700 });
-    return preferred;
-  } catch (err) {
-    if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EROFS') {
-      const fallback = path.join(os.tmpdir(), 'one-min-ai-uploads');
-      fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
-      return fallback;
+    if (isDirWritable(preferred)) {
+      return preferred;
     }
-    throw err;
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES' && err?.code !== 'EROFS') {
+      throw err;
+    }
   }
+  const fallback = path.join(os.tmpdir(), 'one-min-ai-uploads');
+  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+  return fallback;
 }
 
 export const UPLOAD_TMP_DIR = resolveUploadTmpDir();

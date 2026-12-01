@@ -548,7 +548,10 @@ function coerceSingleValue(descriptor, raw) {
       return { issue: `${key} must be a non-empty image reference` };
     }
     const value = raw.trim();
-    if (!value) return { issue: `${key} must be a non-empty image reference` };
+    if (!value) {
+      if (descriptor.required) return { issue: `${key} must be a non-empty image reference` };
+      return { skip: true };
+    }
     if (value.length > DEFAULT_REF_MAX_LENGTH) {
       return { issue: `${key} exceeds ${DEFAULT_REF_MAX_LENGTH} characters` };
     }

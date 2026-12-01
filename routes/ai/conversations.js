@@ -12,12 +12,12 @@ const ALLOWED_CONVERSATION_TYPES = ['UNIFY_CHAT_WITH_AI', 'CODE_GENERATOR', 'IMA
 const conversationCreateSchema = z.object({
   provider: z.enum(['1min', '1forall']).optional(),
   title: z.preprocess(
-    (val) => (val === undefined || val === null ? 'New AI Conversation' : String(val)),
+    (val) => (val === undefined || val === null ? 'New AI Conversation' : val),
     z.string().min(1).max(500).default('New AI Conversation'),
   ),
   model: z.string().max(200).optional(),
   type: z.preprocess(
-    (val) => (val === undefined || val === null ? 'UNIFY_CHAT_WITH_AI' : String(val)),
+    (val) => (val === undefined || val === null ? 'UNIFY_CHAT_WITH_AI' : val),
     z
       .string()
       .refine((val) => ALLOWED_CONVERSATION_TYPES.includes(val), {

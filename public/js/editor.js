@@ -44,6 +44,7 @@ export function createEditorState() {
 export function createEditorManager(state) {
   let _instance = null;
   let _resizeObserver = null;
+  let _providerDisposables = [];
   let _lastAutocompleteKey = '';
   let _lastAutocompleteAt = 0;
   let _themesRegistered = false;
@@ -135,6 +136,10 @@ export function createEditorManager(state) {
       _resizeObserver.disconnect();
       _resizeObserver = null;
     }
+    for (const d of _providerDisposables) {
+      d?.dispose?.();
+    }
+    _providerDisposables = [];
     if (_instance) {
       _instance.dispose();
       _instance = null;
@@ -142,9 +147,13 @@ export function createEditorManager(state) {
   }
 
   function registerProviders() {
+    for (const d of _providerDisposables) {
+      d?.dispose?.();
+    }
+    _providerDisposables = [];
     const languages = ['javascript', 'typescript', 'python', 'html', 'css', 'json', 'markdown', 'plaintext'];
     for (const lang of languages) {
-      monaco.languages.registerInlineCompletionsProvider(lang, {
+      const disposable = monaco.languages.registerInlineCompletionsProvider(lang, {
         // Defer to Monaco's built-in debouncing. Only our Copilot-like
         // provider needs explicit yielding behaviour so the editor still
         // shows other registered providers (e.g. word-based completions)
@@ -232,6 +241,9 @@ export function createEditorManager(state) {
         },
         freeInlineCompletions: () => {},
       });
+      if (disposable) {
+        _providerDisposables.push(disposable);
+      }
     }
   }
 

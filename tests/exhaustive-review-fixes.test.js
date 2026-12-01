@@ -636,4 +636,988 @@ describe('Exhaustive code review regression fixes', () => {
       expect(param.default).toBe('"1024x1024" or "512x512"');
     });
   });
+
+  describe('Phase 1 security, SSE, web-search, and fs regressions', () => {
+    test('upload fileFilter rejects unknown image/video/audio subtypes and Mach-O binaries fail mime-guard', async () => {
+      const { upload } = await import('../middlewares/upload.js');
+      const { validateBufferMimeType } = await import('../utils/mime-guard.js');
+
+      const checkMime = (mimetype) =>
+        new Promise((resolve) => {
+          upload.fileFilter({}, { mimetype }, (err, accepted) => {
+            resolve({ err, accepted });
+          });
+        });
+
+      expect((await checkMime('image/png')).accepted).toBe(true);
+      expect((await checkMime('video/mp4')).accepted).toBe(true);
+      expect((await checkMime('audio/mpeg')).accepted).toBe(true);
+      for (const spoofed of ['image/x-custom', 'video/x-custom', 'audio/x-custom']) {
+        const res = await checkMime(spoofed);
+        expect(res.accepted).toBe(false);
+        expect(res.err?.status).toBe(415);
+      }
+
+      const machO = Buffer.from('CFFAEDFE0700000103000000', 'hex');
+      expect(validateBufferMimeType(machO, 'application/octet-stream')).toBe(false);
+      expect(validateBufferMimeType(machO, 'image/png')).toBe(false);
+    });
+
+    test('parseWebSearchParams treats string "false" and "0" as false', async () => {
+      const { parseWebSearchParams } = await import('../utils/web-search.js');
+      expect(parseWebSearchParams({ webSearch: 'false' }).parsedWebSearch).toBe(false);
+      expect(parseWebSearchParams({ webSearch: ' FALSE ' }).parsedWebSearch).toBe(false);
+      expect(parseWebSearchParams({ webSearch: '0' }).parsedWebSearch).toBe(false);
+      expect(parseWebSearchParams({ webSearch: 'true' }).parsedWebSearch).toBe(true);
+    });
+
+    test('isAllowedOriginStr rejects origins with paths, queries, or trailing slashes', async () => {
+      const { isAllowedOriginStr } = await import('../middlewares/security.js');
+      expect(isAllowedOriginStr('http://localhost:3000')).toBe(true);
+      expect(isAllowedOriginStr('http://localhost:3000/')).toBe(false);
+      expect(isAllowedOriginStr('http://127.0.0.1:8080/path?x=1')).toBe(false);
+    });
+
+    test('atomicWriteTextFile handles long valid filenames (>213 bytes) without ENAMETOOLONG', async () => {
+      const { clearAllowedRootsCache } = await import('../utils/fs-guard.js');
+      const { atomicWriteTextFile } = await import('../utils/fs-utils.js');
+      const prevRoots = process.env.ALLOWED_ROOTS;
+      const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fs-long-name-'));
+      process.env.ALLOWED_ROOTS = tmpDir;
+      clearAllowedRootsCache();
+
+      try {
+        const longName = `${'a'.repeat(220)}.txt`;
+        const target = path.join(tmpDir, longName);
+        await atomicWriteTextFile(target, 'long-ok');
+        expect(await fsp.readFile(target, 'utf8')).toBe('long-ok');
+      } finally {
+        if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
+        else process.env.ALLOWED_ROOTS = prevRoots;
+        clearAllowedRootsCache();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+
+    test('validatePath rejects trailing dots or spaces on Windows path segments', async () => {
+      const { validatePath, clearAllowedRootsCache } = await import('../utils/fs-guard.js');
+      const prevRoots = process.env.ALLOWED_ROOTS;
+      const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fs-win-dot-'));
+      process.env.ALLOWED_ROOTS = tmpDir;
+      clearAllowedRootsCache();
+
+      try {
+        if (process.platform === 'win32') {
+          expect(() => validatePath(path.join(tmpDir, 'credentials.json.'))).toThrow(/dot or space/i);
+          expect(() => validatePath(path.join(tmpDir, '.npmrc '))).toThrow(/dot or space/i);
+        }
+        // Normal relative segments '.' and '..' must remain allowed when inside allowed root
+        const subDir = path.join(tmpDir, 'sub');
+        await fsp.mkdir(subDir, { recursive: true });
+        expect(validatePath(path.join(subDir, '..', 'sub'))).toBe(await fsp.realpath(subDir));
+      } finally {
+        if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
+        else process.env.ALLOWED_ROOTS = prevRoots;
+        clearAllowedRootsCache();
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+  });
+
+  describe('Phase 4 frontend UI, editor, and CSS regressions', () => {
+    let activeApiImpl = async () => ({});
+    let activeConfirmImpl = async () => true;
+
+    function installPhase4ModuleMocks() {
+      activeApiImpl = async () => ({});
+      activeConfirmImpl = async () => true;
+      jest.resetModules();
+      jest.unstable_mockModule('../public/js/api.js', () => ({
+        api: (...args) => activeApiImpl(...args),
+        assetUrl: (v) => v,
+        extractImages: (data) => (Array.isArray(data?.images) ? data.images : []),
+      }));
+      jest.unstable_mockModule('../public/js/toast.js', () => ({
+        toast: {
+          success: jest.fn(),
+          error: jest.fn(),
+          warning: jest.fn(),
+          info: jest.fn(),
+          confirm: (...args) => activeConfirmImpl(...args),
+        },
+      }));
+    }
+
+    function createDomEnv() {
+      const registry = new Map();
+      const docListeners = new Map();
+      const winListeners = new Map();
+
+      function makeNode(tag = 'div', id = null) {
+        const classes = new Set();
+        const attrs = new Map();
+        const listeners = new Map();
+        const node = {
+          tagName: String(tag).toUpperCase(),
+          id: id || '',
+          className: '',
+          textContent: '',
+          innerHTML: '',
+          value: '',
+          title: '',
+          type: '',
+          checked: false,
+          disabled: false,
+          files: [],
+          dataset: {},
+          style: {},
+          children: [],
+          parentElement: null,
+          previousElementSibling: null,
+          classList: {
+            add: (...names) => names.forEach((n) => classes.add(n)),
+            remove: (...names) => names.forEach((n) => classes.delete(n)),
+            contains: (n) => classes.has(n),
+            toggle: (n, force) => {
+              const next = force === undefined ? !classes.has(n) : Boolean(force);
+              if (next) classes.add(n);
+              else classes.delete(n);
+              return next;
+            },
+          },
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+          removeAttribute: (k) => attrs.delete(k),
+          hasAttribute: (k) => attrs.has(k),
+          appendChild: (child) => {
+            child.parentElement = node;
+            if (node.children.length > 0) {
+              child.previousElementSibling = node.children[node.children.length - 1];
+            }
+            node.children.push(child);
+            if (child.id) registry.set(child.id, child);
+            return child;
+          },
+          removeChild: (child) => {
+            const idx = node.children.indexOf(child);
+            if (idx !== -1) node.children.splice(idx, 1);
+          },
+          remove: () => node.parentElement?.removeChild(node),
+          prepend: (child) => {
+            child.parentElement = node;
+            node.children.unshift(child);
+            if (child.id) registry.set(child.id, child);
+            return child;
+          },
+          get firstChild() {
+            return node.children[0] || null;
+          },
+          addEventListener: (ev, cb) => {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(cb);
+          },
+          removeEventListener: (ev, cb) => {
+            const list = listeners.get(ev);
+            if (!list) return;
+            const idx = list.indexOf(cb);
+            if (idx !== -1) list.splice(idx, 1);
+          },
+          dispatchEvent: (evt) => {
+            const e = typeof evt === 'string' ? { type: evt } : evt;
+            for (const cb of listeners.get(e.type) || []) cb(e);
+            if (e.type === 'click' && typeof node.onclick === 'function') node.onclick(e);
+            if (e.type === 'change' && typeof node.onchange === 'function') node.onchange(e);
+            if (e.type === 'input' && typeof node.oninput === 'function') node.oninput(e);
+            return true;
+          },
+          click: () =>
+            node.dispatchEvent({ type: 'click', preventDefault: () => {}, stopPropagation: () => {} }),
+          focus: () => {},
+          pause: () => {},
+          querySelectorAll: (sel) => {
+            const selectors = sel
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const matchesSingle = (child, s) => {
+              if (s.startsWith('#')) return child.id === s.slice(1);
+              if (s.startsWith('.')) {
+                const needed = s.slice(1).split('.').filter(Boolean);
+                const tokenList = String(child.className || '')
+                  .split(/\s+/)
+                  .filter(Boolean);
+                return needed.every((cls) => child.classList.contains(cls) || tokenList.includes(cls));
+              }
+              return s === child.tagName.toLowerCase();
+            };
+            const out = [];
+            const visit = (cur) => {
+              for (const child of cur.children || []) {
+                if (selectors.some((s) => matchesSingle(child, s))) out.push(child);
+                visit(child);
+              }
+            };
+            visit(node);
+            return out;
+          },
+          querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+          closest: () => null,
+        };
+        if (id) registry.set(id, node);
+        return node;
+      }
+
+      const body = makeNode('body');
+      const head = makeNode('head');
+      const docEl = makeNode('html');
+      const doc = {
+        body,
+        head: {
+          contains: (el) => head.children.includes(el),
+          appendChild: (el) => head.appendChild(el),
+        },
+        documentElement: docEl,
+        createElement: (tag) => makeNode(tag),
+        getElementById: (id) => registry.get(id) || null,
+        querySelector: (sel) => body.querySelector(sel),
+        querySelectorAll: (sel) => body.querySelectorAll(sel),
+        addEventListener: (ev, cb) => {
+          if (!docListeners.has(ev)) docListeners.set(ev, []);
+          docListeners.get(ev).push(cb);
+        },
+        removeEventListener: (ev, cb) => {
+          const list = docListeners.get(ev);
+          if (!list) return;
+          const idx = list.indexOf(cb);
+          if (idx !== -1) list.splice(idx, 1);
+        },
+        dispatchEvent: (evt) => {
+          for (const cb of [...(docListeners.get(evt.type) || [])]) cb(evt);
+          return true;
+        },
+      };
+
+      const win = {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: (ev, cb) => {
+          if (!winListeners.has(ev)) winListeners.set(ev, []);
+          winListeners.get(ev).push(cb);
+        },
+        removeEventListener: (ev, cb) => {
+          const list = winListeners.get(ev);
+          if (!list) return;
+          const idx = list.indexOf(cb);
+          if (idx !== -1) list.splice(idx, 1);
+        },
+        dispatchEvent: (evt) => {
+          for (const cb of [...(winListeners.get(evt.type) || [])]) cb(evt);
+          return true;
+        },
+        matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      };
+
+      return { doc, win, makeNode, registry, docListeners };
+    }
+
+    test('storage access exceptions and prototype-key lookups fail safely in i18n, theme, settings, and toolbar', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevFetch = global.fetch;
+      const prevStorage = global.localStorage;
+      const { doc, win, makeNode } = createDomEnv();
+      const throwingStorage = {
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+        removeItem: () => {
+          throw new Error('SecurityError');
+        },
+      };
+
+      global.document = doc;
+      global.window = win;
+      global.localStorage = throwingStorage;
+      global.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } }),
+      );
+
+      try {
+        installPhase4ModuleMocks();
+        const { initI18n, setLanguage, getLanguage, t } = await import('../public/js/i18n.js');
+        const { toggleTheme, initTheme } = await import('../public/js/theme.js');
+        const { getActiveProvider, setActiveProvider } = await import('../public/js/settings.js');
+        const { initEditorToolbar } = await import('../public/js/editor-toolbar.js');
+
+        await initI18n();
+        expect(getLanguage()).toBe('ja');
+        await setLanguage('en');
+        expect(getLanguage()).toBe('en');
+        expect(t('__proto__.toString')).toBe('__proto__.toString');
+        expect(t('constructor.prototype')).toBe('constructor.prototype');
+
+        expect(() => initTheme()).not.toThrow();
+        expect(() => toggleTheme()).not.toThrow();
+        expect(getActiveProvider()).toBe('1min');
+        expect(() => setActiveProvider('1forall')).not.toThrow();
+
+        const runBtn = makeNode('button', 'toolbarRun');
+        const clearBtn = makeNode('button', 'clearOutputBtn');
+        const toggleBtn = makeNode('button', 'toggleOutputBtn');
+        const outputPanel = makeNode('div', 'codeOutputPanel');
+        const outputContent = makeNode('pre', 'codeOutputContent');
+        const outputStatus = makeNode('span', 'codeOutputStatus');
+        doc.body.appendChild(runBtn);
+        doc.body.appendChild(clearBtn);
+        doc.body.appendChild(toggleBtn);
+        doc.body.appendChild(outputPanel);
+        doc.body.appendChild(outputContent);
+        doc.body.appendChild(outputStatus);
+
+        let currentPath = '/ws/src/app.ts';
+        const mockEditorManager = {
+          instance: {
+            updateOptions: jest.fn(),
+            getValue: () => 'console.log(1);',
+            getModel: () => ({ getLanguageId: () => 'typescript' }),
+            getSelection: () => null,
+            onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+            onDidChangeModel: () => ({ dispose: () => {} }),
+          },
+          layout: () => {},
+        };
+
+        activeConfirmImpl = jest.fn(async () => true);
+        const sentPayloads = [];
+        activeApiImpl = jest.fn(async (_url, opts) => {
+          sentPayloads.push(JSON.parse(opts.body));
+          return { stdout: 'ok', exitCode: 0 };
+        });
+
+        initEditorToolbar(mockEditorManager, {
+          get activeFilePath() {
+            return currentPath;
+          },
+        });
+
+        runBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(sentPayloads[0].extension).toBe('ts');
+
+        currentPath = '/ws/src/file.x-!';
+        runBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(sentPayloads[1].extension).toBeUndefined();
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.fetch = prevFetch;
+        global.localStorage = prevStorage;
+      }
+    });
+
+    test('editor.dispose disposes completion providers and editor-diff cleans originalModel and preserves extension', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevMonaco = global.monaco;
+      const prevResizeObserver = global.ResizeObserver;
+      const { doc, win, makeNode } = createDomEnv();
+      global.document = doc;
+      global.window = win;
+      global.ResizeObserver = class {
+        observe() {}
+        disconnect() {}
+      };
+
+      const providerDisposables = [];
+      const createdUris = [];
+      const originalModelMock = { dispose: jest.fn() };
+      let modelCallCount = 0;
+
+      global.monaco = {
+        KeyMod: { CtrlCmd: 2048, Shift: 1024 },
+        KeyCode: { KeyS: 49, KeyI: 39 },
+        Uri: {
+          file: (p) => ({ path: p, toString: () => `file://${p}` }),
+          from: ({ scheme, path: p }) => ({ path: p, toString: () => `${scheme}://${p}` }),
+        },
+        editor: {
+          defineTheme: jest.fn(),
+          setTheme: jest.fn(),
+          create: jest.fn(() => ({ addCommand: jest.fn(), dispose: jest.fn(), onDidChangeModel: jest.fn() })),
+          getModels: () => [],
+          createModel: jest.fn((_val, _lang, uri) => {
+            createdUris.push(uri.toString());
+            modelCallCount += 1;
+            if (modelCallCount === 1) return originalModelMock;
+            throw new Error('mock second model failure');
+          }),
+          createDiffEditor: jest.fn(() => ({
+            setModel: jest.fn(),
+            updateOptions: jest.fn(),
+            layout: jest.fn(),
+            dispose: jest.fn(),
+          })),
+        },
+        languages: {
+          registerInlineCompletionsProvider: jest.fn(() => {
+            const d = { dispose: jest.fn() };
+            providerDisposables.push(d);
+            return d;
+          }),
+        },
+      };
+
+      try {
+        installPhase4ModuleMocks();
+        const { createEditorManager, createEditorState } = await import('../public/js/editor.js');
+        const mgr = createEditorManager(createEditorState());
+        mgr.init(makeNode('div', 'editor'));
+        expect(providerDisposables.length).toBeGreaterThan(0);
+
+        mgr.dispose();
+        for (const d of providerDisposables) {
+          expect(d.dispose).toHaveBeenCalledTimes(1);
+        }
+
+        const { createDiffDialog } = await import('../public/js/editor-diff.js');
+        doc.body.appendChild(makeNode('div', 'diffModal'));
+        doc.body.appendChild(makeNode('div', 'diffEditorContainer'));
+        doc.body.appendChild(makeNode('span', 'diffFilePath'));
+        doc.body.appendChild(makeNode('input', 'diffInlineToggle'));
+        doc.body.appendChild(makeNode('button', 'diffApply'));
+        doc.body.appendChild(makeNode('button', 'diffCancel'));
+
+        const diffMgr = createDiffDialog({
+          getThemeName: () => 'vs-dark',
+          toast: { error: jest.fn() },
+          t: (k) => k,
+        });
+        const accepted = await diffMgr.showDiffDialog('src/example.ts', 'const a = 1;', 'const a = 2;');
+        expect(accepted).toBe(false);
+        expect(createdUris[0]).toMatch(/\/original\.ts$/);
+        expect(createdUris[1]).toMatch(/\/modified\.ts$/);
+        expect(originalModelMock.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.monaco = prevMonaco;
+        if (prevResizeObserver === undefined) delete global.ResizeObserver;
+        else global.ResizeObserver = prevResizeObserver;
+      }
+    });
+
+    test('explorer _applyFilter reveals collapsed parent folder row alongside .is-filter-revealed children', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const { doc, win, makeNode } = createDomEnv();
+      global.document = doc;
+      global.window = win;
+
+      try {
+        installPhase4ModuleMocks();
+        const { createExplorerManager } = await import('../public/js/explorer.js');
+        const searchInput = makeNode('input', 'fileSearchInput');
+        const clearBtn = makeNode('button', 'fileSearchClear');
+        doc.body.appendChild(searchInput);
+        doc.body.appendChild(clearBtn);
+
+        const fileTree = makeNode('div', 'fileTree');
+        const folderRow = makeNode('div');
+        folderRow.classList.add('tree-node', 'folder');
+        folderRow.dataset.name = 'nested';
+        const childrenBox = makeNode('div');
+        childrenBox.classList.add('tree-children');
+        const fileRow = makeNode('div');
+        fileRow.classList.add('tree-node', 'file');
+        fileRow.dataset.name = 'target-match.ts';
+        fileRow.dataset.path = '/ws/nested/target-match.ts';
+
+        fileTree.appendChild(folderRow);
+        fileTree.appendChild(childrenBox);
+        childrenBox.appendChild(fileRow);
+
+        createExplorerManager({ fileTree, explorerPath: makeNode('input', 'explorerPath') }, () => {});
+
+        jest.useFakeTimers();
+        try {
+          searchInput.value = 'target-match';
+          searchInput.dispatchEvent({ type: 'input' });
+          jest.advanceTimersByTime(250);
+        } finally {
+          jest.useRealTimers();
+        }
+
+        expect(fileRow.style.display).toBe('');
+        expect(childrenBox.classList.contains('is-filter-revealed')).toBe(true);
+        expect(folderRow.style.display).toBe('');
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+      }
+    });
+
+    test('inline-chat slices >100k buffers, aborts cleanly after confirm if closed, and resets widget state synchronously', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevFetch = global.fetch;
+      const prevMonaco = global.monaco;
+      const { doc, win } = createDomEnv();
+      global.document = doc;
+      global.window = win;
+      global.monaco = {
+        Range: class {
+          constructor(sl, sc, el, ec) {
+            this.startLineNumber = sl;
+            this.startColumn = sc;
+            this.endLineNumber = el;
+            this.endColumn = ec;
+          }
+        },
+        editor: { ContentWidgetPositionPreference: { BELOW: 1, ABOVE: 2 } },
+      };
+
+      try {
+        installPhase4ModuleMocks();
+        const { createInlineChatManager } = await import('../public/js/inline-chat.js');
+
+        const longBuffer = Array.from(
+          { length: 2500 },
+          (_, i) => `const line_${i} = "${'x'.repeat(50)}";`,
+        ).join('\n');
+        expect(longBuffer.length).toBeGreaterThan(100000);
+
+        const model = {
+          getLanguageId: () => 'javascript',
+          getValue: () => longBuffer,
+          getLineCount: () => 2500,
+          isDisposed: () => false,
+        };
+        const instance = {
+          getModel: () => model,
+          getValue: () => longBuffer,
+          getPosition: () => ({ lineNumber: 1250, column: 5 }),
+          addContentWidget: jest.fn(),
+          removeContentWidget: jest.fn(),
+          focus: jest.fn(),
+          pushUndoStop: jest.fn(),
+          executeEdits: jest.fn(),
+        };
+        const editorState = { activeFilePath: '/repo/big.js' };
+        const manager = createInlineChatManager(
+          editorState,
+          { instance },
+          { codeModel: { value: 'gpt-4o-mini' } },
+        );
+        const widgetNode = editorState.inlineChatDom;
+        const input = widgetNode.querySelector('#inlineChatPrompt');
+
+        const requestPayloads = [];
+        let resolveConfirm;
+        activeConfirmImpl = jest.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveConfirm = resolve;
+            }),
+        );
+        activeApiImpl = jest.fn(async (_url, opts) => {
+          requestPayloads.push(JSON.parse(opts.body));
+          return { code: 'const patched = true;' };
+        });
+
+        manager.toggleInlineChat();
+        input.value = 'add helper';
+        const submitPromise = manager.submitInlineChat();
+        await new Promise((r) => setTimeout(r, 25));
+
+        expect(requestPayloads).toHaveLength(1);
+        expect(requestPayloads[0].code.length).toBeLessThanOrEqual(100000);
+        expect(requestPayloads[0].line).toBeGreaterThan(1);
+        expect(requestPayloads[0].line).toBeLessThan(2500);
+
+        // Close while toast.confirm is still awaiting user input
+        manager.closeInlineChat();
+        expect(input.disabled).toBe(false);
+
+        resolveConfirm(true);
+        await submitPromise;
+        expect(instance.executeEdits).not.toHaveBeenCalled();
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.fetch = prevFetch;
+        global.monaco = prevMonaco;
+      }
+    });
+
+    test('image manager gates generateImage during reference upload, drops stale upload on provider change, and closes lightbox on Escape', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevFetch = global.fetch;
+      const prevStorage = global.localStorage;
+      const { doc, win, makeNode, docListeners } = createDomEnv();
+      let provider = '1min';
+      global.document = doc;
+      global.window = win;
+      global.localStorage = {
+        getItem: (k) => (k === 'monaco_client_active_provider' ? provider : null),
+        setItem: () => {},
+        removeItem: () => {},
+      };
+
+      try {
+        installPhase4ModuleMocks();
+        let resolveUpload;
+        activeApiImpl = jest.fn((url) => {
+          if (String(url).includes('/api/assets/upload')) {
+            return new Promise((resolve) => {
+              resolveUpload = () => resolve({ key: 'asset-stale-key' });
+            });
+          }
+          return Promise.resolve({
+            capabilities: { referenceImages: { supported: true, max: 3 } },
+            params: [],
+            sizes: [],
+          });
+        });
+
+        const { createImageManager } = await import('../public/js/image.js');
+
+        const refInput = makeNode('input', 'referenceImageInput');
+        const refList = makeNode('div', 'referenceImageList');
+        const refSection = makeNode('div', 'referenceImagesSection');
+        const modal = makeNode('div', 'mediaLightboxModal');
+        modal.classList.add('u-hidden');
+        const imgEl = makeNode('img', 'mediaLightboxImage');
+        const vidEl = makeNode('video', 'mediaLightboxVideo');
+        doc.body.appendChild(refInput);
+        doc.body.appendChild(refList);
+        doc.body.appendChild(refSection);
+        doc.body.appendChild(modal);
+        doc.body.appendChild(imgEl);
+        doc.body.appendChild(vidEl);
+
+        const generateImageBtn = makeNode('button', 'generateImage');
+        const imageGallery = makeNode('div', 'imageGallery');
+        const mgr = createImageManager({
+          imageGallery,
+          editorImageUrl: makeNode('input', 'editorImageUrl'),
+          imagePrompt: makeNode('textarea', 'imagePrompt'),
+          imageModel: makeNode('input', 'imageModel'),
+          imageModelLabel: makeNode('span', 'imageModelLabel'),
+          generateImage: generateImageBtn,
+          uploadAsset: makeNode('button', 'uploadAsset'),
+          clearImageBtn: makeNode('button', 'clearImageBtn'),
+          assetResult: makeNode('pre', 'assetResult'),
+        });
+
+        // Open lightbox by rendering a result card and clicking it, then press Escape
+        mgr.renderImages({ images: ['https://asset.1min.ai/pic.png'] });
+        const renderedImg = imageGallery.querySelector('img');
+        expect(renderedImg).toBeTruthy();
+        renderedImg.onclick();
+        expect(modal.classList.contains('u-hidden')).toBe(false);
+        expect((docListeners.get('keydown') || []).length).toBeGreaterThan(0);
+
+        doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+        expect(modal.classList.contains('u-hidden')).toBe(true);
+        expect((docListeners.get('keydown') || []).length).toBe(0);
+
+        // Start reference upload, switch provider mid-upload, then resolve upload
+        refInput.files = [{ name: 'ref.png', size: 100 }];
+        refInput.dispatchEvent({ type: 'change' });
+        expect(generateImageBtn.disabled).toBe(true);
+
+        provider = '1forall';
+        win.dispatchEvent({ type: 'provider-changed' });
+        resolveUpload();
+        await new Promise((r) => setTimeout(r, 25));
+
+        expect(generateImageBtn.disabled).toBe(false);
+        expect(refList.children).toHaveLength(0);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.fetch = prevFetch;
+        global.localStorage = prevStorage;
+      }
+    });
+
+    test('model-picker loadModels drops stale out-of-order responses', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevFetch = global.fetch;
+      const { doc, win } = createDomEnv();
+      global.document = doc;
+      global.window = win;
+
+      try {
+        installPhase4ModuleMocks();
+        let resolveFirst;
+        let callNum = 0;
+        activeApiImpl = jest.fn(() => {
+          callNum += 1;
+          if (callNum === 1) {
+            return new Promise((resolve) => {
+              resolveFirst = () => resolve({ chatModels: [{ id: 'stale-model', label: 'Stale' }] });
+            });
+          }
+          return Promise.resolve({ chatModels: [{ id: 'fresh-model', label: 'Fresh' }] });
+        });
+
+        const { loadModels, getAllChatModels } = await import('../public/js/model-picker.js');
+
+        const firstPromise = loadModels();
+        const secondPromise = loadModels();
+        await secondPromise;
+        expect(getAllChatModels().map((m) => m.id)).toEqual(['fresh-model']);
+
+        resolveFirst();
+        await firstPromise;
+        expect(getAllChatModels().map((m) => m.id)).toEqual(['fresh-model']);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.fetch = prevFetch;
+      }
+    });
+
+    test('chat startNewChat during in-flight stream isolates history and DOM from stale completion', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevFetch = global.fetch;
+      const prevStorage = global.localStorage;
+      const { doc, win, makeNode } = createDomEnv();
+      const storageMap = new Map();
+      global.document = doc;
+      global.window = win;
+      global.localStorage = {
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: (k) => storageMap.delete(k),
+      };
+
+      try {
+        installPhase4ModuleMocks();
+        let resolveFetch;
+        activeApiImpl = jest.fn(
+          (_url, opts) =>
+            new Promise((resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+              resolveFetch = resolve;
+            }),
+        );
+
+        const { createChatManager, createChatState } = await import('../public/js/chat.js');
+
+        const chatPrompt = makeNode('textarea', 'chatPrompt');
+        const chatLog = makeNode('div', 'chatLog');
+        const sendChatBtn = makeNode('button', 'sendChatBtn');
+        const abortChatBtn = makeNode('button', 'abortChatBtn');
+        const dom = {
+          chatPrompt,
+          chatLog,
+          sendChatBtn,
+          abortChatBtn,
+          attachmentPreviews: makeNode('div', 'attachmentPreviews'),
+          chatAttachments: makeNode('div', 'chatAttachments'),
+          chatModel: { value: 'gpt-4o-mini' },
+          conversationId: { value: '' },
+          conversationTitle: { value: 'My AI Conversation' },
+          webSearch: { checked: false },
+        };
+        const state = { chat: createChatState() };
+        const manager = createChatManager(dom, state);
+
+        chatPrompt.value = 'Question from Session A';
+        const firstSend = manager.sendChat(() => {});
+        await new Promise((r) => setTimeout(r, 10));
+
+        // User starts a brand new session while Session A is streaming
+        manager.startNewChat();
+        expect(chatLog.children).toHaveLength(0);
+        expect(state.chat.history).toEqual([]);
+
+        // Resolve fetch late just in case, then await firstSend
+        resolveFetch?.(
+          new Response('data: {"result":"Late Session A reply"}\n\ndata: [DONE]\n\n', {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        );
+        await firstSend;
+
+        expect(state.chat.history).toEqual([]);
+        expect(chatLog.children).toHaveLength(0);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.fetch = prevFetch;
+        global.localStorage = prevStorage;
+      }
+    });
+
+    test('agent-core does not cache failed tokenize fallback, honors empty apply_diff preview, and propagates AbortError', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const { doc, win, makeNode } = createDomEnv();
+      global.document = doc;
+      global.window = win;
+
+      try {
+        installPhase4ModuleMocks();
+        const { createAgentRuntime } = await import('../public/js/agent-core.js');
+
+        const shownDiffs = [];
+        doc.addEventListener('editor:show-diff', (e) => {
+          shownDiffs.push(e.detail.newContent);
+          e.detail.resolve(false);
+        });
+
+        let tokenizeCalls = 0;
+        let chatTurn = 0;
+        const apiMock = jest.fn(async (url, opts = {}) => {
+          if (url === '/api/agent/sessions') return { session: { id: 'sess-p4' } };
+          if (url === '/api/agent/config') return { maxLoops: 4 };
+          if (url.endsWith('/project-info')) return { project: null };
+          if (url.startsWith('/api/fs/list')) return { dir: '/ws', items: [] };
+          if (url.includes('/find-files')) return { files: [] };
+          if (url === '/api/agent/tokenize') {
+            tokenizeCalls += 1;
+            if (tokenizeCalls === 1) throw new Error('temporary tokenize outage');
+            return { counts: [10, 10, 10], total: 30 };
+          }
+          if (String(url).includes('/files?path=')) {
+            return { content: 'old content' };
+          }
+          if (url.endsWith('/diff') && JSON.parse(opts.body).dryRun) {
+            return { newContent: '' };
+          }
+          if (url === '/api/agent/chat') {
+            chatTurn += 1;
+            if (chatTurn === 1) {
+              return {
+                text: '<call_tool name="apply_diff"><parameter name="path">empty.js</parameter><parameter name="diff">d</parameter></call_tool>',
+              };
+            }
+            if (chatTurn === 2) {
+              return {
+                text: '<call_tool name="apply_diff"><parameter name="path">empty2.js</parameter><parameter name="diff">d</parameter></call_tool>',
+              };
+            }
+            return { text: '<finish>done</finish>' };
+          }
+          return {};
+        });
+
+        const runtime = createAgentRuntime({
+          dom: {
+            explorerPath: { value: '/ws' },
+            codeModel: { value: 'gpt-4o-mini' },
+            startAgentBtn: makeNode('button'),
+            sendAgentFeedbackBtn: makeNode('button'),
+            stopAgentBtn: makeNode('button'),
+            resetAgentBtn: makeNode('button'),
+            agentInstruction: makeNode('textarea'),
+            agentStatus: makeNode('span'),
+          },
+          state: { agent: { active: true, sessionId: null, history: [], abortController: null }, editor: {} },
+          api: apiMock,
+          t: (k) => k,
+          parseXMLTags: (txt) => {
+            if (txt.includes('apply_diff')) {
+              return { toolCall: { name: 'apply_diff', params: { path: 'empty.js', diff: 'd' } } };
+            }
+            return { finish: 'done' };
+          },
+          setAgentStatus: () => {},
+          addAgentTimelineStep: () => {},
+          addAgentApprovalStep: () => {},
+        });
+
+        await runtime.runAgentLoop('empty the file');
+        expect(shownDiffs).toEqual(['', '']);
+        expect(tokenizeCalls).toBeGreaterThanOrEqual(2);
+
+        // AbortError during tokenize must stop the loop instead of caching fallback estimates
+        const abortState = {
+          agent: { active: true, sessionId: null, history: [], abortController: null },
+          editor: {},
+        };
+        let abortTokenizeCalls = 0;
+        const abortRuntime = createAgentRuntime({
+          dom: {
+            explorerPath: { value: '/ws' },
+            codeModel: { value: 'gpt-4o-mini' },
+            startAgentBtn: makeNode('button'),
+            sendAgentFeedbackBtn: makeNode('button'),
+            stopAgentBtn: makeNode('button'),
+            resetAgentBtn: makeNode('button'),
+            agentInstruction: makeNode('textarea'),
+            agentStatus: makeNode('span'),
+          },
+          state: abortState,
+          api: async (url) => {
+            if (url === '/api/agent/sessions') return { session: { id: 'sess-abort' } };
+            if (url === '/api/agent/config') return { maxLoops: 4 };
+            if (url.endsWith('/project-info')) return { project: null };
+            if (url.startsWith('/api/fs/list')) return { dir: '/ws', items: [] };
+            if (url.includes('/find-files')) return { files: [] };
+            if (url === '/api/agent/tokenize') {
+              abortTokenizeCalls += 1;
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              throw err;
+            }
+            if (url === '/api/agent/chat') {
+              return { text: '<call_tool name="apply_diff"></call_tool>' };
+            }
+            return {};
+          },
+          t: (k) => k,
+          parseXMLTags: () => ({
+            toolCall: { name: 'read_file', params: { path: 'a.js' } },
+          }),
+          setAgentStatus: () => {},
+          addAgentTimelineStep: () => {},
+          addAgentApprovalStep: () => {},
+        });
+        await expect(abortRuntime.runAgentLoop('abort during tokenize')).rejects.toMatchObject({
+          name: 'AbortError',
+        });
+        expect(abortTokenizeCalls).toBe(1);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+      }
+    });
+
+    test('CSS rules preserve approval left accent border and cover default light theme under reduced transparency/contrast', async () => {
+      const [agentCss, baseCss] = await Promise.all([
+        fsp.readFile(new URL('../public/css/agent.css', import.meta.url), 'utf8'),
+        fsp.readFile(new URL('../public/css/base.css', import.meta.url), 'utf8'),
+      ]);
+
+      const approvalRule = agentCss.match(/\.agent-step\.approval\s+\.agent-step-card\s*\{[\s\S]*?\}/);
+      expect(approvalRule).toBeTruthy();
+      expect(approvalRule[0].indexOf('border-color: var(--warn-border);')).toBeLessThan(
+        approvalRule[0].indexOf('border-left: 2px solid var(--warn);'),
+      );
+
+      expect(baseCss).toMatch(
+        /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{[\s\S]*:root:not\(\[data-theme='dark'\]\),\s*:root\[data-theme='light'\]/,
+      );
+      expect(baseCss).toMatch(
+        /@media\s*\(prefers-contrast:\s*more\)\s*\{[\s\S]*:root:not\(\[data-theme='dark'\]\),\s*:root\[data-theme='light'\]/,
+      );
+    });
+  });
 });

@@ -773,5 +773,68 @@ describe('Security fixes regression', () => {
         globalThis.fetch = prevFetch;
       }
     });
+
+    test('blocks wildcard *+xml and multipart/x-mixed-replace, serves non-media as attachment, and enforces origin/protocol', async () => {
+      const { assetProxyHandler, isTrustedAssetUrl } = await import('../services/asset-proxy.js');
+      const { serverConfig } = await import('../config/server.js');
+      const prevFetch = globalThis.fetch;
+      const prevApiBase = serverConfig.apiBaseUrl;
+
+      try {
+        expect(isTrustedAssetUrl(new URL('http://storage.1min.ai/video.mp4'))).toBe(false);
+        expect(isTrustedAssetUrl(new URL('https://storage.1min.ai:8443/video.mp4'))).toBe(false);
+        expect(isTrustedAssetUrl(new URL('http://voicegen-storage.s3.amazonaws.com/a.png'))).toBe(false);
+
+        serverConfig.apiBaseUrl = 'http://127.0.0.1:4010';
+        expect(isTrustedAssetUrl(new URL('http://127.0.0.1:4010/test.png'))).toBe(true);
+        expect(isTrustedAssetUrl(new URL('http://127.0.0.1:3000/secret'))).toBe(false);
+
+        for (const badMime of ['application/atom+xml', 'multipart/x-mixed-replace; boundary=x']) {
+          globalThis.fetch = jest.fn(async () => ({
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', badMime]]),
+            body: { cancel: jest.fn(async () => {}) },
+          }));
+          const json = jest.fn();
+          const status = jest.fn(() => ({ json }));
+          const res = { status, setHeader: jest.fn(), on: jest.fn(), off: jest.fn() };
+          await assetProxyHandler({ query: { key: 'x' }, headers: {} }, res, jest.fn());
+          expect(status).toHaveBeenCalledWith(403);
+        }
+
+        // Plain text must be served as attachment, not inline
+        globalThis.fetch = jest.fn(async () => ({
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'text/plain; charset=utf-8']]),
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('hi'));
+              controller.close();
+            },
+          }),
+        }));
+        const headersSet = {};
+        const res = {
+          headersSent: false,
+          destroyed: false,
+          writableEnded: false,
+          setHeader: jest.fn((k, v) => {
+            headersSet[k] = v;
+          }),
+          status: jest.fn().mockReturnThis(),
+          write: jest.fn(() => true),
+          end: jest.fn(),
+          on: jest.fn(),
+          off: jest.fn(),
+        };
+        await assetProxyHandler({ query: { key: 'note.txt' }, headers: {} }, res, jest.fn());
+        expect(headersSet['Content-Disposition']).toBe('attachment');
+      } finally {
+        serverConfig.apiBaseUrl = prevApiBase;
+        globalThis.fetch = prevFetch;
+      }
+    });
   });
 });

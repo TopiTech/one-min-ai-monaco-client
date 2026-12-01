@@ -235,5 +235,53 @@ describe('command-runner', () => {
         await fs.rm(tmpDir, { recursive: true, force: true });
       }
     }, 10000);
+
+    test('blocks git config/exec subcommands, npm exec/config/script-shell, and .onemin-ai reads', () => {
+      expect(checkCommandSafety('git config core.fsmonitor evil').safe).toBe(false);
+      expect(
+        checkCommandSafety('git clone --config core.sshCommand=evil https://example.com/repo.git').safe,
+      ).toBe(false);
+      expect(checkCommandSafety('git rebase --exec "whoami" main').safe).toBe(false);
+      expect(checkCommandSafety('git rebase -x whoami main').safe).toBe(false);
+
+      expect(checkCommandSafety('npm exec -- node -e 1').safe).toBe(false);
+      expect(checkCommandSafety('npm x something').safe).toBe(false);
+      expect(checkCommandSafety('npm config set script-shell bash').safe).toBe(false);
+      expect(checkCommandSafety('npm test --script-shell=cmd.exe').safe).toBe(false);
+
+      expect(checkCommandSafety('grep -rn "" .onemin-ai/data').safe).toBe(false);
+      expect(checkCommandSafety('cat .onemin-ai/config.json').safe).toBe(false);
+    });
+
+    test('collectProcessOutput redacts registered runtime secrets', async () => {
+      const { registerSecretProvider } = await import('../utils/sanitize.js');
+      const secret = 'super_secret_token_987654321';
+      registerSecretProvider(() => [secret]);
+
+      const fakeChild = new EventEmitter();
+      fakeChild.stdout = new EventEmitter();
+      fakeChild.stderr = new EventEmitter();
+      fakeChild.exitCode = null;
+
+      const streamed = [];
+      const promise = collectProcessOutput(fakeChild, {
+        timeoutMs: 5000,
+        onOutput: (_type, chunk) => streamed.push(chunk),
+      });
+      fakeChild.stdout.emit('data', Buffer.from(`key=${secret}`, 'utf8'));
+      fakeChild.exitCode = 0;
+      fakeChild.emit('close', 0);
+
+      const res = await promise;
+      expect(res.stdout).not.toContain(secret);
+      expect(res.stdout).toContain('[REDACTED]');
+      expect(streamed.join('')).not.toContain(secret);
+    });
+
+    test('executes tsc --version cleanly on Windows without ENOENT', async () => {
+      const result = await executeCommand('tsc --version', { timeoutMs: 10000 });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(/Version/i);
+    }, 10000);
   });
 });

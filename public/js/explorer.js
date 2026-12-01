@@ -120,6 +120,10 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
           // rule without changing the user's expand/collapse state.
           if (parent.classList?.contains('tree-children')) {
             parent.classList.add('is-filter-revealed');
+            const folderRow = parent.previousElementSibling;
+            if (folderRow?.classList?.contains('tree-node') && folderRow.classList.contains('folder')) {
+              folderRow.style.display = '';
+            }
           }
           parent = parent.parentElement;
         }

@@ -183,16 +183,17 @@ async function estimateTokensBatch(apiFn, texts, signal) {
         setTokenCache(hash, count);
         results[missingIndices[j]] = count;
       }
-    } catch {
-      // Fallback heuristic for all missing
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
+      // Fallback heuristic for all missing (do not cache transient fallback estimates)
       for (let j = 0; j < missingTexts.length; j++) {
-        const hash = missingHashes[j];
         const text = missingTexts[j];
         const latinMatch = text.match(/[a-zA-Z0-9\s!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?~`]/g);
         const latinCount = latinMatch ? latinMatch.length : 0;
         const multiByteCount = text.length - latinCount;
         const count = Math.ceil(latinCount / 3.5 + multiByteCount * 1.5);
-        setTokenCache(hash, count);
         results[missingIndices[j]] = count;
       }
     }
@@ -536,6 +537,13 @@ export function createAgentRuntime({
 
     const approved = await showDiffDialogEvent(displayPath, oldContent, content, signal);
     if (!approved) {
+      if (signal?.aborted) {
+        return {
+          success: false,
+          abort: true,
+          text: '',
+        };
+      }
       return {
         success: false,
         text: 'ユーザーによって拒否されました',
@@ -607,7 +615,7 @@ export function createAgentRuntime({
       });
 
       if (
-        await showDiffDialogEvent(filePath, current.content, preview.newContent || current.content, signal)
+        await showDiffDialogEvent(filePath, current.content, preview.newContent ?? current.content, signal)
       ) {
         const res = await api(`/api/agent/sessions/${sessionId}/diff`, {
           method: 'POST',
@@ -618,6 +626,9 @@ export function createAgentRuntime({
         invalidateFileListCache(workspaceRoot);
         await openFileEvent(fullPath, { reload: true });
         return { text: res.message || '置換成功', success: true };
+      }
+      if (signal?.aborted) {
+        return { text: '', success: false, abort: true };
       }
       return { text: 'ユーザーによって拒否されました', success: false };
     },

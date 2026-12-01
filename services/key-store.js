@@ -142,6 +142,9 @@ export function maskApiKey(key) {
   if (!key || typeof key !== 'string') return null;
   const trimmed = key.trim();
   if (!trimmed) return null;
+  if (trimmed.length <= 4) {
+    return '****';
+  }
   if (trimmed.length <= 8) {
     return `${trimmed.slice(0, 2)}...${trimmed.slice(-2)}`;
   }

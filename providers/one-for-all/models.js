@@ -13,12 +13,14 @@ export function registerOneForAllModelLimits(models) {
   if (!Array.isArray(models)) return;
   for (const model of models) {
     if (!model?.id) continue;
-    const min = Number(model?.meta?.minMaxTokens ?? model?.min_max_tokens);
-    const def = Number(model?.meta?.defaultMaxTokens ?? model?.default_max_tokens);
+    const rawMin = model?.meta?.minMaxTokens ?? model?.min_max_tokens;
+    const rawDef = model?.meta?.defaultMaxTokens ?? model?.default_max_tokens;
+    const min = rawMin != null && rawMin !== '' ? Number(rawMin) : NaN;
+    const def = rawDef != null && rawDef !== '' ? Number(rawDef) : NaN;
     if (Number.isFinite(min) || Number.isFinite(def)) {
       modelTokenLimits.set(model.id, {
-        minMaxTokens: Number.isFinite(min) ? min : undefined,
-        defaultMaxTokens: Number.isFinite(def) ? def : undefined,
+        minMaxTokens: Number.isFinite(min) && min > 0 ? min : undefined,
+        defaultMaxTokens: Number.isFinite(def) && def > 0 ? def : undefined,
       });
     }
   }
@@ -36,7 +38,7 @@ export function resetOneForAllModelLimits() {
 export function resolveOneForAllMaxTokens({ task = 'chat', requestedMaxTokens, model }) {
   let base;
   if (Number.isFinite(Number(requestedMaxTokens)) && Number(requestedMaxTokens) > 0) {
-    base = Math.floor(Number(requestedMaxTokens));
+    base = Math.max(1, Math.floor(Number(requestedMaxTokens)));
   } else if (task === 'autocomplete') {
     base = serverConfig.oneForAllMaxTokensAutocomplete;
   } else if (task === 'inline') {

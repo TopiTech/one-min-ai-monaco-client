@@ -68,6 +68,7 @@ export function createChatManager(dom, state) {
   const MAX_CHAT_LENGTH = 50000;
   let _sessions = [];
   let _activeSessionId = null;
+  let _sessionSwitchEpoch = 0;
 
   function readStoredSessions() {
     try {
@@ -131,21 +132,24 @@ export function createChatManager(dom, state) {
     return fallback || t('chat_history_untitled');
   }
 
-  function recordMessageToSession(role, content) {
+  function recordMessageToSession(role, content, targetSessionId = null) {
     if (!content || typeof localStorage === 'undefined') return;
     if (_sessions.length === 0) _sessions = readStoredSessions();
-    const session = ensureActiveSession();
+    const session = targetSessionId ? _sessions.find((s) => s.id === targetSessionId) : ensureActiveSession();
+    if (!session) return;
     session.messages.push({ role, content: String(content) });
     if (session.messages.length > MAX_STORED_SESSION_MESSAGES) {
       session.messages.splice(0, session.messages.length - MAX_STORED_SESSION_MESSAGES);
     }
-    session.conversationId = dom.conversationId?.value?.trim() || session.conversationId || '';
-    session.provider = getActiveProvider();
-    session.model = dom.chatModel?.value || session.model || '';
+    if (!targetSessionId || session.id === _activeSessionId) {
+      session.conversationId = dom.conversationId?.value?.trim() || session.conversationId || '';
+      session.provider = getActiveProvider();
+      session.model = dom.chatModel?.value || session.model || '';
+      const customTitle = dom.conversationTitle?.value?.trim();
+      const isDefaultTitle = !customTitle || customTitle === 'My AI Conversation';
+      session.title = isDefaultTitle ? deriveSessionTitle(session.messages, customTitle) : customTitle;
+    }
     session.updatedAt = Date.now();
-    const customTitle = dom.conversationTitle?.value?.trim();
-    const isDefaultTitle = !customTitle || customTitle === 'My AI Conversation';
-    session.title = isDefaultTitle ? deriveSessionTitle(session.messages, customTitle) : customTitle;
     _sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     writeStoredSessions();
     renderHistoryList();
@@ -638,6 +642,7 @@ export function createChatManager(dom, state) {
 
     const abortController = new AbortController();
     state.chat.abortController = abortController;
+    const originSessionEpoch = _sessionSwitchEpoch;
     updateAttachmentPreview();
 
     const imagePreviews = attachments
@@ -653,6 +658,7 @@ export function createChatManager(dom, state) {
         return { url: att.previewUrl };
       });
     addMsg('user', prompt || t('chat_image_only'), imagePreviews);
+    const originSessionId = _activeSessionId || state.chat.currentSessionId || null;
     dom.chatPrompt.value = '';
     dom.chatPrompt.style.height = '';
     if (typeof dom.chatPrompt.dispatchEvent === 'function') {
@@ -1013,6 +1019,14 @@ export function createChatManager(dom, state) {
         }
       }
 
+      const sessionChangedBeforeFinalize = _sessionSwitchEpoch !== originSessionEpoch;
+      if (sessionChangedBeforeFinalize) {
+        if (fullText && originSessionId) {
+          recordMessageToSession('ai', fullText, originSessionId);
+        }
+        return;
+      }
+
       if (!fullText) {
         fullText = t('chat_empty_response');
       } else if (Array.isArray(state.chat.history)) {
@@ -1026,12 +1040,18 @@ export function createChatManager(dom, state) {
       enhanceCodeBlocks(aiContentDiv);
       aiMsgDiv.classList.remove('streaming');
       appendMessageActions(aiMsgDiv, () => fullText);
-      recordMessageToSession('ai', fullText);
+      recordMessageToSession('ai', fullText, originSessionId);
       triggerHaptic('light');
       pruneChatLog();
       syncScrollBottomBtn();
     } catch (e) {
       aiMsgDiv.classList.remove('streaming');
+      if (_sessionSwitchEpoch !== originSessionEpoch) {
+        if (fullText && originSessionId) {
+          recordMessageToSession('ai', fullText, originSessionId);
+        }
+        return;
+      }
       exitedWithError = true;
       if (e.name === 'AbortError') {
         fullText += '\n\n*(' + t('chat_cancelled') + ')*';
@@ -1050,31 +1070,39 @@ export function createChatManager(dom, state) {
       }
     } finally {
       aiMsgDiv.classList.remove('streaming');
-      dom.chatLog.setAttribute('aria-busy', 'false');
-      if (state.chat.abortController === abortController) {
-        state.chat.abortController = null;
+      const sessionChanged = _sessionSwitchEpoch !== originSessionEpoch;
+      const ownsActiveRequest = state.chat.abortController === abortController;
+      if (!sessionChanged) {
+        dom.chatLog.setAttribute('aria-busy', 'false');
       }
-      sendBtn.disabled = false;
-      sendBtn.classList.remove('u-hidden');
-      abortBtn.classList.remove('is-shown');
-      if (!exitedWithError) {
+      if (ownsActiveRequest) {
+        state.chat.abortController = null;
+        sendBtn.disabled = false;
+        sendBtn.classList.remove('u-hidden');
+        abortBtn.classList.remove('is-shown');
+      }
+      if (!exitedWithError && !sessionChanged) {
         setStatus(t('status_ready'));
       }
 
-      const remaining = [];
-      state.chat.attachments.forEach((att) => {
-        if (requestStarted && att.assetKey && fullText && fullText !== t('chat_empty_response')) {
-          if (att.previewUrl && typeof URL?.revokeObjectURL === 'function') {
-            URL.revokeObjectURL(att.previewUrl);
+      if (!sessionChanged) {
+        const remaining = [];
+        state.chat.attachments.forEach((att) => {
+          if (requestStarted && att.assetKey && fullText && fullText !== t('chat_empty_response')) {
+            if (att.previewUrl && typeof URL?.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(att.previewUrl);
+            }
+          } else {
+            remaining.push(att);
           }
-        } else {
-          remaining.push(att);
-        }
-      });
-      state.chat.attachments.length = 0;
-      state.chat.attachments.push(...remaining);
-      updateAttachmentPreview();
-      updateSendButton();
+        });
+        state.chat.attachments.length = 0;
+        state.chat.attachments.push(...remaining);
+        updateAttachmentPreview();
+        updateSendButton();
+      } else if (ownsActiveRequest) {
+        updateSendButton();
+      }
     }
   }
 
@@ -1098,6 +1126,7 @@ export function createChatManager(dom, state) {
   }
 
   function startNewChat() {
+    _sessionSwitchEpoch++;
     if (state.chat.abortController) {
       abortChat();
     }
@@ -1117,6 +1146,7 @@ export function createChatManager(dom, state) {
     if (_sessions.length === 0) _sessions = readStoredSessions();
     const session = _sessions.find((s) => s.id === sessionId);
     if (!session) return;
+    _sessionSwitchEpoch++;
     if (state.chat.abortController) {
       abortChat();
     }

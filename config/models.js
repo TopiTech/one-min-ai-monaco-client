@@ -141,7 +141,7 @@ function inferModelTags(model, feature) {
     tags.add('image-to-video');
   }
 
-  if (/(?:(?<!non[-_ ])reason|thinking|deep-research|o[134](?:[-.\s]|$))/.test(searchText)) {
+  if (/(?:(?<!non[-_ ])reason|thinking|deep-research|(?:^|[-_.\s/])o[134](?:[-.\s]|$))/.test(searchText)) {
     tags.add('reasoning');
   }
   if (/(?:mini|nano|flash|fast|small|lite|schnell|turbo|\d+b(?:[-.\s]|$))/.test(searchText)) tags.add('fast');
@@ -427,7 +427,8 @@ function normalizeOneForAllModel(rawModel, kind) {
     if (mode === 'IMAGE_TO_VIDEO') tags.add('image-to-video');
   }
   const searchText = `${id} ${label}`.toLowerCase();
-  if (/(?:(?<!non[-_ ])reason|thinking|o[134](?:[-.\s]|$))/.test(searchText)) tags.add('reasoning');
+  if (/(?:(?<!non[-_ ])reason|thinking|(?:^|[-_.\s/])o[134](?:[-.\s]|$))/.test(searchText))
+    tags.add('reasoning');
   if (/(?:mini|nano|flash|fast|schnell|turbo)/.test(searchText)) tags.add('fast');
   if (rawModel.recommended) tags.add('flagship');
 
@@ -595,14 +596,11 @@ async function _runFetchOneForAllModels() {
 }
 
 async function fetchOneMinModels({ includeExtended = false } = {}) {
-  if (_oneMinFetchInFlight) {
+  while (_oneMinFetchInFlight) {
     if (!includeExtended || _oneMinFetchInFlightExtended) {
       return _oneMinFetchInFlight;
     }
     await _oneMinFetchInFlight.catch(() => {});
-    if (_oneMinFetchInFlight && _oneMinFetchInFlightExtended) {
-      return _oneMinFetchInFlight;
-    }
   }
   const promise = _runFetchOneMinModels({ includeExtended });
   _oneMinFetchInFlight = promise;

@@ -69,9 +69,36 @@ let _providersMeta = {
   },
 };
 
+function safeStorageGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, String(value));
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function getActiveProvider() {
-  if (typeof localStorage === 'undefined') return '1min';
-  const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROVIDER);
+  const saved = safeStorageGet(STORAGE_KEYS.ACTIVE_PROVIDER);
   if (saved === '1min' || saved === '1forall') return saved;
   return '1min';
 }
@@ -86,9 +113,7 @@ export function getProviderCapabilities(providerId = getActiveProvider()) {
 
 export function setActiveProvider(providerId, { notify = true } = {}) {
   const normalized = providerId === '1forall' ? '1forall' : '1min';
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_PROVIDER, normalized);
-  }
+  safeStorageSet(STORAGE_KEYS.ACTIVE_PROVIDER, normalized);
 
   if (typeof document !== 'undefined') {
     const topSelect = document.getElementById('activeProviderSelect');
@@ -113,7 +138,7 @@ export function applyProviderCapabilitiesToUi(providerId = getActiveProvider()) 
   const creditSavingToggle = document.getElementById('creditSavingToggle');
   const isCreditSaving = creditSavingToggle
     ? Boolean(creditSavingToggle.checked)
-    : typeof localStorage !== 'undefined' && localStorage.getItem('monaco_client_credit_saving') === 'true';
+    : safeStorageGet('monaco_client_credit_saving') === 'true';
 
   const setControlState = (id, enabled) => {
     const el = document.getElementById(id);
@@ -211,7 +236,7 @@ export async function refreshProvidersStatus() {
       renderKeyRowStatus('1min', _providersMeta['1min']);
       renderKeyRowStatus('1forall', _providersMeta['1forall']);
 
-      const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROVIDER);
+      const saved = safeStorageGet(STORAGE_KEYS.ACTIVE_PROVIDER);
       const hasValidSaved = saved === '1min' || saved === '1forall';
       if (!hasValidSaved) {
         // Auto-select whichever provider is configured if default isn't
@@ -245,27 +270,27 @@ function initCodeGeneratorSettings() {
 
   if (!wsInput || !nosInput || !mwInput) return;
 
-  const savedWebSearch = localStorage.getItem(STORAGE_KEYS.WEB_SEARCH);
+  const savedWebSearch = safeStorageGet(STORAGE_KEYS.WEB_SEARCH);
   if (savedWebSearch !== null) wsInput.checked = savedWebSearch === 'true';
 
-  const savedNumOfSite = localStorage.getItem(STORAGE_KEYS.NUM_OF_SITE);
+  const savedNumOfSite = safeStorageGet(STORAGE_KEYS.NUM_OF_SITE);
   if (savedNumOfSite !== null) nosInput.value = savedNumOfSite;
 
-  const savedMaxWord = localStorage.getItem(STORAGE_KEYS.MAX_WORD);
+  const savedMaxWord = safeStorageGet(STORAGE_KEYS.MAX_WORD);
   if (savedMaxWord !== null) mwInput.value = savedMaxWord;
 
   wsInput.addEventListener('change', () => {
-    localStorage.setItem(STORAGE_KEYS.WEB_SEARCH, wsInput.checked);
+    safeStorageSet(STORAGE_KEYS.WEB_SEARCH, wsInput.checked);
   });
 
   nosInput.addEventListener('change', () => {
     nosInput.value = getNumberInRange(nosInput.value, 1, 10, 3);
-    localStorage.setItem(STORAGE_KEYS.NUM_OF_SITE, nosInput.value);
+    safeStorageSet(STORAGE_KEYS.NUM_OF_SITE, nosInput.value);
   });
 
   mwInput.addEventListener('change', () => {
     mwInput.value = getNumberInRange(mwInput.value, 100, 10000, 1000);
-    localStorage.setItem(STORAGE_KEYS.MAX_WORD, mwInput.value);
+    safeStorageSet(STORAGE_KEYS.MAX_WORD, mwInput.value);
   });
 }
 
@@ -281,30 +306,30 @@ function initChatSettings() {
     settingsBox.classList.toggle('is-shown', wsInput.checked);
   };
 
-  const savedWebSearch = localStorage.getItem(STORAGE_KEYS.CHAT_WEB_SEARCH);
+  const savedWebSearch = safeStorageGet(STORAGE_KEYS.CHAT_WEB_SEARCH);
   if (savedWebSearch !== null) wsInput.checked = savedWebSearch === 'true';
 
-  const savedNumOfSite = localStorage.getItem(STORAGE_KEYS.CHAT_NUM_OF_SITE);
+  const savedNumOfSite = safeStorageGet(STORAGE_KEYS.CHAT_NUM_OF_SITE);
   if (savedNumOfSite !== null) nosInput.value = savedNumOfSite;
 
-  const savedMaxWord = localStorage.getItem(STORAGE_KEYS.CHAT_MAX_WORD);
+  const savedMaxWord = safeStorageGet(STORAGE_KEYS.CHAT_MAX_WORD);
   if (savedMaxWord !== null) mwInput.value = savedMaxWord;
 
   updateVisibility();
 
   wsInput.addEventListener('change', () => {
-    localStorage.setItem(STORAGE_KEYS.CHAT_WEB_SEARCH, wsInput.checked);
+    safeStorageSet(STORAGE_KEYS.CHAT_WEB_SEARCH, wsInput.checked);
     updateVisibility();
   });
 
   nosInput.addEventListener('change', () => {
     nosInput.value = getNumberInRange(nosInput.value, 1, 10, 3);
-    localStorage.setItem(STORAGE_KEYS.CHAT_NUM_OF_SITE, nosInput.value);
+    safeStorageSet(STORAGE_KEYS.CHAT_NUM_OF_SITE, nosInput.value);
   });
 
   mwInput.addEventListener('change', () => {
     mwInput.value = getNumberInRange(mwInput.value, 100, 10000, 1000);
-    localStorage.setItem(STORAGE_KEYS.CHAT_MAX_WORD, mwInput.value);
+    safeStorageSet(STORAGE_KEYS.CHAT_MAX_WORD, mwInput.value);
   });
 }
 
@@ -316,7 +341,7 @@ function initPerformanceModeSettings() {
     document.documentElement.classList.toggle('perf-mode', isEnabled);
   };
 
-  const savedPerfMode = localStorage.getItem('monaco_client_perf_mode');
+  const savedPerfMode = safeStorageGet('monaco_client_perf_mode');
   let isEnabled = false;
   if (savedPerfMode !== null) {
     isEnabled = savedPerfMode === 'true';
@@ -331,7 +356,7 @@ function initPerformanceModeSettings() {
   updatePerfMode(isEnabled);
 
   const handleChange = (checked) => {
-    localStorage.setItem('monaco_client_perf_mode', checked);
+    safeStorageSet('monaco_client_perf_mode', checked);
     if (perfToggle) perfToggle.checked = checked;
     if (mobilePerfToggle) mobilePerfToggle.checked = checked;
     updatePerfMode(checked);
@@ -364,7 +389,7 @@ function initClearLocalData() {
     }
 
     for (const key of LOCAL_STORAGE_KEYS) {
-      localStorage.removeItem(key);
+      safeStorageRemove(key);
     }
     window.location.reload();
   });

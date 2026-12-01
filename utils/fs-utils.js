@@ -143,7 +143,8 @@ export async function atomicWriteTextFile(filePath, content, options = {}) {
   const resolvedDir = validatePath(dir);
   assertNotWriteProtectedPath(path.join(resolvedDir, path.basename(lexicalTarget)));
 
-  const tmpPath = path.join(resolvedDir, `.${path.basename(lexicalTarget)}.${crypto.randomUUID()}.tmp`);
+  const safeTmpPrefix = path.basename(lexicalTarget).slice(0, 64);
+  const tmpPath = path.join(resolvedDir, `.${safeTmpPrefix}.${crypto.randomUUID()}.tmp`);
   try {
     await fs.writeFile(tmpPath, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
 

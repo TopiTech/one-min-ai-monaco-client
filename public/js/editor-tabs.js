@@ -158,6 +158,9 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const fileUri = monaco.Uri.file(filePath);
     const model = monaco.editor.getModel(fileUri);
     if (model) {
+      if (editorManager.instance?.getModel?.() === model) {
+        resetEditorToBlank();
+      }
       model.dispose();
     }
   }
@@ -188,12 +191,13 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const tabIndex = editorState.openTabs.indexOf(filePath);
     if (tabIndex === -1) return;
 
+    const wasActive = editorState.activeFilePath === filePath;
     editorState.openTabs.splice(tabIndex, 1);
-    releaseClosedTabState(filePath);
 
-    if (editorState.activeFilePath === filePath) {
+    if (wasActive) {
       activateFallbackTab(tabIndex);
     }
+    releaseClosedTabState(filePath);
     renderTabs();
   }
 
@@ -350,12 +354,11 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
 
     const affectedSet = new Set(affectedTabs);
     editorState.openTabs = editorState.openTabs.filter((tabPath) => !affectedSet.has(tabPath));
-    for (const tabPath of affectedTabs) {
-      releaseClosedTabState(tabPath);
-    }
-
     if (wasActiveDeleted) {
       activateFallbackTab(Math.max(0, activeIndex));
+    }
+    for (const tabPath of affectedTabs) {
+      releaseClosedTabState(tabPath);
     }
     renderTabs();
   }
