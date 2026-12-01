@@ -573,15 +573,24 @@
   flex-shrink: 0;
 }
 
-.icon-btn {
+/* Scoped so it keeps winning over `button.small` (components.css) padding. */
+.explorer-file-actions .icon-btn {
   padding: 0;
+  gap: 0;
   width: 26px;
   height: 26px;
   min-width: 26px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
+}
+
+.explorer-file-actions .icon-btn svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
 }
 
 /* Mobile-only settings box visibility */
