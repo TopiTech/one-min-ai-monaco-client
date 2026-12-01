@@ -714,7 +714,13 @@ describe('Exhaustive code review regression fixes', () => {
         // Normal relative segments '.' and '..' must remain allowed when inside allowed root
         const subDir = path.join(tmpDir, 'sub');
         await fsp.mkdir(subDir, { recursive: true });
-        expect(validatePath(path.join(subDir, '..', 'sub'))).toBe(await fsp.realpath(subDir));
+        // Windows can report the same directory through an 8.3 short name (e.g. RUNNER~1)
+        // in one realpath call and its long form in another, so canonicalize both
+        // sides with the same API before comparing.
+        const resolvedSubDir = validatePath(path.join(subDir, '..', 'sub'));
+        expect((await fsp.realpath(resolvedSubDir)).toLowerCase()).toBe(
+          (await fsp.realpath(subDir)).toLowerCase(),
+        );
       } finally {
         if (prevRoots === undefined) delete process.env.ALLOWED_ROOTS;
         else process.env.ALLOWED_ROOTS = prevRoots;
