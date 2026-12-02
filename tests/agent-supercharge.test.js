@@ -247,6 +247,8 @@ export const deleteUser = async (id) => {
     expect(
       validateCodeSyntax('// { comment\na { background: url(https://example.com/bg.png); }', 'scss'),
     ).toEqual({ valid: true });
+    expect(validateCodeSyntax("return (<p>Don't panic</p>);", 'tsx')).toEqual({ valid: true });
+    expect(validateCodeSyntax('const x = (a++ / 2);', 'typescript')).toEqual({ valid: true });
 
     expect(await validateCodeSyntaxAsync('export const ok = 1;', 'javascript')).toEqual({ valid: true });
     const badAsync = await validateCodeSyntaxAsync('const broken = ;', 'javascript');

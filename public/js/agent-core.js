@@ -203,6 +203,9 @@ async function estimateTokensBatch(apiFn, texts, signal) {
 }
 
 const MAX_AGENT_HISTORY_MESSAGE_CHARS = 48000;
+const MAX_AGENT_HISTORY_MESSAGES = 98;
+const MAX_AGENT_HISTORY_TOTAL_CHARS = 190000;
+const MAX_COMMAND_STREAM_VISIBLE_CHARS = 10000;
 
 function capAgentMessageContent(content, maxChars = MAX_AGENT_HISTORY_MESSAGE_CHARS) {
   if (typeof content !== 'string' || content.length <= maxChars) {
@@ -228,6 +231,37 @@ async function trimAgentHistory(apiFn, history, t, creditSaving, maxTokens, sign
         ...history[i],
         content: capAgentMessageContent(history[i].content, MAX_AGENT_HISTORY_MESSAGE_CHARS),
       };
+    }
+  }
+
+  // Enforce hard message count and total char caps before estimating tokens
+  if (history.length > MAX_AGENT_HISTORY_MESSAGES) {
+    const removeCount = history.length - MAX_AGENT_HISTORY_MESSAGES + 1;
+    const removed = history.splice(1, removeCount);
+    history.splice(1, 0, {
+      role: 'user',
+      content:
+        t('context_omitted', { count: removed.length }) ||
+        `【過去の経緯省略 (${removed.length}件のステップを圧縮)】`,
+    });
+  }
+
+  let totalChars = history.reduce((sum, h) => sum + String(h?.content || '').length, 0);
+  if (totalChars > MAX_AGENT_HISTORY_TOTAL_CHARS && history.length > 2) {
+    let removeUpTo = 0;
+    for (let i = 1; i < history.length - 1; i++) {
+      totalChars -= String(history[i]?.content || '').length;
+      removeUpTo = i;
+      if (totalChars <= MAX_AGENT_HISTORY_TOTAL_CHARS) break;
+    }
+    if (removeUpTo >= 1) {
+      const removed = history.splice(1, removeUpTo);
+      history.splice(1, 0, {
+        role: 'user',
+        content:
+          t('context_omitted', { count: removed.length }) ||
+          `【過去の経緯省略 (${removed.length}件のステップを圧縮)】`,
+      });
     }
   }
 
@@ -284,6 +318,22 @@ async function processCommandStream(res, stepId, t, signal) {
   const decoder = new TextDecoder('utf-8');
   let carry = '';
   let reachedEof = false;
+  let liveVisibleChars = 0;
+  let liveTruncated = false;
+  let scrollRafId = null;
+
+  const scheduleScrollToBottom = () => {
+    if (!resultBox) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (scrollRafId !== null) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = null;
+        resultBox.scrollTop = resultBox.scrollHeight;
+      });
+    } else {
+      resultBox.scrollTop = resultBox.scrollHeight;
+    }
+  };
 
   const processBlock = (block) => {
     let eventName = 'message';
@@ -306,9 +356,21 @@ async function processCommandStream(res, stepId, t, signal) {
         } else if (eventName === 'error') {
           streamError = parsed.error || parsed.message || 'Command execution failed';
         } else if (eventName === 'stdout' || eventName === 'stderr') {
-          if (resultBox) {
-            resultBox.textContent += parsed.text || '';
-            resultBox.scrollTop = resultBox.scrollHeight;
+          if (resultBox && !liveTruncated) {
+            const incoming = parsed.text || '';
+            if (liveVisibleChars + incoming.length <= MAX_COMMAND_STREAM_VISIBLE_CHARS) {
+              resultBox.textContent += incoming;
+              liveVisibleChars += incoming.length;
+            } else {
+              const remaining = Math.max(0, MAX_COMMAND_STREAM_VISIBLE_CHARS - liveVisibleChars);
+              if (remaining > 0) {
+                resultBox.textContent += incoming.slice(0, remaining);
+                liveVisibleChars += remaining;
+              }
+              resultBox.textContent += '\n... (output truncated)';
+              liveTruncated = true;
+            }
+            scheduleScrollToBottom();
           }
         }
       } catch (e) {
@@ -345,6 +407,10 @@ async function processCommandStream(res, stepId, t, signal) {
       }
     }
   } finally {
+    if (scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafId);
+      scrollRafId = null;
+    }
     if (!reachedEof) {
       try {
         await reader.cancel();
@@ -366,7 +432,8 @@ async function processCommandStream(res, stepId, t, signal) {
 }
 
 function buildSystemPrompt({ workspaceFilesText, activeFilePath, projectInfoText }) {
-  return `You are an exceptionally talented software engineer AI agent.
+  const boundedFilesText = capAgentMessageContent(String(workspaceFilesText || ''), 30_000);
+  const promptText = `You are an exceptionally talented software engineer AI agent.
 Your objective is to achieve the user's instructions accurately and safely.
 You are in a privileged session where you can inspect and modify files within an isolated workspace.
 
@@ -443,11 +510,12 @@ Or to finish:
 4. When finished, report concise summary with <finish>summary</finish> or {"finish": "summary"}.
 
 Current workspace structure:
-${workspaceFilesText}
+${boundedFilesText}
 
 Currently open file in Monaco editor:
 Path: ${activeFilePath || 'None'}
 `;
+  return capAgentMessageContent(promptText, MAX_AGENT_HISTORY_MESSAGE_CHARS);
 }
 
 export function createAgentRuntime({
@@ -525,7 +593,7 @@ export function createAgentRuntime({
     let oldContent = '';
     let existed = false;
 
-    const currentRes = await api(readUrl, { raw: true, signal });
+    const currentRes = await api(readUrl, { raw: true, manageStatus: true, signal });
     if (currentRes.ok) {
       const currentData = await currentRes.json().catch(() => ({}));
       oldContent = typeof currentData?.content === 'string' ? currentData.content : '';
@@ -997,14 +1065,14 @@ export function createAgentRuntime({
               status !== 408 &&
               status !== 429
             ) {
-              addAgentTimelineStep('error', 'AI通信失敗', `AIとの通信に失敗しました: ${e.message}`);
+              addTimelineStepAndPrune('error', 'AI通信失敗', `AIとの通信に失敗しました: ${e.message}`);
               setAgentStatus(t('status_error', 'エラー'), 'error');
               chatRes = null;
               break;
             }
             networkRetryCount++;
             if (networkRetryCount < maxNetworkRetries) {
-              addAgentTimelineStep(
+              addTimelineStepAndPrune(
                 'warn',
                 `AI通信リトライ (${networkRetryCount}/${maxNetworkRetries})`,
                 `AIとの通信に失敗しました (${e.message})。3秒後に自動再試行します...`,
@@ -1016,7 +1084,7 @@ export function createAgentRuntime({
                 break;
               }
             } else {
-              addAgentTimelineStep('error', 'AI通信失敗', `AIとの通信に失敗しました: ${e.message}`);
+              addTimelineStepAndPrune('error', 'AI通信失敗', `AIとの通信に失敗しました: ${e.message}`);
               setAgentStatus(t('status_error', 'エラー'), 'error');
               loopExitReason = 'error';
               break;

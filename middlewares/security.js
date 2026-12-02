@@ -24,8 +24,15 @@ const normalizedCustomOrigins = customOrigins
   })
   .filter(Boolean);
 
+function isValidPortString(portStr) {
+  if (!portStr) return true;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 export function isAllowedHostHeader(hostStr) {
-  if (/^127\.0\.0\.1(?::\d+)?$/i.test(hostStr) || /^localhost(?::\d+)?$/i.test(hostStr)) return true;
+  const localHostMatch = /^(?:127\.0\.0\.1|localhost)(?::(\d+))?$/i.exec(hostStr || '');
+  if (localHostMatch) return isValidPortString(localHostMatch[1]);
   const normalizedHost = String(hostStr).toLowerCase();
   for (const o of customOrigins) {
     try {
@@ -39,7 +46,8 @@ export function isAllowedHostHeader(hostStr) {
 
 export function isAllowedOriginStr(originStr) {
   if (!originStr || typeof originStr !== 'string') return false;
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?$/i.test(originStr)) return true;
+  const localOriginMatch = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::(\d+))?$/i.exec(originStr);
+  if (localOriginMatch) return isValidPortString(localOriginMatch[1]);
   if (/^https?:\/\//i.test(originStr)) {
     try {
       const parsed = new URL(originStr);

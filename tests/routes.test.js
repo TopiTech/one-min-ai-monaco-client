@@ -947,9 +947,33 @@ describe('AI Routes Integration Tests', () => {
           language: 'javascript',
         });
         expect(missingDirRes.status).toBe(404);
+
+        const uppercaseLangRes = await request(app).post('/api/code/run').send({
+          code: 'console.log("ok")',
+          language: 'JavaScript',
+        });
+        expect(uppercaseLangRes.status).toBe(200);
+        expect(uppercaseLangRes.body.timedOut).toBe(false);
+        expect(uppercaseLangRes.body.stdout).toContain('ok');
+
+        const dirTargetRes = await request(app).post('/api/code/run').send({
+          filePath: '.',
+          language: 'javascript',
+        });
+        expect(dirTargetRes.status).toBe(400);
       } finally {
         serverConfig.enableCodeRun = prevRun;
       }
+
+      // Trailing-dot/space source map paths are blocked (403)
+      const mapRes = await request(app).get('/app.js.map.');
+      expect(mapRes.status).toBe(403);
+
+      // Overlong model id in chat stream fails validation cleanly
+      const longModelRes = await request(app)
+        .post('/api/chat/stream')
+        .send({ prompt: 'hi', model: 'm'.repeat(205) });
+      expect(longModelRes.status).toBe(400);
     });
   });
 });

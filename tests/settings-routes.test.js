@@ -177,4 +177,35 @@ describe('Settings API routes (/api/settings)', () => {
     const providersRes = await request(app).get('/api/settings/providers');
     expect(providersRes.body.providers['1forall'].masked).toBe('sk_l..._key');
   });
+
+  test('POST /api/settings/keys aborts with 409 if key was deleted while verification was in flight', async () => {
+    let resolveVerify;
+    globalThis.fetch = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveVerify = resolve;
+        }),
+    );
+
+    const postPromise = request(app)
+      .post('/api/settings/keys')
+      .send({
+        provider: '1forall',
+        apiKey: 'sk_live_raced_verification',
+        verify: true,
+      })
+      .then((res) => res);
+
+    for (let i = 0; i < 20 && !resolveVerify; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(resolveVerify).toBeDefined();
+
+    const delRes = await request(app).delete('/api/settings/keys/1forall');
+    expect(delRes.status).toBe(200);
+
+    resolveVerify(new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }));
+    const postRes = await postPromise;
+    expect(postRes.status).toBe(409);
+  });
 });

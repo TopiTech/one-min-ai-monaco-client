@@ -27,8 +27,25 @@ const IMAGE_REF_PATTERN =
 const DEFAULT_PROMPT_MAX_LENGTH = 5000;
 const DEFAULT_REF_MAX_LENGTH = 4096;
 
+const OVERRIDE_MODELS_BY_FEATURE = (() => {
+  /** @type {Record<string, string[]>} */
+  const map = Object.create(null);
+  for (const compositeKey of Object.keys(ONE_MIN_OVERRIDES.modelParams || {})) {
+    const colonIdx = compositeKey.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const feature = compositeKey.slice(0, colonIdx).toUpperCase();
+    const modelId = compositeKey.slice(colonIdx + 1);
+    if (!modelId) continue;
+    if (!map[feature]) map[feature] = [];
+    if (!map[feature].includes(modelId)) map[feature].push(modelId);
+  }
+  return map;
+})();
+
 export const IMAGE_FEATURE_TYPES = Object.freeze(
-  Object.keys(ONE_MIN_SPEC.features).sort((a, b) => a.localeCompare(b)),
+  Array.from(
+    new Set([...Object.keys(ONE_MIN_SPEC.features), ...Object.keys(OVERRIDE_MODELS_BY_FEATURE)]),
+  ).sort((a, b) => a.localeCompare(b)),
 );
 
 const FEATURE_PARAM_DEFAULTS = Object.freeze({
@@ -45,9 +62,9 @@ function humanizeKey(key) {
     .replace(/^./, (c) => c.toUpperCase());
 }
 
-function inferUiType(param) {
+function inferUiType(param, metaOverride) {
   const rawType = String(param.type || 'string').toLowerCase();
-  const meta = ONE_MIN_OVERRIDES.paramMeta?.[param.name] || {};
+  const meta = metaOverride !== undefined ? metaOverride : ONE_MIN_OVERRIDES.paramMeta?.[param.name] || {};
   if (meta.ui) return meta.ui;
   if (rawType === 'boolean') return 'boolean';
   if (rawType === 'number' || rawType === 'integer' || rawType === 'float' || rawType === 'double') {
@@ -85,7 +102,13 @@ function inferUiType(param) {
  * @returns {ImageParamDescriptor}
  */
 function buildDescriptor({ key, source, meta = {}, fallbackDescription = '' }) {
-  const ui = meta.ui || inferUiType(source);
+  const rawType = String(source.type || '').toLowerCase();
+  const isSourceNumeric =
+    rawType === 'number' || rawType === 'integer' || rawType === 'float' || rawType === 'double';
+  // Never let a generic string-select paramMeta override (e.g. "quality" or "megapixels")
+  // turn a model's numeric schema into a string enum and drop min/max bounds.
+  const effectiveMeta = isSourceNumeric && meta.ui === 'select' ? {} : meta;
+  const ui = effectiveMeta.ui || inferUiType(source, effectiveMeta);
   /** @type {ImageParamDescriptor} */
   const descriptor = {
     key,
@@ -93,44 +116,67 @@ function buildDescriptor({ key, source, meta = {}, fallbackDescription = '' }) {
     required: Boolean(source.required),
     labelKey: meta.labelKey || null,
     label: humanizeKey(key),
-    group: meta.group || 'advanced',
+    group: effectiveMeta.group || meta.group || 'advanced',
     description: source.description || fallbackDescription || '',
   };
 
-  const rawMin = meta.min !== undefined ? meta.min : source.min;
-  const rawMax = meta.max !== undefined ? meta.max : source.max;
+  const rawMin = effectiveMeta.min !== undefined ? effectiveMeta.min : source.min;
+  const rawMax = effectiveMeta.max !== undefined ? effectiveMeta.max : source.max;
   const min = toNumberOrUndefined(rawMin);
   const max = toNumberOrUndefined(rawMax);
   if (ui === 'number') {
     if (min !== undefined) descriptor.min = min;
     if (max !== undefined) descriptor.max = max;
     const explicitStep =
-      meta.step !== undefined ? toNumberOrUndefined(meta.step) : toNumberOrUndefined(source.step);
+      effectiveMeta.step !== undefined
+        ? toNumberOrUndefined(effectiveMeta.step)
+        : toNumberOrUndefined(source.step);
+    const isFloatType = rawType === 'float' || rawType === 'double' || effectiveMeta.integer === false;
+    const isNarrowContinuousRange =
+      min !== undefined &&
+      max !== undefined &&
+      max - min <= 2 &&
+      rawType !== 'integer' &&
+      !effectiveMeta.integer;
     descriptor.step =
-      explicitStep !== undefined ? explicitStep : min !== undefined || max !== undefined ? 1 : undefined;
-    const rawType = String(source.type || '').toLowerCase();
+      explicitStep !== undefined
+        ? explicitStep
+        : isFloatType || isNarrowContinuousRange
+          ? 0.1
+          : min !== undefined || max !== undefined
+            ? 1
+            : undefined;
     descriptor.integer =
-      Boolean(meta.integer) ||
-      rawType === 'integer' ||
-      (explicitStep !== undefined && Number.isInteger(explicitStep));
+      !isFloatType &&
+      !isNarrowContinuousRange &&
+      (Boolean(effectiveMeta.integer) ||
+        rawType === 'integer' ||
+        (explicitStep !== undefined && Number.isInteger(explicitStep)));
   }
 
-  if (ui === 'select' && Array.isArray(meta.options) && meta.options.length > 0) {
-    descriptor.options = [...meta.options];
-    descriptor.allowOther = Boolean(meta.allowOther);
+  if (ui === 'select' && Array.isArray(effectiveMeta.options) && effectiveMeta.options.length > 0) {
+    descriptor.options = [...effectiveMeta.options];
+    descriptor.allowOther = Boolean(effectiveMeta.allowOther);
   }
-  if (ui === 'text' && Array.isArray(meta.presets)) {
-    descriptor.presets = [...meta.presets];
+  if (ui === 'text' && Array.isArray(effectiveMeta.presets)) {
+    descriptor.presets = [...effectiveMeta.presets];
   }
-  if (ui === 'text' && meta.pattern) {
-    descriptor.pattern = meta.pattern;
+  if (ui === 'text' && effectiveMeta.pattern) {
+    descriptor.pattern = effectiveMeta.pattern;
   }
-  if (meta.multiline) descriptor.multiline = true;
+  if (effectiveMeta.multiline) descriptor.multiline = true;
   if (ui === 'array') descriptor.multiple = true;
 
-  const defaultValue = source.default ?? meta.default;
+  const defaultValue = source.default ?? effectiveMeta.default;
   if (defaultValue !== undefined && defaultValue !== '' && defaultValue !== '-') {
-    descriptor.default = defaultValue;
+    if (
+      ui !== 'boolean' ||
+      typeof defaultValue === 'boolean' ||
+      defaultValue === 'true' ||
+      defaultValue === 'false'
+    ) {
+      descriptor.default = defaultValue;
+    }
   }
   return descriptor;
 }
@@ -146,15 +192,22 @@ export function listOneMinImageFeatures() {
     feature,
     labelKey: ONE_MIN_OVERRIDES.featureMeta?.[feature]?.labelKey || null,
     group: ONE_MIN_OVERRIDES.featureMeta?.[feature]?.group || 'generation',
-    modelCount: Object.keys(getFeatureSpec(feature)?.models || {}).length,
+    modelCount: listOneMinImageModels(feature).length,
   }));
 }
 
-/** Model ids documented for a feature type (docs order). */
+/** Model ids documented for a feature type (docs order, plus manual overrides). */
 export function listOneMinImageModels(feature) {
-  const spec = getFeatureSpec(feature);
-  if (!spec) return [];
-  return Object.keys(spec.models);
+  const normalized = String(feature || '').toUpperCase();
+  const spec = getFeatureSpec(normalized);
+  const specModels = spec?.models ? Object.keys(spec.models) : [];
+  const overrideModels = OVERRIDE_MODELS_BY_FEATURE[normalized] || [];
+  if (overrideModels.length === 0) return specModels;
+  const merged = [...specModels];
+  for (const modelId of overrideModels) {
+    if (!merged.includes(modelId)) merged.push(modelId);
+  }
+  return merged;
 }
 
 /**
@@ -285,6 +338,13 @@ export function normalizeReferenceImages(raw) {
     return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
   }
   if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^data:/i.test(trimmed)) {
+      return trimmed
+        .split(/\n/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    }
     return raw
       .split(/[\n,]/)
       .map((item) => item.trim())
@@ -420,7 +480,11 @@ export function describeOneForAllParams(entry) {
         description: field.description || '',
       };
       if (type === 'select') {
+        const rawFieldType = String(field?.type || '').toUpperCase();
         descriptor.options = splitOptions(field.options);
+        if (rawFieldType === 'SELECT_INTEGER') {
+          descriptor.integer = true;
+        }
         descriptor.allowOther = descriptor.options.length === 0;
       }
       if (type === 'number') {
@@ -601,6 +665,27 @@ function coerceSingleValue(descriptor, raw) {
     if (!value) {
       if (descriptor.required) return { issue: `${key} is required` };
       return { skip: true };
+    }
+    if (value.length > DEFAULT_REF_MAX_LENGTH) {
+      return { issue: `${key} exceeds ${DEFAULT_REF_MAX_LENGTH} characters` };
+    }
+    if (descriptor.integer) {
+      if (!/^-?\d+$/.test(value)) {
+        return { issue: `${key} must be an integer` };
+      }
+      const num = Number(value);
+      if (!Number.isSafeInteger(num)) {
+        return { issue: `${key} must be a finite integer` };
+      }
+      if (OUTPUT_COUNT_KEYS.has(key) && num > MAX_IMAGE_OUTPUTS) {
+        return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
+      }
+    }
+    if (OUTPUT_COUNT_KEYS.has(key) && !descriptor.integer) {
+      const countNum = Number(value);
+      if (Number.isFinite(countNum) && countNum > MAX_IMAGE_OUTPUTS) {
+        return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
+      }
     }
     if (Array.isArray(descriptor.options) && descriptor.options.length > 0) {
       const match = descriptor.options.find((option) => String(option) === value);

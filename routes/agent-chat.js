@@ -131,7 +131,7 @@ router.post('/chat', async (req, res, next) => {
       signal: controller.signal,
     });
 
-    const rawText = extractText(normalizedDataRes);
+    const rawText = extractText(normalizedDataRes) ?? '';
     const text = stripSearchArtifacts(rawText);
     res.json({ text, raw: normalizedDataRes });
   } catch (err) {

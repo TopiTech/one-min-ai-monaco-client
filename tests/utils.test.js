@@ -450,4 +450,44 @@ describe('Batch 1 utility regressions', () => {
     const badFinish = parseXMLTags('{"finish":{"nested":true}}');
     expect(badFinish.finish).toBeNull();
   });
+
+  test('consumeOpenAiSseStream reports max-size truncation instead of missing [DONE]', async () => {
+    const { consumeOpenAiSseStream } = await import('../utils/sse.js');
+    const encoder = new TextEncoder();
+    const res = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hello "}}]}\n\n'));
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"' + 'x'.repeat(200) + '"}}]}\n\n'),
+          );
+          controller.close();
+        },
+      }),
+    );
+    const onError = jest.fn();
+    const result = await consumeOpenAiSseStream(res, { maxBytes: 80, onContent: () => {}, onError });
+    expect(result.truncated).toBe(true);
+    expect(onError).toHaveBeenCalledWith('Stream exceeded maximum size');
+  });
+
+  test('readSpecificLines treats blank string endLine as EOF, extractAssetKey trims, and extractTextFromOneMinResponse handles undefined', async () => {
+    const { readSpecificLines } = await import('../utils/fs-utils.js');
+    const { extractAssetKey } = await import('../utils/asset-utils.js');
+    const { extractTextFromOneMinResponse } = await import('../public/js/one-min-response.js');
+    const fs = await import('fs/promises');
+    const os = await import('os');
+    const path = await import('path');
+
+    const tmpFile = path.join(os.tmpdir(), `read-lines-${Date.now()}.txt`);
+    await fs.writeFile(tmpFile, 'line1\nline2\n', 'utf8');
+    try {
+      expect(await readSpecificLines(tmpFile, 1, '')).toBe('line1\nline2');
+    } finally {
+      await fs.rm(tmpFile, { force: true });
+    }
+
+    expect(extractAssetKey('  /api/assets/proxy?key=images%2Fa.png  ')).toBe('images/a.png');
+    expect(extractTextFromOneMinResponse({ aiRecord: { resultObject: ['ok'] } })).toBe('ok');
+  });
 });

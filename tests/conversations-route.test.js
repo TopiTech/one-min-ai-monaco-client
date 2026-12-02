@@ -122,4 +122,16 @@ describe('POST /api/conversations provider boundary', () => {
     expect(res.body.code).toBe('UNSUPPORTED_FOR_PROVIDER');
     expect(callOneMin).not.toHaveBeenCalled();
   });
+
+  test('defaults empty request body without throwing validation error', async () => {
+    const res = await request(app).post('/api/conversations');
+
+    expect(res.status).toBe(200);
+    expect(callOneMin).toHaveBeenCalledWith(
+      '/api/conversations',
+      expect.objectContaining({
+        body: expect.stringContaining('"title":"New AI Conversation"'),
+      }),
+    );
+  });
 });

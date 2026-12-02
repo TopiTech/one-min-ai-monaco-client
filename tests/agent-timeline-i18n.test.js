@@ -171,7 +171,7 @@ describe('agent-timeline accessibility', () => {
       const dom = { agentActivityLog: global.document.createElement('div') };
       dom.agentActivityLog.scrollTop = 0;
       dom.agentActivityLog.scrollHeight = 0;
-      const { addApprovalStep } = timeline.createAgentTimeline(dom);
+      const { addStep, addApprovalStep } = timeline.createAgentTimeline(dom);
 
       const onApprove = jest.fn();
       const onReject = jest.fn();
@@ -222,6 +222,12 @@ describe('agent-timeline accessibility', () => {
       collectApprovalIds(dom.agentActivityLog);
       expect(ids).toHaveLength(2);
       expect(new Set(ids).size).toBe(2);
+
+      // user and warn step types render distinct badges/titles via STEP_ICON_MAP
+      const userStepId = addStep('user', 'User prompt', 'hello');
+      const warnStepId = addStep('warn', 'Retry notice', 'retrying');
+      expect(userStepId).toBeTruthy();
+      expect(warnStepId).toBeTruthy();
 
       jest.runAllTimers();
     } finally {

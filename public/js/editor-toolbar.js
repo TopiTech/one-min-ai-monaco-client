@@ -136,6 +136,13 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
     };
   }
 
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('language-changed', () => {
+      _syncWrapBtn();
+      _syncMapBtn();
+    });
+  }
+
   // Font size decrease
   let _fontSize = fontSize;
   const fontDisplay = document.getElementById('toolbarFontSize');

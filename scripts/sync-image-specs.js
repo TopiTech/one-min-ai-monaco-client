@@ -108,20 +108,20 @@ function slugToModelGuess(slug) {
 export function extractParameterTables(html) {
   const rows = [];
   const seenNames = new Set();
-  const tableRe = /<table>([\s\S]*?)<\/table>/gi;
+  const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
   let tableMatch;
   while ((tableMatch = tableRe.exec(html)) !== null) {
     const table = tableMatch[1];
-    const headerMatch = table.match(/<thead>[\s\S]*?<\/thead>/i);
+    const headerMatch = table.match(/<thead\b[^>]*>[\s\S]*?<\/thead>/i);
     if (!headerMatch) continue;
     const headers = [...headerMatch[0].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)].map((m) =>
       stripTags(m[1]).toLowerCase(),
     );
     if (headers[0] !== 'parameter') continue;
 
-    const bodyMatch = table.match(/<tbody>([\s\S]*?)<\/tbody>/i);
+    const bodyMatch = table.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody>/i);
     const body = bodyMatch ? bodyMatch[1] : '';
-    for (const rowMatch of body.matchAll(/<tr>([\s\S]*?)<\/tr>/gi)) {
+    for (const rowMatch of body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
       const cells = [...rowMatch[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]);
       if (cells.length < 2) continue;
       const name = stripTags(cells[0]);
@@ -174,14 +174,20 @@ function extractFeatureType(html, family) {
   return FAMILY_FEATURE_MAP[family] || null;
 }
 
-/** Pulls "(1-10)", "(15-50)", "(0-100, higher = better quality)" style hints. */
+/** Pulls "(1-10)", "(15-50)", "(0-100, higher = better quality)", or multi-range hints. */
 export function extractNumericRange(description) {
-  const match = String(description).match(/\((\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)/);
-  if (!match) return null;
-  const min = Number(match[1]);
-  const max = Number(match[2]);
-  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return null;
-  return { min, max };
+  const matches = [...String(description).matchAll(/\((\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)/g)];
+  if (matches.length === 0) return null;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const match of matches) {
+    const lo = Number(match[1]);
+    const hi = Number(match[2]);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) continue;
+    if (lo < min) min = lo;
+    if (hi > max) max = hi;
+  }
+  return min <= max ? { min, max } : null;
 }
 
 async function fetchText(url, attempt = 1) {

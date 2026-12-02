@@ -48,13 +48,14 @@ export function buildOneMinVideoPayload({
 }) {
   const selectedModel = model || serverConfig.defaultVideoModel || 'kling';
   const lowerModel = selectedModel.toLowerCase();
+  const baseModel = lowerModel.includes('/') ? lowerModel.slice(lowerModel.lastIndexOf('/') + 1) : lowerModel;
   const assetKey = imageUrl ? extractAssetKey(imageUrl) : '';
   const type = assetKey ? 'IMAGE_TO_VIDEO' : 'TEXT_TO_VIDEO';
 
   /** @type {Record<string, any>} */
   let promptObject;
 
-  if (lowerModel.startsWith('kling')) {
+  if (baseModel.startsWith('kling')) {
     const rawVersion = version !== undefined && version !== null ? String(version).trim() : '';
     const selectedVersion = rawVersion || (assetKey ? '2.0' : '1.0');
     const isV3 = selectedVersion.startsWith('3.0');
@@ -77,7 +78,7 @@ export function buildOneMinVideoPayload({
       ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
       ...(assetKey ? { imageUrl: assetKey } : {}),
     };
-  } else if (lowerModel.startsWith('veo3')) {
+  } else if (baseModel.startsWith('veo3')) {
     promptObject = {
       prompt: prompt || 'Animate this scene smoothly',
       aspect_ratio: aspect_ratio || '16:9',
@@ -87,7 +88,7 @@ export function buildOneMinVideoPayload({
       ...(negativePrompt ? { negativePrompt } : {}),
       ...(assetKey ? { imageUrl: assetKey } : {}),
     };
-  } else if (lowerModel.startsWith('sora')) {
+  } else if (baseModel.startsWith('sora')) {
     const d = Number(duration) || 8;
     const seconds = d <= 4 ? 4 : d <= 8 ? 8 : 12;
     const effectiveResolution = lowerModel.includes('pro') ? resolution : '720p';
@@ -97,7 +98,7 @@ export function buildOneMinVideoPayload({
       size: mapAspectToSoraSize(aspect_ratio, effectiveResolution),
       ...(assetKey ? { reference_image_path: assetKey } : {}),
     };
-  } else if (lowerModel.startsWith('wan')) {
+  } else if (baseModel.startsWith('wan')) {
     const resUpper = String(resolution || '720P').toUpperCase();
     const validRes = ['480P', '720P', '1080P'].includes(resUpper) ? resUpper : '720P';
     const numericDuration = Math.min(Math.max(Math.round(Number(duration) || 5), 2), 30);

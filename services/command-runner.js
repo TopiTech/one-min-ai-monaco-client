@@ -6,7 +6,7 @@ import { StringDecoder } from 'string_decoder';
 import { PROJECT_ROOT } from '../config/paths.js';
 import { serverConfig } from '../config/server.js';
 import { getSafeEnv } from '../utils/env-guard.js';
-import { redactSecrets } from '../utils/sanitize.js';
+import { getMaxTrackedSecretLength, redactSecrets } from '../utils/sanitize.js';
 import logger from '../utils/logger.js';
 
 const activeProcesses = new Set();
@@ -148,6 +148,7 @@ function parseCommand(command) {
 
   const tokens = [];
   let current = '';
+  let hasToken = false;
   let quote = null;
   let escaped = false;
 
@@ -156,6 +157,7 @@ function parseCommand(command) {
 
     if (escaped) {
       current += char;
+      hasToken = true;
       escaped = false;
       continue;
     }
@@ -182,23 +184,26 @@ function parseCommand(command) {
 
     if (char === '"' || char === "'") {
       quote = char;
+      hasToken = true;
       continue;
     }
 
     if (/\s/.test(char)) {
-      if (current) {
+      if (hasToken) {
         tokens.push(current);
         current = '';
+        hasToken = false;
       }
       continue;
     }
 
     current += char;
+    hasToken = true;
   }
 
   if (quote) throw new Error('Command contains unclosed quote');
   if (escaped) throw new Error('Command contains trailing backslash');
-  if (current) tokens.push(current);
+  if (hasToken) tokens.push(current);
   if (tokens.length > MAX_COMMAND_ARGS) throw new Error('Command has too many arguments');
 
   return tokens;
@@ -327,14 +332,31 @@ function createOutputCollector(limit, streamName, onOutput) {
   let text = '';
   let bytes = 0;
   let truncated = false;
+  let emittedTruncated = false;
+  let streamPending = '';
+
+  const safeEmitOutput = (chunk) => {
+    if (!onOutput || !chunk) return;
+    // A disconnected SSE client can make its response writer throw.
+    // Streaming output is best-effort and must not turn that UI event
+    // into an unhandled exception in the command process.
+    try {
+      onOutput(streamName, chunk);
+    } catch {
+      // Ignore consumer callback failures; continue collecting output.
+    }
+  };
 
   const pushChunk = (data) => {
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data));
     const chunkBytes = buffer.byteLength;
+    const wasTruncated = truncated;
+    let streamBuffer = buffer;
     if (bytes < limit) {
       if (bytes + chunkBytes > limit) {
         const allowedLen = limit - bytes;
-        text += decoder.write(buffer.subarray(0, allowedLen)) + '\n...[output truncated]';
+        streamBuffer = buffer.subarray(0, allowedLen);
+        text += decoder.write(streamBuffer) + '\n...[output truncated]';
         bytes = limit;
         truncated = true;
       } else {
@@ -346,13 +368,26 @@ function createOutputCollector(limit, streamName, onOutput) {
       text += '\n...[output truncated]';
     }
     if (onOutput && streamDecoder) {
-      // A disconnected SSE client can make its response writer throw.
-      // Streaming output is best-effort and must not turn that UI event
-      // into an unhandled exception in the command process.
-      try {
-        onOutput(streamName, redactSecrets(streamDecoder.write(buffer)));
-      } catch {
-        // Ignore consumer callback failures; continue collecting output.
+      if (!wasTruncated) {
+        const overlapLen = Math.min(Math.max(getMaxTrackedSecretLength() - 1, 0), 255);
+        const decodedPart = streamDecoder.write(streamBuffer);
+        const combined = streamPending + decodedPart;
+        if (truncated) {
+          streamPending = '';
+          const flushedTail = streamDecoder.end();
+          safeEmitOutput(redactSecrets(`${combined}${flushedTail}\n...[output truncated]`));
+          emittedTruncated = true;
+        } else {
+          const redacted = redactSecrets(combined);
+          const cut = Math.max(0, redacted.length - overlapLen);
+          streamPending = redacted.slice(cut);
+          if (cut > 0) {
+            safeEmitOutput(redacted.slice(0, cut));
+          }
+        }
+      } else if (!emittedTruncated) {
+        emittedTruncated = true;
+        safeEmitOutput('\n...[output truncated]');
       }
     }
   };
@@ -362,15 +397,15 @@ function createOutputCollector(limit, streamName, onOutput) {
       const tail = decoder.end();
       if (tail) text += tail;
     }
-    if (onOutput && streamDecoder) {
+    if (onOutput && streamDecoder && !truncated) {
       const tail = streamDecoder.end();
-      if (tail) {
-        try {
-          onOutput(streamName, redactSecrets(tail));
-        } catch {
-          // Ignore consumer callback failures
-        }
-      }
+      const remainder = redactSecrets(`${streamPending}${tail}`);
+      streamPending = '';
+      safeEmitOutput(remainder);
+    } else if (streamPending && !emittedTruncated) {
+      const remainder = redactSecrets(streamPending);
+      streamPending = '';
+      safeEmitOutput(remainder);
     }
     return { text: redactSecrets(text.trim()), truncated };
   };
@@ -672,13 +707,50 @@ function hasDangerousInterpreterInvocation(tokens) {
   if (exeBase === 'npm') {
     const args = tokens.slice(1);
     const blockedNpmSubcommands = new Set(['exec', 'x', 'config', 'c', 'set', 'init', 'create', 'explore']);
+    const valueTakingNpmFlags = new Set([
+      '--prefix',
+      '-c',
+      '--loglevel',
+      '--cache',
+      '--registry',
+      '--workspace',
+      '-w',
+      '--tag',
+      '--userconfig',
+      '--globalconfig',
+      '--cafile',
+      '--otp',
+      '--scope',
+      '--cpu',
+      '--os',
+      '--libc',
+      '--fetch-retries',
+      '--fetch-timeout',
+      '--maxsockets',
+      '--proxy',
+      '--https-proxy',
+      '--noproxy',
+    ]);
     let subcommand = null;
+    let skipNextValue = false;
     for (const arg of args) {
+      if (skipNextValue) {
+        skipNextValue = false;
+        continue;
+      }
       if (arg === '--') break;
       if (arg.startsWith('-')) {
         const head = arg.toLowerCase().split('=')[0];
-        if (head === '--script-shell' || head === '--shell') {
+        if (
+          head === '--script-shell' ||
+          head === '--shell' ||
+          head === '--userconfig' ||
+          head === '--globalconfig'
+        ) {
           return `npm shell override flag: ${arg}`;
+        }
+        if (!arg.includes('=') && valueTakingNpmFlags.has(head)) {
+          skipNextValue = true;
         }
         continue;
       }
@@ -872,7 +944,20 @@ export function killProcessTree(childProcess, force = false) {
       );
       tkProc.unref?.();
     } else {
-      process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM');
+      const signal = force ? 'SIGKILL' : 'SIGTERM';
+      try {
+        process.kill(-pid, signal);
+      } catch (pgErr) {
+        if (
+          pgErr?.code === 'ESRCH' &&
+          childProcess.exitCode === null &&
+          typeof childProcess.kill === 'function'
+        ) {
+          childProcess.kill(signal);
+        } else {
+          throw pgErr;
+        }
+      }
     }
   } catch (err) {
     if (err.code !== 'ESRCH') {

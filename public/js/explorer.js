@@ -56,8 +56,8 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
     menu.classList.remove('u-hidden');
     const mw = 160,
       mh = items.length * 34 + 8;
-    menu.style.left = Math.min(x, window.innerWidth - mw - 8) + 'px';
-    menu.style.top = Math.min(y, window.innerHeight - mh - 8) + 'px';
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - mh - 8)) + 'px';
   }
 
   // ─── File search filter ────────────────────────────────────

@@ -136,7 +136,23 @@ function inferFilename(url, mimeType, fallbackPrefix = '1min-ai') {
   return `${fallbackPrefix}-${Date.now()}.${extensionFromMime(mimeType)}`;
 }
 
+function parseBase64DataUrl(url) {
+  if (typeof url !== 'string') return null;
+  const match = url.trim().match(/^data:([^;,]+);base64,(.+)$/i);
+  if (!match) return null;
+  return {
+    mimeType: match[1].trim() || 'application/octet-stream',
+    base64: match[2].replace(/\s+/g, ''),
+  };
+}
+
 async function fetchMediaBlob(url) {
+  const dataParts = parseBase64DataUrl(url);
+  if (dataParts) {
+    const bytes = base64ToUint8Array(dataParts.base64);
+    const blob = new Blob([bytes], { type: dataParts.mimeType });
+    return { blob, mimeType: dataParts.mimeType };
+  }
   const response = await fetch(url, { credentials: 'same-origin' });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
@@ -151,8 +167,16 @@ export async function saveMediaSmart(url, suggestedName = '') {
   const bridge = getNativeBridge();
   if (bridge && typeof bridge.saveMediaBase64 === 'function') {
     try {
-      const { blob, mimeType } = await fetchMediaBlob(url);
-      const base64 = await blobToBase64(blob);
+      const directData = parseBase64DataUrl(url);
+      let base64;
+      let mimeType;
+      if (directData) {
+        ({ base64, mimeType } = directData);
+      } else {
+        const fetched = await fetchMediaBlob(url);
+        mimeType = fetched.mimeType;
+        base64 = await blobToBase64(fetched.blob);
+      }
       const fileName = suggestedName || inferFilename(url, mimeType);
       const rawRes = bridge.saveMediaBase64(base64, mimeType, fileName);
       const parsed = JSON.parse(rawRes || '{}');
@@ -191,8 +215,16 @@ export async function shareMediaSmart(url, suggestedName = '') {
   const bridge = getNativeBridge();
   if (bridge && typeof bridge.shareMediaBase64 === 'function') {
     try {
-      const { blob, mimeType } = await fetchMediaBlob(url);
-      const base64 = await blobToBase64(blob);
+      const directData = parseBase64DataUrl(url);
+      let base64;
+      let mimeType;
+      if (directData) {
+        ({ base64, mimeType } = directData);
+      } else {
+        const fetched = await fetchMediaBlob(url);
+        mimeType = fetched.mimeType;
+        base64 = await blobToBase64(fetched.blob);
+      }
       const fileName = suggestedName || inferFilename(url, mimeType);
       const rawRes = bridge.shareMediaBase64(base64, mimeType, fileName);
       const parsed = JSON.parse(rawRes || '{}');

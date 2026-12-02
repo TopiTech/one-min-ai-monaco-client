@@ -30,7 +30,7 @@ const conversationCreateSchema = z.object({
 router.post('/', async (req, res, next) => {
   const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
-    const result = conversationCreateSchema.safeParse(req.body);
+    const result = conversationCreateSchema.safeParse(req.body === undefined ? {} : req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
       return res.status(400).json({ error: errorMsg });

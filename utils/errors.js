@@ -73,6 +73,30 @@ export function invalidRequestError(message, code = 'INVALID_REQUEST', details =
 }
 
 /**
+ * Determines whether the request originates from loopback both by peer socket
+ * address and Host header (ignoring spoofed Host headers from remote peers).
+ *
+ * @param {import('express').Request | undefined} req
+ * @returns {boolean}
+ */
+export function isLocalRequest(req) {
+  if (!req) return false;
+  const host = req.get?.('host') || '';
+  const hostMatch = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i.exec(host);
+  if (!hostMatch) return false;
+  if (hostMatch[2] !== undefined) {
+    const port = Number(hostMatch[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  const forwardedFor = req.get?.('x-forwarded-for');
+  if (typeof forwardedFor === 'string' && forwardedFor.trim().length > 0) {
+    return false;
+  }
+  const remote = req.socket?.remoteAddress || req.ip || '';
+  return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+}
+
+/**
  * Determines whether an error's message text can be exposed to the caller
  * (safe for client 4xx, non-production, or localhost requests).
  *
@@ -82,9 +106,8 @@ export function invalidRequestError(message, code = 'INVALID_REQUEST', details =
  */
 export function shouldExposeErrorText(status, req) {
   const isDev = process.env.NODE_ENV === 'development';
-  const isProduction =
-    process.env.NODE_ENV === 'production' ||
-    (!process.env.NODE_ENV && process.env.EXPOSE_ERROR_DETAILS !== 'true');
-  const isLocalHost = isDev || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req?.get?.('host') || '');
-  return status < 500 || !isProduction || isLocalHost;
+  const exposeByEnv = String(process.env.EXPOSE_ERROR_DETAILS || '').toLowerCase() === 'true';
+  const isProduction = process.env.NODE_ENV === 'production' || (!process.env.NODE_ENV && !exposeByEnv);
+  const isLocalHost = isDev || isLocalRequest(req);
+  return status < 500 || !isProduction || exposeByEnv || isLocalHost;
 }

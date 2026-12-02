@@ -12,14 +12,13 @@ export function registerSecretProvider(provider) {
   }
 }
 
+const MIN_REDACTED_SECRET_LENGTH = 6;
+
 /**
- * Scrubs any active runtime secrets supplied by registered providers from a string.
- * @param {string} value
- * @param {string} [replacement='[REDACTED]']
- * @returns {string}
+ * Collects currently registered runtime secrets meeting the minimum length threshold.
+ * @returns {string[]}
  */
-export function redactSecrets(value, replacement = '[REDACTED]') {
-  if (typeof value !== 'string' || !value) return value;
+export function getTrackedSecrets() {
   /** @type {string[]} */
   const secrets = [];
   for (const provider of secretProviders) {
@@ -27,7 +26,7 @@ export function redactSecrets(value, replacement = '[REDACTED]') {
       const items = provider();
       if (Array.isArray(items)) {
         for (const item of items) {
-          if (typeof item === 'string' && item.length >= 8) {
+          if (typeof item === 'string' && item.length >= MIN_REDACTED_SECRET_LENGTH) {
             secrets.push(item);
           }
         }
@@ -36,6 +35,30 @@ export function redactSecrets(value, replacement = '[REDACTED]') {
       // Never break logging or error handling if a secret provider throws
     }
   }
+  return secrets;
+}
+
+/**
+ * Returns the maximum length among registered secrets (0 when none).
+ * @returns {number}
+ */
+export function getMaxTrackedSecretLength() {
+  let maxLen = 0;
+  for (const secret of getTrackedSecrets()) {
+    if (secret.length > maxLen) maxLen = secret.length;
+  }
+  return maxLen;
+}
+
+/**
+ * Scrubs any active runtime secrets supplied by registered providers from a string.
+ * @param {string} value
+ * @param {string} [replacement='[REDACTED]']
+ * @returns {string}
+ */
+export function redactSecrets(value, replacement = '[REDACTED]') {
+  if (typeof value !== 'string' || !value) return value;
+  const secrets = getTrackedSecrets();
   if (secrets.length === 0) return value;
   secrets.sort((a, b) => b.length - a.length);
   let result = value;

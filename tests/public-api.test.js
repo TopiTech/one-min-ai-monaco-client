@@ -365,4 +365,40 @@ describe('public api wrapper', () => {
     await api('/api/stream', { raw: true, method: 'POST' });
     expect(statusEl.textContent).not.toBe('status_done');
   });
+
+  test('raw: true clears status with manageStatus: true and detaches fallback AbortSignal listener when reader finishes', async () => {
+    const readerDone = { done: true, value: undefined };
+    const mockRes = {
+      ok: true,
+      status: 200,
+      headers: new Map(),
+      body: {
+        getReader: () => ({
+          read: async () => readerDone,
+          cancel: async () => {},
+        }),
+      },
+    };
+    global.fetch.mockResolvedValue(mockRes);
+    const { api, statusEl } = await loadApiModule({ cookie: '' });
+
+    const listeners = new Set();
+    const fakeSignal = {
+      aborted: false,
+      addEventListener: (_evt, fn) => listeners.add(fn),
+      removeEventListener: (_evt, fn) => listeners.delete(fn),
+    };
+
+    const res = await api('/api/fs/read?path=foo', {
+      raw: true,
+      manageStatus: true,
+      signal: fakeSignal,
+    });
+    expect(statusEl.textContent).toBe('status_done');
+    expect(listeners.size).toBe(1);
+
+    const reader = res.body.getReader();
+    await reader.read();
+    expect(listeners.size).toBe(0);
+  });
 });

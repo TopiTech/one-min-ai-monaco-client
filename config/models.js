@@ -269,6 +269,8 @@ export function stopModelSync() {
 export function resetProviderModels(providerId = '1min') {
   if (providerId === '1forall') {
     _oneForAllResetGeneration++;
+    _oneForAllFetchInFlight = null;
+    _oneForAllFetchInFlightGeneration = _oneForAllResetGeneration;
     _oneForAllChatModels = normalizeModelList(fallbackOneForAll.chatModels || []);
     _oneForAllCodeModels = normalizeModelList(fallbackOneForAll.codeModels || []);
     _oneForAllImageModels = normalizeModelList(fallbackOneForAll.imageModels || []);
@@ -284,6 +286,9 @@ export function resetProviderModels(providerId = '1min') {
   }
 
   _oneMinResetGeneration++;
+  _oneMinFetchInFlight = null;
+  _oneMinFetchInFlightExtended = false;
+  _oneMinFetchInFlightGeneration = _oneMinResetGeneration;
   _chatModels = normalizeModelList(raw.chatModels || []);
   _codeModels = normalizeModelList(raw.codeModels || []);
   _imageModels = normalizeModelList(raw.imageModels || []);
@@ -480,19 +485,24 @@ function dedupeNormalizedModels(models) {
 
 let _oneMinFetchInFlight = null;
 let _oneMinFetchInFlightExtended = false;
+let _oneMinFetchInFlightGeneration = 0;
 let _oneForAllFetchInFlight = null;
+let _oneForAllFetchInFlightGeneration = 0;
 
 async function fetchOneForAllModels() {
-  if (_oneForAllFetchInFlight) {
+  if (_oneForAllFetchInFlight && _oneForAllFetchInFlightGeneration === _oneForAllResetGeneration) {
     return _oneForAllFetchInFlight;
   }
+  const generation = _oneForAllResetGeneration;
   const promise = _runFetchOneForAllModels();
   _oneForAllFetchInFlight = promise;
+  _oneForAllFetchInFlightGeneration = generation;
   try {
     await promise;
   } finally {
     if (_oneForAllFetchInFlight === promise) {
       _oneForAllFetchInFlight = null;
+      _oneForAllFetchInFlightGeneration = _oneForAllResetGeneration;
     }
   }
 }
@@ -537,9 +547,12 @@ async function _runFetchOneForAllModels() {
     if (llmModels.length > 0) {
       _oneForAllChatModels = llmModels;
       _oneForAllCodeModels = codeModels;
+      resetOneForAllModelLimits();
       registerOneForAllModelLimits(llmModels);
       updated++;
     }
+  } else if (results[0].status === 'fulfilled') {
+    failures.push(new Error('Invalid LLM model catalog response from 1forall.ai'));
   } else if (results[0].status === 'rejected') {
     failures.push(results[0].reason);
   }
@@ -553,6 +566,8 @@ async function _runFetchOneForAllModels() {
       _oneForAllImageModels = imgModels;
       updated++;
     }
+  } else if (results[1].status === 'fulfilled') {
+    failures.push(new Error('Invalid image model catalog response from 1forall.ai'));
   } else if (results[1].status === 'rejected') {
     failures.push(results[1].reason);
   }
@@ -566,6 +581,8 @@ async function _runFetchOneForAllModels() {
       _oneForAllVideoModels = vidModels;
       updated++;
     }
+  } else if (results[2].status === 'fulfilled') {
+    failures.push(new Error('Invalid video model catalog response from 1forall.ai'));
   } else if (results[2].status === 'rejected') {
     failures.push(results[2].reason);
   }
@@ -596,21 +613,24 @@ async function _runFetchOneForAllModels() {
 }
 
 async function fetchOneMinModels({ includeExtended = false } = {}) {
-  while (_oneMinFetchInFlight) {
+  while (_oneMinFetchInFlight && _oneMinFetchInFlightGeneration === _oneMinResetGeneration) {
     if (!includeExtended || _oneMinFetchInFlightExtended) {
       return _oneMinFetchInFlight;
     }
     await _oneMinFetchInFlight.catch(() => {});
   }
+  const generation = _oneMinResetGeneration;
   const promise = _runFetchOneMinModels({ includeExtended });
   _oneMinFetchInFlight = promise;
   _oneMinFetchInFlightExtended = Boolean(includeExtended);
+  _oneMinFetchInFlightGeneration = generation;
   try {
     await promise;
   } finally {
     if (_oneMinFetchInFlight === promise) {
       _oneMinFetchInFlight = null;
       _oneMinFetchInFlightExtended = false;
+      _oneMinFetchInFlightGeneration = _oneMinResetGeneration;
     }
   }
 }
@@ -765,8 +785,9 @@ async function fetchModels({ provider, includeAll = false } = {}) {
     return;
   }
 
-  await fetchOneMinModels({ includeExtended: includeAll });
+  const tasks = [fetchOneMinModels({ includeExtended: includeAll })];
   if (hasApiKey('1forall')) {
-    await fetchOneForAllModels();
+    tasks.push(fetchOneForAllModels());
   }
+  await Promise.allSettled(tasks);
 }

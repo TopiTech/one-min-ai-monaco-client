@@ -37,10 +37,11 @@ const imagePromptSchema = z
   .max(IMAGE_PROMPT_MAX_LENGTH, `prompt exceeds ${IMAGE_PROMPT_MAX_LENGTH} characters`)
   .refine((val) => val.trim().length > 0, { message: 'prompt is required' });
 
-const optionalPromptSchema = z.preprocess(
-  (val) => (val === undefined || val === null ? undefined : val),
-  imagePromptSchema.optional(),
-);
+const optionalPromptSchema = z.preprocess((val) => {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'string' && val.trim() === '') return undefined;
+  return val;
+}, imagePromptSchema.optional());
 
 const IMAGE_MAX_OUTPUTS = MAX_IMAGE_OUTPUTS;
 const IMAGE_MAX_REFERENCE_IMAGES = 4;
@@ -56,10 +57,11 @@ const imageReferenceSchema = z
   .max(IMAGE_REFERENCE_MAX_LENGTH, `imageUrl exceeds ${IMAGE_REFERENCE_MAX_LENGTH} characters`)
   .refine((val) => val.trim().length > 0, { message: 'imageUrl or asset key is required' });
 
-const optionalReferenceSchema = z.preprocess(
-  (val) => (val === undefined || val === null ? undefined : val),
-  imageReferenceSchema.optional(),
-);
+const optionalReferenceSchema = z.preprocess((val) => {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'string' && val.trim() === '') return undefined;
+  return val;
+}, imageReferenceSchema.optional());
 
 /**
  * Reference inputs of a request: an array, or the comma/newline separated text

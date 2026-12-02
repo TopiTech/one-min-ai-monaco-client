@@ -60,4 +60,35 @@ describe('security header regression', () => {
       process.env.NODE_ENV = prevEnv;
     }
   });
+
+  test('shouldExposeErrorText rejects spoofed localhost Host headers from non-loopback peers', async () => {
+    const { shouldExposeErrorText } = await import('../utils/errors.js');
+    const { isAllowedOriginStr, isAllowedHostHeader } = await import('../middlewares/security.js');
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const spoofedReq = {
+        get: (h) => (h.toLowerCase() === 'host' ? 'localhost:3000' : ''),
+        socket: { remoteAddress: '203.0.113.10' },
+      };
+      expect(shouldExposeErrorText(500, spoofedReq)).toBe(false);
+
+      const xffReq = {
+        get: (h) => {
+          const lower = h.toLowerCase();
+          if (lower === 'host') return '127.0.0.1:3000';
+          if (lower === 'x-forwarded-for') return '203.0.113.10';
+          return '';
+        },
+        socket: { remoteAddress: '127.0.0.1' },
+      };
+      expect(shouldExposeErrorText(500, xffReq)).toBe(false);
+
+      expect(isAllowedHostHeader('localhost:99999')).toBe(false);
+      expect(isAllowedOriginStr('http://localhost:99999')).toBe(false);
+      expect(isAllowedOriginStr('http://localhost:38517')).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  });
 });

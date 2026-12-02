@@ -154,6 +154,8 @@
   "icon_result": "実行結果",
   "icon_error": "エラー",
   "icon_approval_req": "承認要求",
+  "icon_user": "ユーザー",
+  "icon_warn": "警告",
   "toast_close": "閉じる",
   "toast_confirm": "確認",
   "model_fetch_failed": "モデルリストの取得に失敗。フォールバックを適用します:",

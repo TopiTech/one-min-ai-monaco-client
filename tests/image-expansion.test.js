@@ -736,5 +736,50 @@ describe('Image generation expansion', () => {
       expect(out.issues).toEqual([]);
       expect(out.values).toEqual({});
     });
+
+    test('enforces numeric schemas against string-select overrides, exposes SKETCH_TO_IMAGE, and caps SELECT_INTEGER output counts', async () => {
+      const { describeOneMinFeature, describeOneForAllParams, validateParamValues, IMAGE_FEATURE_TYPES } =
+        await import('../services/image-schema.js');
+
+      expect(IMAGE_FEATURE_TYPES).toContain('SKETCH_TO_IMAGE');
+      const sketchDesc = describeOneMinFeature('SKETCH_TO_IMAGE', 'stable-image');
+      expect(sketchDesc.models).toContain('stable-image');
+      const controlStrength = sketchDesc.params.find((p) => p.key === 'control_strength');
+      expect(controlStrength?.step).toBe(0.1);
+      expect(controlStrength?.integer).toBe(false);
+
+      const textRemover = describeOneMinFeature('TEXT_REMOVER', 'clipdrop');
+      const quality = textRemover.params.find((p) => p.key === 'quality');
+      expect(quality?.type).toBe('number');
+
+      const descriptors = describeOneForAllParams({
+        meta: {
+          additionalFields: [
+            { code: 'num_outputs', name: 'Count', type: 'SELECT_INTEGER', options: '1,2,8', enabled: true },
+            { code: 'custom_mode', name: 'Mode', type: 'SELECT', options: '', enabled: true },
+          ],
+        },
+      });
+      const overCap = validateParamValues(descriptors, { num_outputs: 8 });
+      expect(overCap.issues).toContain('num_outputs must be <= 4');
+      const hugeAllowOther = validateParamValues(descriptors, { custom_mode: 'x'.repeat(5000) });
+      expect(hugeAllowOther.issues[0]).toMatch(/exceeds/i);
+
+      // Flux 2 Flex steps max=50, qwen-image-2.1 enable_thinking default='true', imageSize options=['512','1K','2K','4K']
+      const fluxFlex = describeOneMinFeature('IMAGE_GENERATOR', 'black-forest-labs/flux-2-flex');
+      const fluxSteps = fluxFlex.params.find((p) => p.key === 'steps');
+      expect(fluxSteps?.max).toBe(50);
+
+      const qwenPro = describeOneMinFeature('IMAGE_GENERATOR', 'qwen-image-2.1-pro');
+      expect(qwenPro.params.find((p) => p.key === 'enable_thinking')?.default).toBe('true');
+
+      const geminiFlash = describeOneMinFeature('IMAGE_GENERATOR', 'gemini-3.1-flash-image-preview');
+      expect(geminiFlash.params.find((p) => p.key === 'imageSize')?.options).toEqual([
+        '512',
+        '1K',
+        '2K',
+        '4K',
+      ]);
+    });
   });
 });

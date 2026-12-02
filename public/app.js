@@ -142,6 +142,13 @@ function toggleTheme() {
   diffDialog.syncTheme();
 }
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('theme-changed', () => {
+    editorManager.updateTheme();
+    diffDialog.syncTheme();
+  });
+}
+
 // Initialize theme and settings on DOM ready
 if (document.readyState === 'loading') {
   document.addEventListener(
@@ -1432,6 +1439,7 @@ function applyCreditSavingMode() {
     }
     applyProviderCapabilitiesToUi(getActiveProvider());
   }
+  syncQuickWebSearchBtn();
 }
 
 function initAgentInstructionControl() {

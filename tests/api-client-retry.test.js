@@ -804,4 +804,58 @@ describe('normalizeOneMinResponse', () => {
       serverConfig.apiRetryAttempts = prevAttempts;
     }
   });
+
+  test('does not retry non-retryable client/network TypeError failures and returns {} on 204 JSON', async () => {
+    const { serverConfig } = await import('../config/server.js');
+    const prevAttempts = serverConfig.apiRetryAttempts;
+    serverConfig.apiRetryAttempts = 2;
+
+    try {
+      const fetchMock = jest.fn(async () => {
+        throw new TypeError('Invalid URL');
+      });
+      globalThis.fetch = fetchMock;
+
+      const { createHttpClient } = await import('../utils/http-client.js');
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({}),
+      });
+      await expect(client('/models', { method: 'GET' })).rejects.toThrow('Invalid URL');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      globalThis.fetch = jest.fn(
+        async () => new Response(null, { status: 204, headers: { 'content-type': 'application/json' } }),
+      );
+      await expect(client('/models', { method: 'GET' })).resolves.toEqual({});
+    } finally {
+      serverConfig.apiRetryAttempts = prevAttempts;
+    }
+  });
+
+  test('normalizeOneMinRawResponse preserves problem+json and flags plain-text SSE event: error as FAILED', async () => {
+    const { normalizeOneMinRawResponse } = await import('../utils/api-client.js');
+    const problemRes = new Response(JSON.stringify({ type: 'about:blank', title: 'Bad Input' }), {
+      status: 200,
+      headers: { 'content-type': 'application/problem+json' },
+    });
+    expect(await normalizeOneMinRawResponse(problemRes)).toEqual({ type: 'about:blank', title: 'Bad Input' });
+
+    const plainTextWithDataLine = new Response('interface Foo {\n  data: string;\n}', {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
+    });
+    const normalizedPlain = await normalizeOneMinRawResponse(plainTextWithDataLine);
+    expect(normalizedPlain.text).toContain('interface Foo');
+
+    const sseErrorRes = new Response('event: error\ndata: Upstream gateway timeout\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    expect(await normalizeOneMinRawResponse(sseErrorRes)).toEqual({
+      status: 'FAILED',
+      error: 'Upstream gateway timeout',
+    });
+  });
 });

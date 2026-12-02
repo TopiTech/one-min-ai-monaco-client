@@ -54,6 +54,14 @@ describe('sanitize helpers', () => {
     } finally {
       dynamicSecrets.length = 0;
     }
+
+    const shortSecrets = ['abc123'];
+    registerSecretProvider(() => shortSecrets);
+    try {
+      expect(redactSecrets('token=abc123')).toBe('token=[REDACTED]');
+    } finally {
+      shortSecrets.length = 0;
+    }
   });
 
   test('masks cookies, API key headers, and OAuth/private key fields', () => {

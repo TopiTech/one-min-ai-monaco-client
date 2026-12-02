@@ -190,53 +190,76 @@ export async function consumeOpenAiSseStream(
   { onContent, onError, onDone, signal, maxBytes = DEFAULT_MAX_SSE_BYTES },
 ) {
   let sawDone = false;
+  let truncated = false;
   let finishReason = null;
   let usage = null;
   const fullChunks = [];
 
   const blocks = readSseBlocks(response, { maxBytes, signal });
-  for await (const block of blocks) {
-    for (const rawLine of block.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith(':')) continue;
-      if (!line.startsWith('data:')) continue;
-      const dataStr = line.slice(5).trim();
-      if (!dataStr) continue;
-      if (dataStr === '[DONE]') {
-        sawDone = true;
+  try {
+    while (true) {
+      const step = await blocks.next();
+      if (step.done) {
+        truncated = Boolean(step.value?.truncated);
         break;
       }
+      const block = typeof step.value === 'string' ? step.value : '';
+      for (const rawLine of block.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':')) continue;
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        if (dataStr === '[DONE]') {
+          sawDone = true;
+          break;
+        }
 
-      let parsed;
-      try {
-        parsed = JSON.parse(dataStr);
-      } catch {
-        logger.warn(`Failed to parse OpenAI SSE JSON chunk: ${sanitizeLogText(dataStr, 256)}`);
-        continue;
-      }
+        let parsed;
+        try {
+          parsed = JSON.parse(dataStr);
+        } catch {
+          logger.warn(`Failed to parse OpenAI SSE JSON chunk: ${sanitizeLogText(dataStr, 256)}`);
+          continue;
+        }
 
-      if (parsed?.error) {
-        const msg =
-          parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : 'Stream error');
-        onError?.(msg);
-        return { text: fullChunks.join(''), sawDone, sawError: true, finishReason, usage };
-      }
+        if (parsed?.error) {
+          const msg =
+            parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : 'Stream error');
+          onError?.(msg);
+          return { text: fullChunks.join(''), sawDone, sawError: true, finishReason, usage };
+        }
 
-      if (parsed?.usage) {
-        usage = parsed.usage;
-      }
+        if (parsed?.usage) {
+          usage = parsed.usage;
+        }
 
-      const choice = parsed?.choices?.[0];
-      if (choice?.finish_reason) {
-        finishReason = choice.finish_reason;
+        const choice = parsed?.choices?.[0];
+        if (choice?.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
+        if (typeof delta === 'string' && delta.length > 0) {
+          fullChunks.push(delta);
+          onContent?.(delta);
+        }
       }
-      const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
-      if (typeof delta === 'string' && delta.length > 0) {
-        fullChunks.push(delta);
-        onContent?.(delta);
-      }
+      if (sawDone) break;
     }
-    if (sawDone) break;
+  } finally {
+    await blocks.return?.({ truncated: false, totalBytes: 0 }).catch(() => {});
+  }
+
+  if (truncated) {
+    onError?.('Stream exceeded maximum size');
+    return {
+      text: fullChunks.join(''),
+      sawDone: false,
+      sawError: true,
+      truncated: true,
+      finishReason,
+      usage,
+    };
   }
 
   if (!sawDone && signal?.aborted) {

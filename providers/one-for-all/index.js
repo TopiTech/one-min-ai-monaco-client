@@ -11,6 +11,7 @@ import {
   buildOneForAllTitle,
   downloadImageForUpload,
   ensureOneForAllFileReference,
+  hasOneForAllCanonicalParamSupport,
   normalizeOneForAllOutputs,
   ONE_FOR_ALL_SYNC_MAX_IMAGES,
   parseOptionalFiniteNumber,
@@ -22,6 +23,7 @@ import {
 import { registerOneForAllModelLimits, resolveOneForAllMaxTokens } from './models.js';
 import {
   describeOneForAllParams,
+  getCatalogImageFields,
   mapReferenceImages,
   normalizeReferenceImages,
 } from '../../services/image-schema.js';
@@ -44,9 +46,12 @@ export const ONE_FOR_ALL_CAPABILITIES = Object.freeze({
 /** Shallow merge that drops undefined values so defaults are not overwritten. */
 function mergeDefined(base, overrides = {}) {
   const merged = {};
-  for (const [key, value] of Object.entries({ ...base, ...overrides })) {
-    if (value === undefined || value === null || value === '') continue;
-    merged[key] = value;
+  for (const source of [base, overrides]) {
+    if (!source || typeof source !== 'object') continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (value === undefined || value === null || value === '') continue;
+      merged[key] = value;
+    }
   }
   return merged;
 }
@@ -144,7 +149,13 @@ function extractOpenAiErrorDetail(payload, fallbackStatus) {
 function isNonStreamingModelError(status, payload) {
   if (status !== 400) return false;
   const param = String(payload?.error?.param || '').toLowerCase();
-  const msg = String(payload?.error?.message || payload?.detail || '').toLowerCase();
+  const msg = String(
+    payload?.error?.message ||
+      (typeof payload?.error === 'string' ? payload.error : '') ||
+      payload?.detail ||
+      payload?.message ||
+      '',
+  ).toLowerCase();
   return param === 'stream' || msg.includes('stream');
 }
 
@@ -178,6 +189,69 @@ async function resolveOneForAllReferenceImages(entry, rawRefs, options) {
       }),
     ),
   );
+}
+
+const NON_SYNC_CANONICAL_KEYS = new Set([
+  'output_format',
+  'quality',
+  'output_quality',
+  'negative_prompt',
+  'seed',
+  'steps',
+  'guidance',
+  'speed',
+]);
+
+/**
+ * @param {Record<string, any>|null} entry
+ * @param {Record<string, any>|undefined} extra
+ * @param {{ prompt?: string, signal?: AbortSignal }} [options]
+ */
+async function resolveOneForAllExtraImageFields(entry, extra, options) {
+  const { prompt, signal } = options || {};
+  if (!extra || typeof extra !== 'object' || Object.keys(extra).length === 0) {
+    return extra;
+  }
+  const descriptors = describeOneForAllParams(entry);
+  if (descriptors.length === 0) return extra;
+  const byKey = new Map(descriptors.map((descriptor) => [descriptor.key, descriptor]));
+  let updated = null;
+
+  for (const [key, rawValue] of Object.entries(extra)) {
+    if (rawValue === undefined || rawValue === null || rawValue === '') continue;
+    const descriptor = byKey.get(key);
+    if (!descriptor) continue;
+
+    if (descriptor.type === 'image' && typeof rawValue === 'string') {
+      const resolved = await ensureOneForAllFileReference(rawValue, {
+        title: buildOneForAllTitle(prompt, 'Extra Image'),
+        signal,
+      });
+      if (!updated) updated = { ...extra };
+      updated[key] = resolved;
+    } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {
+      const items = Array.isArray(rawValue)
+        ? rawValue.filter((item) => typeof item === 'string' && item.trim())
+        : typeof rawValue === 'string'
+          ? (/^data:/i.test(rawValue.trim()) ? rawValue.split(/\r?\n/) : rawValue.split(/[\n,]/))
+              .map((item) => item.trim())
+              .filter(Boolean)
+          : null;
+      if (items && items.length > 0) {
+        const resolvedItems = await Promise.all(
+          items.map((item) =>
+            ensureOneForAllFileReference(String(item).trim(), {
+              title: buildOneForAllTitle(prompt, 'Extra Image'),
+              signal,
+            }),
+          ),
+        );
+        if (!updated) updated = { ...extra };
+        updated[key] = resolvedItems;
+      }
+    }
+  }
+  return updated || extra;
 }
 
 function buildOneForAllSubmitResponse(data, selectedModel, kind) {
@@ -378,6 +452,7 @@ export const oneForAllProvider = {
         systemPrompt,
         maxTokens: effectiveMaxTokens,
         task: 'chat',
+        timeout: serverConfig.apiStreamTimeoutMs,
         signal,
       });
       const sseBody = buildSyntheticSseBody(syncResult.text, {
@@ -541,15 +616,29 @@ export const oneForAllProvider = {
       signal,
     });
     if (referenceImages) effectiveParams.referenceImages = referenceImages;
-    // The OpenAI-compatible endpoint has no reference inputs, so a request with
-    // references always uses the native asynchronous image-to-image route.
-    if (useAsync || referenceImages) {
+    const resolvedExtra = await resolveOneForAllExtraImageFields(entry, extra, {
+      prompt,
+      signal,
+    });
+    const hasExtraParams = Object.entries(resolvedExtra || {}).some(
+      ([, v]) => v !== undefined && v !== null && v !== '',
+    );
+    const hasNonSyncParams = Object.keys(effectiveParams).some(
+      (k) =>
+        NON_SYNC_CANONICAL_KEYS.has(k) &&
+        effectiveParams[k] !== undefined &&
+        hasOneForAllCanonicalParamSupport(entry, k),
+    );
+    // The OpenAI-compatible endpoint only accepts model/prompt/n/size, so requests
+    // carrying references, extra fields, or non-sync canonical params use the native
+    // asynchronous route.
+    if (useAsync || referenceImages || hasExtraParams || hasNonSyncParams) {
       const body = buildOneForAllTextToImageBody({
         entry,
         model: selectedModel,
         prompt,
         params: effectiveParams,
-        extra,
+        extra: resolvedExtra,
       });
       const data = await callOneForAll('/v1/external/image/text-to-image/', {
         method: 'POST',
@@ -568,14 +657,18 @@ export const oneForAllProvider = {
       ONE_FOR_ALL_SYNC_MAX_IMAGES,
     );
     // The sync endpoint only takes a pixel size; map the catalog ratio to one.
-    const selectedSize = entry
-      ? toOpenAiPixelSize(
-          pickOneForAllSize(entry, {
-            size: effectiveParams.size,
-            aspectRatio: effectiveParams.aspect_ratio,
-          }),
-        )
-      : toOpenAiPixelSize(effectiveParams.size || effectiveParams.aspect_ratio);
+    let selectedSize;
+    if (entry) {
+      const sizeCode = pickOneForAllSize(entry, {
+        size: effectiveParams.size,
+        aspectRatio: effectiveParams.aspect_ratio,
+      });
+      const { sizes } = getCatalogImageFields(entry);
+      const matched = sizes.find((item) => item?.code === sizeCode && item.enabled !== false);
+      selectedSize = toOpenAiPixelSize(matched?.ratio || sizeCode);
+    } else {
+      selectedSize = toOpenAiPixelSize(effectiveParams.size || effectiveParams.aspect_ratio);
+    }
 
     const data = await callOneForAll('/v1/images/generations', {
       method: 'POST',
@@ -651,13 +744,17 @@ export const oneForAllProvider = {
       signal,
     });
     if (referenceImages) effectiveParams.referenceImages = referenceImages;
+    const mergedExtra = await resolveOneForAllExtraImageFields(entry, mergeDefined(extra, additionalFields), {
+      prompt,
+      signal,
+    });
     const body = buildOneForAllImageToImageBody({
       entry,
       model: selectedModel,
       prompt,
       fileReference,
       params: effectiveParams,
-      extra: mergeDefined(extra, additionalFields),
+      extra: mergedExtra,
     });
     const data = await callOneForAll('/v1/external/image/image-to-image/', {
       method: 'POST',
@@ -693,6 +790,7 @@ export const oneForAllProvider = {
     imageUrl,
     aspect_ratio = '16:9',
     speed,
+    negativePrompt,
     additionalFields,
     signal,
   }) {
@@ -702,7 +800,7 @@ export const oneForAllProvider = {
     let sourceImagePath;
     if (imageUrl) {
       const resolvedSource = resolveOneForAllImageSource(imageUrl);
-      if (resolvedSource.startsWith('data:')) {
+      if (/^data:/i.test(resolvedSource)) {
         const blob = await downloadImageForUpload(resolvedSource, { signal });
         sourceImagePath = await uploadImageToLibrary(blob, {
           title: buildOneForAllTitle(prompt, 'Video Source Image'),
@@ -713,6 +811,11 @@ export const oneForAllProvider = {
       }
     }
 
+    const combinedAdditionalFields = {
+      ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+      ...(additionalFields || {}),
+    };
+
     const body = {
       title: buildOneForAllTitle(prompt, 'Generated Video'),
       model: selectedModel,
@@ -720,8 +823,8 @@ export const oneForAllProvider = {
       ...(aspect_ratio ? { ratio: aspect_ratio } : {}),
       ...(sourceImagePath ? { source_image_path: sourceImagePath } : {}),
       ...(resolvedSpeed !== undefined ? { speed: resolvedSpeed } : {}),
-      ...(additionalFields && Object.keys(additionalFields).length > 0
-        ? { additional_fields: additionalFields }
+      ...(Object.keys(combinedAdditionalFields).length > 0
+        ? { additional_fields: combinedAdditionalFields }
         : {}),
     };
 

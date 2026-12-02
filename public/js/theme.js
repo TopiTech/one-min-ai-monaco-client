@@ -11,7 +11,8 @@ let _themeToggleTimer = null;
 
 function safeThemeStorageGet() {
   try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY_THEME) : null;
+    const val = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY_THEME) : null;
+    return val === 'dark' || val === 'light' ? val : null;
   } catch {
     return null;
   }
@@ -27,7 +28,7 @@ function safeThemeStorageSet(value) {
 
 export function initTheme() {
   const saved = safeThemeStorageGet();
-  if (saved) {
+  if (saved === 'dark' || saved === 'light') {
     document.documentElement.setAttribute('data-theme', saved);
   } else {
     // Always set data-theme based on system preference for CSS to work correctly
@@ -41,8 +42,12 @@ export function initTheme() {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
       // Only auto-switch if user has never explicitly set a theme
       if (!safeThemeStorageGet()) {
-        document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
+        const isDark = Boolean(e.matches);
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
         updateThemeUI();
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('theme-changed', { detail: { isDark } }));
+        }
       }
     });
   }
@@ -123,7 +128,11 @@ export function getSavedTheme() {
 }
 
 export function isDarkTheme() {
+  const attr = document.documentElement?.getAttribute?.('data-theme');
+  if (attr === 'dark') return true;
+  if (attr === 'light') return false;
   const saved = getSavedTheme();
-  const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return saved === 'dark' || (!saved && prefersDark);
+  if (saved === 'dark') return true;
+  if (saved === 'light') return false;
+  return Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches);
 }

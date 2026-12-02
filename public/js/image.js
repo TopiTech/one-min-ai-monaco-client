@@ -5,6 +5,7 @@
 import { api, assetUrl, extractImages } from './api.js';
 import { setCriticalStyle, removeCriticalStylesByPrefix } from './dom-style.js';
 import { getAllImageModels, getAllVideoModels } from './model-picker.js';
+import { findTextCandidate } from './one-min-response.js';
 import { getActiveProvider } from './settings.js';
 import { t } from './i18n.js';
 import { toast } from './toast.js';
@@ -15,6 +16,8 @@ const MAX_REFERENCE_IMAGES = 4;
 const JOB_POLL_INTERVAL_MS = 3000;
 const JOB_POLL_MAX_MS = 10 * 60 * 1000;
 const PENDING_JOB_STATUSES = new Set(['PROCESSING', 'PENDING', 'QUEUED', 'IN_PROGRESS']);
+const COMPLETED_JOB_STATUSES = new Set(['COMPLETED', 'SUCCESS', 'SUCCEEDED', 'DONE', 'FINISHED']);
+const TEXT_OUTPUT_FEATURES = new Set(['IMAGE_TO_PROMPT', 'IMAGE_ANALYSIS']);
 const CAPABILITY_CACHE_TTL_MS = 5 * 60 * 1000;
 
 /**
@@ -77,6 +80,10 @@ function writeParamStore(storeKey, values) {
 
 function hasPendingJobStatus(data) {
   return PENDING_JOB_STATUSES.has(String(data?.status || data?.aiRecord?.status || '').toUpperCase());
+}
+
+function isCompletedStatus(data) {
+  return COMPLETED_JOB_STATUSES.has(String(data?.status || data?.aiRecord?.status || '').toUpperCase());
 }
 
 let _lazyImageObserver = null;
@@ -147,6 +154,7 @@ export function createImageManager(dom, options = {}) {
   let _mediaMode = 'image';
   let _isGenerating = false;
   let _isUploading = false;
+  let _assetUploadEpoch = 0;
   let _referenceUploadCount = 0;
   let _referenceUploadEpoch = 0;
   let _lightboxKeyHandler = null;
@@ -565,6 +573,11 @@ export function createImageManager(dom, options = {}) {
     _capabilities = capabilities;
     syncReferenceUi(capabilities);
     const models = Array.isArray(capabilities?.models) ? capabilities.models : [];
+    const featureEl = getFeatureSelect();
+    if (featureEl) {
+      featureEl.dataset.supportedFeature = effectiveFeature();
+      featureEl.dataset.supportedModels = models.length > 0 ? JSON.stringify(models) : '';
+    }
     const currentModel = dom.imageModel?.value;
     if (models.length > 0 && currentModel && !models.includes(currentModel)) {
       // The feature is model-specific; fall back to a documented model instead
@@ -639,7 +652,7 @@ export function createImageManager(dom, options = {}) {
       const type = control.dataset.paramType;
       if (!key) continue;
       if (type === 'boolean') {
-        if (control.checked) params[key] = true;
+        params[key] = Boolean(control.checked);
         continue;
       }
       const raw = String(control.value ?? '').trim();
@@ -805,10 +818,15 @@ export function createImageManager(dom, options = {}) {
         loadCapabilities({ force: true });
       });
       window.addEventListener('provider-changed', () => {
+        ++_assetUploadEpoch;
         ++_referenceUploadEpoch;
         if (_referenceImages.length > 0) {
           _referenceImages = [];
           renderReferenceImages();
+        }
+        if (dom.editorImageUrl?.value) {
+          dom.editorImageUrl.value = '';
+          updateEditorImagePreview('');
         }
         if (getActiveProvider() !== '1min') {
           if (featureSelect) featureSelect.value = 'IMAGE_GENERATOR';
@@ -960,6 +978,51 @@ export function createImageManager(dom, options = {}) {
     }
 
     card.appendChild(row);
+  }
+
+  function renderTextResultCard(data, feature) {
+    const gallery = dom.imageGallery;
+    if (!gallery) return;
+    const text = findTextCandidate(data?.aiRecord || data) || findTextCandidate(data) || '';
+    if (!text) {
+      renderJsonFallback(gallery, data);
+      return;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'imageCard textResultCard';
+
+    const header = document.createElement('div');
+    header.className = 'image-card-info';
+    const title = document.createElement('span');
+    title.className = 'image-card-model';
+    title.textContent = feature;
+    header.appendChild(title);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'ghost small';
+    copyBtn.textContent = t('btn_copy', 'Copy');
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard?.writeText?.(text);
+        toast.success(t('copied_to_clipboard', 'Copied!'));
+      } catch {
+        toast.error(t('status_error', 'Error'));
+      }
+    };
+    header.appendChild(copyBtn);
+    card.appendChild(header);
+
+    const pre = document.createElement('pre');
+    pre.className = 'image-text-result';
+    pre.textContent = text;
+    card.appendChild(pre);
+
+    gallery.prepend(card);
+    pruneImageGallery();
+    triggerHaptic('confirm');
+    syncStudioResultsIndicators({ switchToResultsOnMobile: true });
   }
 
   function renderVideos(data) {
@@ -1415,7 +1478,9 @@ export function createImageManager(dom, options = {}) {
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
 
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
-      const isPending = hasPendingJobStatus(data) || (jobId && extractImages(data).length === 0);
+      const isPending =
+        hasPendingJobStatus(data) ||
+        Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0);
 
       if (isPending && jobId) {
         toast.info(t('video_job_started'));
@@ -1538,8 +1603,10 @@ export function createImageManager(dom, options = {}) {
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
       // Both providers can answer with an async job id for generate as well as
       // edit (1forall forces the native route when reference images are used),
-      // so poll whenever the response carries no finished images.
-      const isPending = hasPendingJobStatus(data) || Boolean(jobId && extractImages(data).length === 0);
+      // so poll whenever the response carries no finished images and is not already complete.
+      const isPending =
+        hasPendingJobStatus(data) ||
+        Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0);
 
       if (isPending && jobId) {
         data = await pollJobUntilComplete({ provider, kind: 'image', jobId });
@@ -1553,7 +1620,11 @@ export function createImageManager(dom, options = {}) {
             : t('img_generated_toast'),
       );
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
-      renderImages(data, isEditMode ? imageUrl : null);
+      if (TEXT_OUTPUT_FEATURES.has(feature)) {
+        renderTextResultCard(data, feature);
+      } else {
+        renderImages(data, isEditMode ? imageUrl : null);
+      }
     } catch (e) {
       if (!e?.cancelled) toast.error(t('img_process_failed', { error: e.message }));
     } finally {
@@ -1570,6 +1641,7 @@ export function createImageManager(dom, options = {}) {
       dom.uploadAsset || (typeof document !== 'undefined' ? document.getElementById('uploadAsset') : null);
     const assetInput = typeof document !== 'undefined' ? document.getElementById('assetInput') : null;
     const provider = getActiveProvider();
+    const uploadEpoch = _assetUploadEpoch;
 
     if (generateBtn) generateBtn.disabled = true;
     if (uploadBtn) uploadBtn.disabled = true;
@@ -1583,6 +1655,9 @@ export function createImageManager(dom, options = {}) {
         method: 'POST',
         body: fd,
       });
+      if (_assetUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+        return;
+      }
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
       const key = data?.key || data?.asset?.key || data?.fileContent?.path || data?.asset?.location || '';
       const url = data?.url || (key ? assetUrl(key) : '');
@@ -1593,6 +1668,9 @@ export function createImageManager(dom, options = {}) {
       }
       toast.success(t('img_upload_complete'));
     } catch (e) {
+      if (_assetUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+        return;
+      }
       toast.error(t('img_upload_failed', { error: e.message }));
     } finally {
       _isUploading = false;

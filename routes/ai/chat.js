@@ -104,9 +104,9 @@ const chatRequestSchema = z
       }),
     ),
     messages: z.array(chatMessageSchema).max(200).optional(),
-    model: z.string().optional(),
+    model: z.string().max(200).optional(),
     maxTokens: optionalNumberInput(z.number().int().min(1).max(32768).optional()),
-    conversationId: z.string().optional(),
+    conversationId: z.string().max(200).optional(),
     attachments: rawAttachmentsSchema,
     webSearch: booleanFlagInput(false),
     numOfSite: optionalNumberInput(
@@ -127,7 +127,7 @@ const chatRequestSchema = z
     ),
     history: booleanFlagInput(true),
     withMemories: booleanFlagInput(false),
-    brandVoiceId: z.string().optional(),
+    brandVoiceId: z.string().max(200).optional(),
     isMixed: booleanFlagInput(false),
   })
   .superRefine((data, ctx) => {
@@ -283,8 +283,12 @@ function flushRes(res) {
 function startSseHeartbeat(res) {
   const interval = setInterval(() => {
     if (!res.writableEnded && !res.destroyed) {
-      res.write(':\n\n');
-      flushRes(res);
+      try {
+        res.write(':\n\n');
+        flushRes(res);
+      } catch {
+        clearInterval(interval);
+      }
     }
   }, 15_000);
   interval.unref?.();
@@ -325,24 +329,34 @@ async function handleOneForAllChatStream(req, res, data, controller) {
       if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
         res.write(bodyText);
         flushRes(res);
-        res.end();
       }
     } catch (streamErr) {
       if (controller.signal.aborted || streamErr?.name === 'AbortError') {
         logger.info('1forall synthetic stream aborted due to client disconnection.');
       } else if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+        try {
+          res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+        } catch {
+          // Best-effort write on tearing-down stream
+        }
       }
-      if (!res.writableEnded) res.end();
+    } finally {
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignore close error on already destroyed socket
+        }
+      }
     }
     return;
   }
 
-  const heartbeatInterval = startSseHeartbeat(res);
-
+  let heartbeatInterval = null;
   let streamErrorMsg = null;
   let finalUsage = null;
   try {
+    heartbeatInterval = startSseHeartbeat(res);
     const result = await consumeOpenAiSseStream(response, {
       signal: controller.signal,
       onContent: (chunk) => {
@@ -387,11 +401,21 @@ async function handleOneForAllChatStream(req, res, data, controller) {
     if (controller.signal.aborted || streamErr?.name === 'AbortError') {
       logger.info('1forall stream reading aborted due to client disconnection.');
     } else if (!res.writableEnded && !res.destroyed) {
-      res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+      try {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+      } catch {
+        // Ignore write failure on tearing-down stream
+      }
     }
   } finally {
-    clearInterval(heartbeatInterval);
-    if (!res.writableEnded) res.end();
+    if (heartbeatInterval) clearInterval(heartbeatInterval);
+    if (!res.writableEnded && !res.destroyed) {
+      try {
+        res.end();
+      } catch {
+        // Ignore end failure on already closed socket
+      }
+    }
   }
 }
 
@@ -463,8 +487,7 @@ router.post('/stream', async (req, res, next) => {
 
     setSseHeaders(res);
 
-    const heartbeatInterval = startSseHeartbeat(res);
-
+    let heartbeatInterval = null;
     const resultBlocks = [];
     const doneBlocks = [];
     let streamLimitExceeded = false;
@@ -519,6 +542,7 @@ router.post('/stream', async (req, res, next) => {
     });
 
     try {
+      heartbeatInterval = startSseHeartbeat(res);
       while (true) {
         const nextBlock = await blocksIter.next();
         if (nextBlock.done) {
@@ -560,34 +584,33 @@ router.post('/stream', async (req, res, next) => {
       } else {
         logger.warn('Stream interrupted', { error: streamErr.message });
         if (!res.writableEnded && !res.destroyed) {
-          res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+          try {
+            res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+          } catch {
+            // Ignore write failure on tearing-down stream
+          }
         }
       }
     } finally {
+      if (heartbeatInterval) clearInterval(heartbeatInterval);
       await blocksIter.return?.({ truncated: streamLimitExceeded, totalBytes: 0 }).catch(() => {});
       if (streamLimitExceeded && !res.writableEnded && !res.destroyed) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Stream exceeded maximum size' })}\n\n`);
+        try {
+          res.write(`event: error\ndata: ${JSON.stringify({ error: 'Stream exceeded maximum size' })}\n\n`);
+        } catch {
+          // Ignore write failure on tearing-down stream
+        }
       }
-      clearInterval(heartbeatInterval);
       if (!res.writableEnded && !res.destroyed) {
-        res.end();
+        try {
+          res.end();
+        } catch {
+          // Ignore end failure on already closed socket
+        }
       }
     }
   } catch (err) {
-    if (err.name === 'AbortError' || err.status === 499) {
-      logger.info('Stream request aborted as client disconnected.');
-      if (!res.headersSent) {
-        res.status(499).json({ error: 'Client Closed Request' });
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-      return;
-    }
-    if (!res.headersSent) {
-      next(err);
-    } else if (!res.writableEnded) {
-      res.end();
-    }
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }

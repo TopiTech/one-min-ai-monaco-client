@@ -50,6 +50,7 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
   }
 
   const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+  const mimeType = contentType.split(';')[0].trim();
   const { payload, jsonParseError, readError, rawText } = await parseResponsePayloadWithInfo(response, {
     signal: options.signal,
   });
@@ -57,20 +58,28 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
     throw readError;
   }
 
-  if (!jsonParseError && contentType.includes('application/json')) {
+  if (!jsonParseError && payload !== null && typeof payload === 'object') {
     return payload;
   }
 
   const text = rawText || payload?.message || payload?.text || '';
   if (!text) return payload;
 
-  const sse = parseSseResponseText(text, options);
-  if (sse) return sse;
+  const firstNonEmptyLine = text.split(/\r?\n/).find((line) => line.trim().length > 0) || '';
+  const looksLikeSse =
+    mimeType === 'text/event-stream' || /^(?:event:|data:|id:|retry:|:)/.test(firstNonEmptyLine.trim());
+  if (looksLikeSse) {
+    const sse = parseSseResponseText(text, options);
+    if (sse) return sse;
+  }
 
   if (
     jsonParseError &&
     rawText &&
-    (!response.ok || contentType.includes('application/json') || contentType.includes('html'))
+    (!response.ok ||
+      mimeType === 'application/json' ||
+      mimeType.endsWith('+json') ||
+      contentType.includes('html'))
   ) {
     const context = options.context || 'Code Generator';
     logger.error(
@@ -117,6 +126,9 @@ function parseSseResponseText(text, options = {}) {
     try {
       data = JSON.parse(dataStr);
     } catch (err) {
+      if (currentEvent === 'error') {
+        return { status: 'FAILED', error: dataStr };
+      }
       if (dataStr.startsWith('{') || dataStr.startsWith('[')) {
         const context = options.context || 'Code Generator';
         logger.error(`[${context}] Failed to parse SSE JSON chunk. Raw chunk: ${sanitizeLogText(dataStr)}`, {

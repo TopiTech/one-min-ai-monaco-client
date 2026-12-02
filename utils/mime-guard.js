@@ -26,11 +26,14 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
   }
 
   const mime = normalizeMimeType(declaredMimeType);
+  if (!mime) {
+    return false;
+  }
 
   if (buffer.length === 0) {
     // Empty buffers are signature-valid for any declared type (no bytes to contradict it).
     // Empty files are a legitimate use case (e.g. creating a new empty source file).
-    return Boolean(mime);
+    return true;
   }
 
   const hex = buffer.toString('hex', 0, 8).toUpperCase();
@@ -237,16 +240,32 @@ const MIME_TO_EXTENSION = {
   'image/jpg': '.jpg',
   'image/gif': '.gif',
   'image/webp': '.webp',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+  'image/svg+xml': '.svg',
   'image/x-icon': '.ico',
   'image/vnd.microsoft.icon': '.ico',
   'application/pdf': '.pdf',
   'application/zip': '.zip',
   'application/x-zip-compressed': '.zip',
+  'application/msword': '.doc',
   'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-msvideo': '.avi',
+  'video/x-matroska': '.mkv',
+  'video/ogg': '.ogv',
   'audio/mpeg': '.mp3',
   'audio/mp3': '.mp3',
   'audio/wav': '.wav',
   'audio/x-wav': '.wav',
+  'audio/ogg': '.ogg',
+  'audio/flac': '.flac',
+  'audio/aac': '.aac',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/webm': '.weba',
   'application/json': '.json',
   'application/xml': '.xml',
   'text/html': '.html',

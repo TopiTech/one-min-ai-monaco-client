@@ -77,7 +77,8 @@ const MAX_EXTRACT_ASSET_DEPTH = 5;
 export function extractAssetKey(imageUrl, depth = 0) {
   if (!imageUrl || typeof imageUrl !== 'string') return imageUrl;
 
-  let decoded = imageUrl;
+  let decoded = imageUrl.trim();
+  if (!decoded) return '';
 
   // Handle local proxy URLs
   if (depth < MAX_EXTRACT_ASSET_DEPTH && decoded.startsWith('/api/assets/proxy')) {
@@ -103,10 +104,14 @@ export function extractAssetKey(imageUrl, depth = 0) {
       const s3Bucket = serverConfig.s3Bucket;
       if (
         isS3BucketUrl(parsed, [s3Bucket], { allowExactHost: true }) &&
-        /^s3(?:\.[\w-]+)?\.amazonaws\.com$/i.test(parsed.hostname) &&
-        parsed.pathname.startsWith(`/${s3Bucket}/`)
+        /^s3(?:\.[\w-]+)?\.amazonaws\.com$/i.test(parsed.hostname)
       ) {
-        return parsed.pathname.substring(`/${s3Bucket}/`.length);
+        if (parsed.pathname === `/${s3Bucket}`) {
+          return '';
+        }
+        if (parsed.pathname.startsWith(`/${s3Bucket}/`)) {
+          return parsed.pathname.substring(`/${s3Bucket}/`.length);
+        }
       }
       if (isS3BucketUrl(parsed, [s3Bucket], { allowExactHost: true })) {
         return parsed.pathname.replace(/^\//, '');

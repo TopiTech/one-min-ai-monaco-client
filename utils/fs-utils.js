@@ -185,16 +185,18 @@ export async function atomicWriteTextFile(filePath, content, options = {}) {
  *
  * @param {string} filePath Absolute path of the file to read.
  * @param {number} startLine 1-based index of the first line to read.
- * @param {number} [endLine] 1-based index of the last line to read.
+ * @param {number | string} [endLine] 1-based index of the last line to read.
  * @returns {Promise<string>} The requested lines joined by newlines.
  */
 export async function readSpecificLines(filePath, startLine = 1, endLine) {
   const normalizedStart =
     Number.isFinite(Number(startLine)) && Number(startLine) >= 1 ? Math.floor(Number(startLine)) : 1;
-  const normalizedEnd =
-    endLine !== undefined && endLine !== null && Number.isFinite(Number(endLine))
-      ? Math.floor(Number(endLine))
-      : undefined;
+  const hasEndLine =
+    endLine !== undefined &&
+    endLine !== null &&
+    !(typeof endLine === 'string' && endLine.trim() === '') &&
+    Number.isFinite(Number(endLine));
+  const normalizedEnd = hasEndLine ? Math.floor(Number(endLine)) : undefined;
   if (normalizedEnd !== undefined && normalizedEnd < normalizedStart) {
     return '';
   }

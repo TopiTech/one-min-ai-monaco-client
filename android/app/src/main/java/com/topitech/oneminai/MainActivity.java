@@ -28,6 +28,8 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
+import android.webkit.WebBackForwardList;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -107,6 +109,7 @@ public class MainActivity extends BridgeActivity {
     private static final long BACK_EXIT_WINDOW_MS = 2000L;
     private static final long MAX_SHARED_FILE_BYTES = 25L * 1024L * 1024L;
     private static final long MAX_MEDIA_BASE64_BYTES = 50L * 1024L * 1024L;
+    private static final long SHARED_CACHE_TTL_MS = 15L * 60L * 1000L;
 
     // node::Start() relies on process-wide V8 singletons that cannot be restarted cleanly once exited.
     private static final AtomicReference<NodeState> nodeState = new AtomicReference<>(NodeState.NOT_STARTED);
@@ -115,6 +118,7 @@ public class MainActivity extends BridgeActivity {
     private final AtomicBoolean webViewListenerRegistered = new AtomicBoolean(false);
     private final AtomicBoolean webViewConfigured = new AtomicBoolean(false);
     private final AtomicBoolean webViewPageLoaded = new AtomicBoolean(false);
+    private final AtomicBoolean clearedLoaderHistory = new AtomicBoolean(false);
     private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
     private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
@@ -266,7 +270,7 @@ public class MainActivity extends BridgeActivity {
                                     if ("true".equals(result)) {
                                         return;
                                     }
-                                    if (webView.canGoBack()) {
+                                    if (canGoBackToTrustedBff(webView)) {
                                         webView.goBack();
                                         return;
                                     }
@@ -275,7 +279,7 @@ public class MainActivity extends BridgeActivity {
                             );
                             return;
                         }
-                        if (webView != null && webView.canGoBack()) {
+                        if (canGoBackToTrustedBff(webView)) {
                             webView.goBack();
                             return;
                         }
@@ -283,6 +287,22 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             );
+    }
+
+    private boolean canGoBackToTrustedBff(WebView webView) {
+        if (webView == null || !webView.canGoBack()) {
+            return false;
+        }
+        WebBackForwardList history = webView.copyBackForwardList();
+        if (history == null) {
+            return false;
+        }
+        int prevIndex = history.getCurrentIndex() - 1;
+        if (prevIndex < 0) {
+            return false;
+        }
+        WebHistoryItem prevItem = history.getItemAtIndex(prevIndex);
+        return prevItem != null && isTrustedBffUrl(prevItem.getUrl());
     }
 
     private void handleRootBackExit() {
@@ -333,6 +353,8 @@ public class MainActivity extends BridgeActivity {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(15_000);
             conn.setReadTimeout(60_000);
+            conn.setRequestProperty("Referer", BFF_ROOT_URL);
+            conn.setRequestProperty("Sec-Fetch-Site", "same-origin");
             if (cookies != null && !cookies.isEmpty()) {
                 conn.setRequestProperty("Cookie", cookies);
             }
@@ -397,6 +419,9 @@ public class MainActivity extends BridgeActivity {
                     }
                     deliverInsetsToWebView();
                     if (isTrustedBffUrl(currentPageUrl)) {
+                        if (webView != null && clearedLoaderHistory.compareAndSet(false, true)) {
+                            webView.clearHistory();
+                        }
                         webViewPageLoaded.set(true);
                         notifyWebViewActionAvailable();
                     }
@@ -819,6 +844,26 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void pruneExpiredSharedDirs(File shareDir) {
+        if (shareDir == null || !shareDir.exists()) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - SHARED_CACHE_TTL_MS;
+        File[] children = shareDir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            if (child.lastModified() < cutoff) {
+                try {
+                    deleteRecursively(child);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup
+                }
+            }
+        }
+    }
+
     private boolean isTrustedBffUrl(String url) {
         if (url == null) {
             return false;
@@ -920,20 +965,29 @@ public class MainActivity extends BridgeActivity {
             if (itemUri == null) {
                 throw new IOException("Failed to create MediaStore entry");
             }
-            try (OutputStream out = resolver.openOutputStream(itemUri)) {
-                if (out == null) {
-                    throw new IOException("Failed to open output stream for MediaStore");
+            try {
+                try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                    if (out == null) {
+                        throw new IOException("Failed to open output stream for MediaStore");
+                    }
+                    out.write(data);
+                    out.flush();
                 }
-                out.write(data);
-                out.flush();
-            } catch (IOException e) {
-                resolver.delete(itemUri, null, null);
-                throw e;
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(itemUri, values, null, null);
+                return new SaveResult(safeName, relativeDir + "/" + safeName);
+            } catch (Exception e) {
+                try {
+                    resolver.delete(itemUri, null, null);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup of pending row
+                }
+                if (e instanceof IOException) {
+                    throw (IOException) e;
+                }
+                throw new IOException("Failed saving media to MediaStore", e);
             }
-            values.clear();
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(itemUri, values, null, null);
-            return new SaveResult(safeName, relativeDir + "/" + safeName);
         }
 
         File targetDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
@@ -1193,6 +1247,7 @@ public class MainActivity extends BridgeActivity {
                     (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
                 String safeName = ensureExtension(sanitizeFileName(fileName), resolvedMime);
                 File shareDir = new File(getCacheDir(), "shared");
+                pruneExpiredSharedDirs(shareDir);
                 File shareRequestDir = new File(shareDir, UUID.randomUUID().toString());
                 if (!shareRequestDir.exists() && !shareRequestDir.mkdirs()) {
                     throw new IOException("Failed to create share cache directory");
@@ -1211,8 +1266,11 @@ public class MainActivity extends BridgeActivity {
                     Intent shareIntent = new Intent(Intent.ACTION_SEND);
                     shareIntent.setType(resolvedMime);
                     shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    shareIntent.setClipData(ClipData.newRawUri("", contentUri));
                     shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(shareIntent, safeName));
+                    Intent chooser = Intent.createChooser(shareIntent, safeName);
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(chooser);
                 });
                 res.put("ok", true);
             } catch (Exception e) {

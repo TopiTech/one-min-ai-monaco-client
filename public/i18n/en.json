@@ -154,6 +154,8 @@
   "icon_result": "Result",
   "icon_error": "Error",
   "icon_approval_req": "Approval Required",
+  "icon_user": "User",
+  "icon_warn": "Warning",
   "toast_close": "Close",
   "toast_confirm": "Confirm",
   "model_fetch_failed": "Failed to fetch model list. Applying fallback:",

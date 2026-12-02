@@ -188,6 +188,14 @@ describe('mime-guard utility', () => {
       expect(validateBufferMimeType(elfBuf, 'image/generic')).toBe(false);
     });
 
+    test('returns false for non-empty buffers when declared MIME type is empty or missing', () => {
+      const someBuf = Buffer.from('some data');
+      expect(validateBufferMimeType(someBuf, '')).toBe(false);
+      expect(validateBufferMimeType(someBuf, '   ')).toBe(false);
+      expect(validateBufferMimeType(someBuf, null)).toBe(false);
+      expect(validateBufferMimeType(someBuf, undefined)).toBe(false);
+    });
+
     test('returns true as fallback for other/unknown types', () => {
       const someBuf = Buffer.from('some data');
       expect(validateBufferMimeType(someBuf, 'application/octet-stream')).toBe(true);
@@ -275,6 +283,17 @@ describe('mime-guard utility', () => {
       expect(getExtensionFromMimeType('application/json; charset=utf-8')).toBe('.json');
       expect(getExtensionFromMimeType('text/plain; charset=utf-8')).toBe('.txt');
       expect(getExtensionFromMimeType('TEXT/MARKDOWN ; charset=UTF-8')).toBe('.md');
+    });
+
+    test('resolves extended media and document upload MIME types', () => {
+      expect(getExtensionFromMimeType('image/avif')).toBe('.avif');
+      expect(getExtensionFromMimeType('image/svg+xml')).toBe('.svg');
+      expect(getExtensionFromMimeType('video/webm')).toBe('.webm');
+      expect(getExtensionFromMimeType('video/quicktime')).toBe('.mov');
+      expect(getExtensionFromMimeType('audio/ogg')).toBe('.ogg');
+      expect(getExtensionFromMimeType('audio/flac')).toBe('.flac');
+      expect(getExtensionFromMimeType('audio/x-m4a')).toBe('.m4a');
+      expect(getExtensionFromMimeType('application/msword')).toBe('.doc');
     });
   });
 });

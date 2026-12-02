@@ -146,11 +146,19 @@ export function applyProviderCapabilitiesToUi(providerId = getActiveProvider()) 
     el.disabled = !enabled;
     const container = el.closest('label') || el;
     if (!enabled) {
+      if (!container.dataset.providerDisabledTip) {
+        container.dataset.origTitle = container.title || '';
+        container.dataset.providerDisabledTip = '1';
+      }
       container.classList.add('is-provider-disabled');
       container.title = unsupportedTip;
     } else {
       container.classList.remove('is-provider-disabled');
-      if (container.title === unsupportedTip) container.title = '';
+      if (container.dataset.providerDisabledTip === '1') {
+        container.title = container.dataset.origTitle || '';
+        delete container.dataset.providerDisabledTip;
+        delete container.dataset.origTitle;
+      }
     }
   };
 

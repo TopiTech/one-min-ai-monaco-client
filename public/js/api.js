@@ -20,6 +20,7 @@ async function api(path, options = {}) {
     timeout = DEFAULT_REQUEST_TIMEOUT_MS,
     signal: callerSignal,
     raw = false,
+    manageStatus = !raw,
     headers: optionHeaders,
     ...fetchOptions
   } = options;
@@ -41,6 +42,7 @@ async function api(path, options = {}) {
       // Keep caller abort wired after returning so cancelling chat/agent
       // streams can still abort the in-progress response body read.
       keepCallerAbortForRawResponse = true;
+      requestSignal.attachRawBodyCleanup?.(res);
       return res;
     }
 
@@ -64,7 +66,7 @@ async function api(path, options = {}) {
     // status, regardless of which return path we took. Centralising this
     // avoids the prior bug where the streaming branch forgot to clear it.
     _activeRequests = Math.max(0, _activeRequests - 1);
-    if (_activeRequests === 0 && (outcome === 'err' || !raw)) {
+    if (_activeRequests === 0 && (outcome === 'err' || !raw || manageStatus)) {
       setStatus(outcome === 'err' ? t('status_error') : t('status_done'), outcome === 'err' ? 'err' : 'ok');
     }
   }
@@ -117,6 +119,33 @@ function createRequestSignal({ timeout, callerSignal }) {
     signal: combinedSignal,
     didTimeout: () => didTimeout,
     timeoutMs,
+    attachRawBodyCleanup(res) {
+      if (!canListenToCaller || !res?.body || typeof res.body.getReader !== 'function') return;
+      const cleanupListener = () => callerSignal.removeEventListener('abort', abortFromCaller);
+      const origGetReader = res.body.getReader.bind(res.body);
+      res.body.getReader = (...readerArgs) => {
+        const reader = origGetReader(...readerArgs);
+        const origRead = reader.read.bind(reader);
+        const origCancel = typeof reader.cancel === 'function' ? reader.cancel.bind(reader) : null;
+        reader.read = async () => {
+          try {
+            const chunk = await origRead();
+            if (chunk?.done) cleanupListener();
+            return chunk;
+          } catch (err) {
+            cleanupListener();
+            throw err;
+          }
+        };
+        if (origCancel) {
+          reader.cancel = async (...cancelArgs) => {
+            cleanupListener();
+            return origCancel(...cancelArgs);
+          };
+        }
+        return reader;
+      };
+    },
     dispose({ keepCallerListener = false } = {}) {
       if (timeoutId) clearTimeout(timeoutId);
       if (canListenToCaller && !keepCallerListener) {

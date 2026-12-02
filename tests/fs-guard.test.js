@@ -512,5 +512,18 @@ describe('fs-guard', () => {
       await expect(atomicWriteTextFile(fileLink, 'overwritten')).rejects.toMatchObject({ status: 403 });
       expect(await fs.readFile(targetFile, 'utf8')).toBe('original');
     });
+
+    test('rejects UNC paths before touching filesystem and blocks Windows 8.3 short aliases', () => {
+      delete process.env.ALLOWED_ROOTS;
+      clearAllowedRootsCache();
+      expect(() => validatePath('\\\\attacker.example\\share\\secret.txt')).toThrow(/Access denied/i);
+      expect(() => validatePath('//attacker.example/share/secret.txt')).toThrow(/Access denied/i);
+
+      if (process.platform === 'win32') {
+        expect(() => validatePath('ENV~1')).toThrow(/Access denied/i);
+        expect(() => validatePath('PACKAG~2.JSO')).toThrow(/Access denied/i);
+        expect(() => validatePath('ENV~1', { resolveSymlinks: false })).toThrow(/Access denied/i);
+      }
+    });
   });
 });

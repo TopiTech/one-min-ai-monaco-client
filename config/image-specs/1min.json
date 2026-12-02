@@ -859,7 +859,7 @@
               "type": "number",
               "required": false,
               "min": 6,
-              "max": 10,
+              "max": 50,
               "default": "25",
               "description": "Number of diffusion steps; fewer (6-10) for speed, more (20-50) for quality"
             },
@@ -4109,7 +4109,7 @@
               "name": "enable_thinking",
               "type": "boolean",
               "required": false,
-              "default": "prompt_extend",
+              "default": "true",
               "description": "Let the model reason while optimizing the prompt. Requires prompt_extend to be enabled"
             },
             {
@@ -4170,7 +4170,7 @@
               "name": "enable_thinking",
               "type": "boolean",
               "required": false,
-              "default": "prompt_extend",
+              "default": "true",
               "description": "Let the model reason while optimizing the prompt. Requires prompt_extend to be enabled"
             },
             {
@@ -6572,7 +6572,7 @@
               "name": "enable_thinking",
               "type": "boolean",
               "required": false,
-              "default": "prompt_extend",
+              "default": "true",
               "description": "Let the model reason while optimizing the prompt. Requires prompt_extend to be enabled"
             },
             {
@@ -6639,7 +6639,7 @@
               "name": "enable_thinking",
               "type": "boolean",
               "required": false,
-              "default": "prompt_extend",
+              "default": "true",
               "description": "Let the model reason while optimizing the prompt. Requires prompt_extend to be enabled"
             },
             {

@@ -11,6 +11,57 @@ import {
 
 const router = express.Router();
 
+const videoAdditionalPrimitiveSchema = z.union([z.string().max(4096), z.number().finite(), z.boolean()]);
+
+const videoAdditionalFieldValueSchema = z.union([
+  videoAdditionalPrimitiveSchema,
+  z.array(videoAdditionalPrimitiveSchema).max(16, 'additionalFields array exceeds 16 items'),
+]);
+
+const videoAdditionalFieldsSchema = z
+  .unknown()
+  .superRefine((raw, ctx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'additionalFields must be an object',
+      });
+      return;
+    }
+    const ownKeys = Object.getOwnPropertyNames(raw);
+    if (ownKeys.length > 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'additionalFields exceeds 32 entries',
+      });
+      return;
+    }
+    for (const key of ownKeys) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Invalid additionalFields key: ${key}`,
+        });
+        return;
+      }
+    }
+  })
+  .pipe(
+    z
+      .record(
+        z.string().min(1).max(100, 'additionalFields key exceeds 100 characters'),
+        videoAdditionalFieldValueSchema,
+      )
+      .superRefine((obj, ctx) => {
+        if (Buffer.byteLength(JSON.stringify(obj), 'utf8') > 16 * 1024) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'additionalFields exceeds 16KB size limit',
+          });
+        }
+      }),
+  );
+
 const videoGenerateSchema = z
   .object({
     provider: z.enum(['1min', '1forall']).optional(),
@@ -39,7 +90,7 @@ const videoGenerateSchema = z
     mode: z.string().max(32).optional(),
     version: z.string().max(32).optional(),
     speed: optionalNumberInput(z.number().min(0.1).max(10).optional()),
-    additionalFields: z.record(z.string(), z.any()).optional(),
+    additionalFields: videoAdditionalFieldsSchema.optional(),
   })
   .superRefine((data, ctx) => {
     if (!data.prompt.trim() && !data.imageUrl.trim()) {

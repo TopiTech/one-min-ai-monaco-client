@@ -21,13 +21,16 @@ if (!existsSync(launcher)) {
   process.exit(1);
 }
 
+const extraArgs = process.argv.slice(2);
+const gradleArgs = extraArgs.length > 0 ? extraArgs : ['assembleDebug'];
+
 const result = isWindows
-  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'gradlew.bat', 'assembleDebug'], {
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'gradlew.bat', ...gradleArgs], {
       cwd: androidDir,
       stdio: 'inherit',
       shell: false,
     })
-  : spawnSync('./gradlew', ['assembleDebug'], {
+  : spawnSync('./gradlew', gradleArgs, {
       cwd: androidDir,
       stdio: 'inherit',
       shell: false,

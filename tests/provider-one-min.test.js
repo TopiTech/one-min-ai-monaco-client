@@ -311,4 +311,67 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
       }),
     ).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_INVALID_RESPONSE' });
   });
+
+  test('Unit 3 one-min regressions: namespaced video models, image aliases/defaults, and new built-in schemas', async () => {
+    const { buildOneMinImagePayload } = await import('../providers/one-min/images.js');
+
+    const klingNamespaced = buildOneMinVideoPayload({
+      model: 'klingai/kling-v2',
+      prompt: 'neon skyline',
+      aspect_ratio: '16:9',
+      duration: 5,
+    });
+    expect(klingNamespaced.promptObject).toMatchObject({
+      prompt: 'neon skyline',
+      duration: 5,
+      aspect_ratio: '16:9',
+      version: '1.0',
+    });
+
+    // Does not map aspect_ratio onto imageSize when size is absent (e.g. gemini-3.1-flash-image-preview)
+    const gemini = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'gemini-3.1-flash-image-preview',
+      params: { prompt: 'crystal lake', aspect_ratio: '16:9' },
+    });
+    expect(gemini).toMatchObject({ aspectRatio: '16:9', imageSize: '1K' });
+
+    // Accepts samples & aspectRatio aliases and model-specific required defaults
+    const dzine = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'dzine',
+      params: { prompt: 'comic panel', num_outputs: 2 },
+      extra: { style_code: 'Style_01', style_base_model: 'S' },
+    });
+    expect(dzine).toMatchObject({ quality: 'STANDARD', output_format: 'webp' });
+
+    const ideogramExtend = buildOneMinImagePayload({
+      feature: 'IMAGE_EXTENDER',
+      model: 'ideogram-3',
+      params: { imageUrl: 'https://asset.1min.ai/images/src.png' },
+    });
+    expect(ideogramExtend).toMatchObject({ resolution: '1024x1024' });
+
+    // Built-in model schemas added via 1min-overrides.json
+    const sd3Medium = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'sd3.5-medium',
+      params: { prompt: 'forest cabin' },
+    });
+    expect(sd3Medium).toMatchObject({ aspect_ratio: '1:1', output_format: 'png' });
+
+    const grok = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'grok-imagine-image',
+      params: { prompt: 'desert dunes', num_outputs: 2, aspect_ratio: '16:9' },
+    });
+    expect(grok).toMatchObject({ prompt: 'desert dunes', n: 2, aspect_ratio: '16:9' });
+
+    const qwenPlus = buildOneMinImagePayload({
+      feature: 'IMAGE_GENERATOR',
+      model: 'qwen-image-plus',
+      params: { prompt: 'watercolor mountain' },
+    });
+    expect(qwenPlus).toMatchObject({ width: 1024, height: 1024 });
+  });
 });

@@ -168,7 +168,7 @@ export function validateCodeSyntax(code, language = 'javascript') {
   // TypeScript / JSX / TSX Lightweight check
   if (['typescript', 'ts', 'tsx', 'jsx'].includes(lang)) {
     // Check balanced brackets and common syntax errors
-    const errors = checkBracketsBalance(code);
+    const errors = checkBracketsBalance(code, { isJsx: lang === 'jsx' || lang === 'tsx' });
     if (errors) {
       return { valid: false, error: errors };
     }
@@ -281,10 +281,11 @@ export async function validateCodeSyntaxAsync(code, language = 'javascript') {
  * Check balanced pairs of braces, brackets, and parentheses with full state tracking
  * for strings, template literals with ${...}, and single-line/block comments.
  * @param {string} code
- * @param {{ isCss?: boolean, allowSlashComments?: boolean }} [options]
+ * @param {{ isCss?: boolean, allowSlashComments?: boolean, isJsx?: boolean }} [options]
  */
 function checkBracketsBalance(code, options = {}) {
-  const { isCss = false, allowSlashComments = !isCss } = options;
+  const { isCss = false, allowSlashComments = !isCss, isJsx = false } = options;
+  /** @type {Array<{ ch: string, line: number, col: number, prevState?: string, prevJsxText?: boolean, prevJsxTag?: boolean }>} */
   const stack = [];
   const pairs = { '}': '{', ']': '[', ')': '(' };
   let state = 'code'; // 'code' | 'line_comment' | 'block_comment' | 'single_quote' | 'double_quote' | 'template' | 'regex'
@@ -292,7 +293,12 @@ function checkBracketsBalance(code, options = {}) {
   let escape = false;
   let regexInClass = false;
   let canPrecedeRegex = true;
+  let prevOperatorCanPrecedeRegex = true;
   let currentWord = '';
+  let jsxTextDepth = 0;
+  let inJsxTag = false;
+  let isJsxClosingTag = false;
+  let inJsxText = false;
 
   const REGEX_PRECEDING_KEYWORDS = new Set([
     'return',
@@ -350,6 +356,23 @@ function checkBracketsBalance(code, options = {}) {
     }
 
     if (state === 'code') {
+      if (isJsx && inJsxText) {
+        if (ch === '{') {
+          stack.push({ ch, line, col, prevJsxText: true });
+          inJsxText = false;
+          canPrecedeRegex = true;
+          currentWord = '';
+          continue;
+        }
+        if (ch === '<' && /[A-Za-z_/>]/.test(code[i + 1] || '')) {
+          inJsxText = false;
+          inJsxTag = true;
+          isJsxClosingTag = code[i + 1] === '/';
+          currentWord = '';
+          continue;
+        }
+        continue;
+      }
       if (
         ch === '/' &&
         code[i + 1] === '/' &&
@@ -370,7 +393,7 @@ function checkBracketsBalance(code, options = {}) {
         col++;
         continue;
       }
-      if (!isCss && ch === '/' && canPrecedeRegex && code[i + 1] !== '>') {
+      if (!isCss && !inJsxTag && ch === '/' && canPrecedeRegex && code[i + 1] !== '>') {
         state = 'regex';
         regexInClass = false;
         canPrecedeRegex = false;
@@ -399,8 +422,37 @@ function checkBracketsBalance(code, options = {}) {
         continue;
       }
 
+      if (isJsx && !inJsxTag && ch === '<' && canPrecedeRegex && /[A-Za-z_>]/.test(code[i + 1] || '')) {
+        inJsxTag = true;
+        isJsxClosingTag = false;
+        currentWord = '';
+        continue;
+      }
+
+      if (isJsx && inJsxTag && ch === '>') {
+        const selfClosing = i > 0 && code[i - 1] === '/';
+        inJsxTag = false;
+        if (!selfClosing) {
+          if (isJsxClosingTag) {
+            if (jsxTextDepth > 0) jsxTextDepth--;
+          } else {
+            jsxTextDepth++;
+          }
+        }
+        isJsxClosingTag = false;
+        inJsxText = jsxTextDepth > 0;
+        canPrecedeRegex = !selfClosing;
+        currentWord = '';
+        continue;
+      }
+
       if (ch === '{' || ch === '[' || ch === '(') {
-        stack.push({ ch, line, col });
+        if (isJsx && ch === '{' && inJsxTag) {
+          stack.push({ ch, line, col, prevJsxTag: true });
+          inJsxTag = false;
+        } else {
+          stack.push({ ch, line, col });
+        }
         canPrecedeRegex = true;
         currentWord = '';
       } else if (ch === '}' || ch === ']' || ch === ')') {
@@ -417,13 +469,21 @@ function checkBracketsBalance(code, options = {}) {
         if (last.ch !== pairs[ch]) {
           return `Unmatched closing '${ch}' at line ${line}, column ${col}`;
         }
-        canPrecedeRegex = ch === '}';
+        if (last.prevJsxText) {
+          inJsxText = true;
+        } else if (last.prevJsxTag) {
+          inJsxTag = true;
+        }
+        canPrecedeRegex = ch === '}' && !last.prevJsxText && !last.prevJsxTag;
         currentWord = '';
       } else if (/[A-Za-z0-9_$]/.test(ch)) {
         currentWord += ch;
         canPrecedeRegex = false;
       } else if (!/\s/.test(ch)) {
-        canPrecedeRegex = ch !== '<' && REGEX_PRECEDING_CHARS.has(ch);
+        const isPostfixIncrementOrDecrement =
+          (ch === '+' || ch === '-') && i > 0 && code[i - 1] === ch && !prevOperatorCanPrecedeRegex;
+        prevOperatorCanPrecedeRegex = canPrecedeRegex;
+        canPrecedeRegex = !isPostfixIncrementOrDecrement && ch !== '<' && REGEX_PRECEDING_CHARS.has(ch);
         currentWord = '';
       } else if (currentWord) {
         if (REGEX_PRECEDING_KEYWORDS.has(currentWord)) {

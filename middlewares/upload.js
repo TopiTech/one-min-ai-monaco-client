@@ -102,7 +102,13 @@ export const upload = multer({
     },
   }),
   defParamCharset: 'utf8',
-  limits: { fileSize: serverConfig.maxFileSize },
+  limits: {
+    fileSize: serverConfig.maxFileSize,
+    files: 1,
+    fields: 10,
+    fieldSize: 64 * 1024,
+    parts: 12,
+  },
   fileFilter: (_req, file, cb) => {
     const mime = String(file.mimetype || '')
       .split(';')[0]

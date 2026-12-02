@@ -497,5 +497,86 @@ describe('config/models.js', () => {
         }
       }
     });
+
+    test('clears in-flight promise across resetProviderModels, reports non-array 1forall catalogs as failures, and clears stale limits', async () => {
+      const prev1Min = process.env.ONE_MIN_AI_API_KEY;
+      const prev1ForAll = process.env.ONE_FOR_ALL_API_KEY;
+      process.env.ONE_MIN_AI_API_KEY = 'test-1min-key';
+      process.env.ONE_FOR_ALL_API_KEY = 'test-1forall-key';
+
+      try {
+        const { fetchModels, resetProviderModels, getModelSyncStatus, getChatModels } =
+          await import('../config/models.js');
+        const { resolveOneForAllMaxTokens } = await import('../providers/one-for-all/models.js');
+
+        // 1. Seed a custom limit and verify non-array catalog response is recorded as a failure.
+        let llmPayload = [{ code: 'custom-lim-model', name: 'Custom Limit', min_max_tokens: 9000 }];
+        globalThis.fetch = jest.fn(async (url) => {
+          if (String(url).includes('/v1/external/llm/models/')) {
+            return new Response(JSON.stringify(llmPayload), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (String(url).includes('/v1/external/image/models/')) {
+            return new Response(JSON.stringify({ invalid: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        });
+
+        await fetchModels({ provider: '1forall' });
+        expect(resolveOneForAllMaxTokens({ requestedMaxTokens: 5000, model: 'custom-lim-model' })).toBe(9000);
+        const partialStatus = getModelSyncStatus('1forall');
+        expect(partialStatus.error).toContain('Invalid image model catalog');
+
+        // 2. Subsequent LLM sync removes old model -> stale custom limit is cleared.
+        llmPayload = [{ code: 'next-lim-model', name: 'Next Limit', min_max_tokens: 7000 }];
+        await fetchModels({ provider: '1forall' });
+        expect(resolveOneForAllMaxTokens({ requestedMaxTokens: 5000, model: 'custom-lim-model' })).toBe(5000);
+        expect(resolveOneForAllMaxTokens({ requestedMaxTokens: 5000, model: 'next-lim-model' })).toBe(7000);
+
+        // 3. After resetProviderModels('1min'), a new fetch starts immediately instead of joining the stale pending call.
+        const resolvers = [];
+        globalThis.fetch = jest.fn(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(resolve);
+            }),
+        );
+        const staleFetch = fetchModels({ provider: '1min' });
+        await Promise.resolve();
+        resetProviderModels('1min');
+
+        const freshFetch = fetchModels({ provider: '1min' });
+        expect(globalThis.fetch.mock.calls.length).toBeGreaterThan(4);
+
+        const stalePayload = {
+          models: [{ type: 'CHAT', id: 'fresh-chat-model', label: 'Fresh' }],
+        };
+        for (const resolveFetch of resolvers) {
+          resolveFetch({
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => stalePayload,
+            text: async () => JSON.stringify(stalePayload),
+          });
+        }
+
+        await Promise.all([staleFetch, freshFetch]);
+        expect(getChatModels('1min').some((m) => m.id === 'fresh-chat-model')).toBe(true);
+      } finally {
+        if (prev1Min === undefined) delete process.env.ONE_MIN_AI_API_KEY;
+        else process.env.ONE_MIN_AI_API_KEY = prev1Min;
+        if (prev1ForAll === undefined) delete process.env.ONE_FOR_ALL_API_KEY;
+        else process.env.ONE_FOR_ALL_API_KEY = prev1ForAll;
+      }
+    });
   });
 });

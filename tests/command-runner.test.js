@@ -283,5 +283,55 @@ describe('command-runner', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toMatch(/Version/i);
     }, 10000);
+
+    test('blocks npm subcommand bypasses via value-taking flags, preserves empty quotes, and redacts split-chunk secrets', async () => {
+      expect(checkCommandSafety('npm --prefix . exec -- whoami').safe).toBe(false);
+      expect(checkCommandSafety('npm -C subdir config get registry').safe).toBe(false);
+      expect(checkCommandSafety('npm -C "" config get registry').safe).toBe(false);
+      expect(checkCommandSafety('npm --userconfig ./evilrc test').safe).toBe(false);
+
+      const tmpScript = path.join(os.tmpdir(), `cmd-empty-arg-${Date.now()}.mjs`);
+      await fs.writeFile(tmpScript, 'console.log(JSON.stringify(process.argv.slice(2)));', 'utf8');
+      try {
+        const emptyArgRes = await executeCommand(`node "${tmpScript}" "" "ok"`, {
+          timeoutMs: 5000,
+        });
+        expect(JSON.parse(emptyArgRes.stdout.trim())).toEqual(['', 'ok']);
+      } finally {
+        await fs.rm(tmpScript, { force: true });
+      }
+
+      const { registerSecretProvider } = await import('../utils/sanitize.js');
+      const secrets = ['sk_split_secret_chunk_9988'];
+      registerSecretProvider(() => secrets);
+
+      const fakeChild = new EventEmitter();
+      fakeChild.stdout = new EventEmitter();
+      fakeChild.stderr = new EventEmitter();
+      fakeChild.exitCode = null;
+
+      const streamed = [];
+      try {
+        const promise = collectProcessOutput(fakeChild, {
+          timeoutMs: 5000,
+          maxOutputSize: 120,
+          onOutput: (_type, chunk) => streamed.push(chunk),
+        });
+        fakeChild.stdout.emit('data', Buffer.from('token=sk_split_sec', 'utf8'));
+        fakeChild.stdout.emit('data', Buffer.from('ret_chunk_9988 ok\n', 'utf8'));
+        fakeChild.stdout.emit('data', Buffer.from('x'.repeat(200), 'utf8'));
+        fakeChild.stdout.emit('data', Buffer.from('y'.repeat(200), 'utf8'));
+        fakeChild.exitCode = 0;
+        fakeChild.emit('close', 0);
+
+        const res = await promise;
+        expect(res.stdoutTruncated).toBe(true);
+        expect(streamed.join('')).not.toContain('sk_split_secret_chunk_9988');
+        expect(streamed.join('')).toContain('[REDACTED]');
+        expect(streamed.join('').match(/\.\.\.\[output truncated\]/g)?.length).toBe(1);
+      } finally {
+        secrets.length = 0;
+      }
+    });
   });
 });

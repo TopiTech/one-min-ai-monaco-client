@@ -17,13 +17,12 @@ export const RETRYABLE_NETWORK_CODES = new Set([
 ]);
 
 /**
- * Polyfill for environments without AbortSignal.any (Node 18.0-18.16).
- * Forwards whichever of the two source signals aborts first.
+ * Creates a combined AbortSignal and cleanup callback for environments without AbortSignal.any.
  * @param {AbortSignal | undefined} a
  * @param {AbortSignal | undefined} b
- * @returns {AbortSignal}
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
  */
-export function createCombinedSignal(a, b) {
+function createCombinedSignalWithCleanup(a, b) {
   const controller = new AbortController();
   let cleanedUp = false;
   const cleanup = () => {
@@ -41,11 +40,22 @@ export function createCombinedSignal(a, b) {
   };
   if (a?.aborted || b?.aborted) {
     onAbort();
-    return controller.signal;
+    return { signal: controller.signal, cleanup };
   }
   if (a) a.addEventListener('abort', onAbort, { once: true });
   if (b) b.addEventListener('abort', onAbort, { once: true });
-  return controller.signal;
+  return { signal: controller.signal, cleanup };
+}
+
+/**
+ * Polyfill for environments without AbortSignal.any (Node 18.0-18.16).
+ * Forwards whichever of the two source signals aborts first.
+ * @param {AbortSignal | undefined} a
+ * @param {AbortSignal | undefined} b
+ * @returns {AbortSignal}
+ */
+export function createCombinedSignal(a, b) {
+  return createCombinedSignalWithCleanup(a, b).signal;
 }
 
 /**
@@ -105,12 +115,16 @@ function resolveTimeoutMs(timeoutMs = serverConfig.apiTimeout) {
 /**
  * @param {AbortSignal | undefined} callerSignal
  * @param {AbortSignal} timeoutSignal
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
  */
-function combineSignals(callerSignal, timeoutSignal) {
+function combineSignalsWithCleanup(callerSignal, timeoutSignal) {
   if (typeof AbortSignal.any === 'function') {
-    return AbortSignal.any(callerSignal ? [callerSignal, timeoutSignal] : [timeoutSignal]);
+    return {
+      signal: AbortSignal.any(callerSignal ? [callerSignal, timeoutSignal] : [timeoutSignal]),
+      cleanup: () => {},
+    };
   }
-  return createCombinedSignal(callerSignal, timeoutSignal);
+  return createCombinedSignalWithCleanup(callerSignal, timeoutSignal);
 }
 
 /**
@@ -185,15 +199,20 @@ function classifyBodyError(error, { callerSignal, timeoutSignal, timeoutMs } = {
  * @param {AbortSignal} timeoutSignal
  */
 async function fetchWithSignals(url, fetchOpts, effectiveTimeoutMs, callerSignal, timeoutSignal) {
-  const combinedSignal = combineSignals(callerSignal, timeoutSignal);
+  const { signal: combinedSignal, cleanup } = combineSignalsWithCleanup(callerSignal, timeoutSignal);
   try {
     return await fetch(url, { ...fetchOpts, signal: combinedSignal });
   } catch (error) {
+    cleanup();
     throw classifyFetchError(error, {
       callerSignal,
       timeoutSignal,
       timeoutMs: effectiveTimeoutMs,
     });
+  } finally {
+    if (!fetchOpts.isStreaming) {
+      cleanup();
+    }
   }
 }
 
@@ -441,6 +460,7 @@ export function createHttpClient({
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
       let timeoutSignal;
       let attemptSignal;
+      let attemptCleanup = () => {};
       try {
         if (attempt > 0) {
           const waitTime = scheduledRetryDelay ?? exponentialRetryDelay(attempt - 1);
@@ -452,7 +472,9 @@ export function createHttpClient({
         // Start the per-attempt timeout after any retry backoff delay so long
         // Retry-After / exponential waits do not consume the network timeout.
         timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
-        attemptSignal = combineSignals(signal, timeoutSignal);
+        const combined = combineSignalsWithCleanup(signal, timeoutSignal);
+        attemptSignal = combined.signal;
+        attemptCleanup = combined.cleanup;
 
         const response = await fetchWithSignals(
           `${baseUrl}${pathname}`,
@@ -468,6 +490,7 @@ export function createHttpClient({
         );
 
         if ((response.status === 429 || response.status >= 500) && attempt < effectiveRetries) {
+          attemptCleanup();
           const retryAfter = response.headers?.get?.('Retry-After');
           const waitTime = retryAfterDelay(retryAfter) ?? exponentialRetryDelay(attempt);
           try {
@@ -515,6 +538,10 @@ export function createHttpClient({
         }
 
         if (raw) return response;
+        if (response.status === 204 || response.status === 205) {
+          attemptCleanup();
+          return {};
+        }
         const contentType = response.headers.get('content-type') || '';
         const mimeType = contentType.split(';')[0].trim().toLowerCase();
         if (mimeType === 'application/json' || mimeType.endsWith('+json')) {
@@ -548,6 +575,7 @@ export function createHttpClient({
           timeoutSignal,
           timeoutMs: effectiveTimeoutMs,
         });
+        const isUpstreamHttpError = lastError instanceof HttpError && lastError.code === 'UPSTREAM_API_ERROR';
         const rawCode = getErrorCode(lastError) ?? getErrorCauseCode(lastError);
         const errName = getErrorName(lastError);
         if (
@@ -573,19 +601,21 @@ export function createHttpClient({
         const errStatus = getErrorStatus(lastError);
         const isRetryableNetworkError = Boolean(networkCode && RETRYABLE_NETWORK_CODES.has(networkCode));
         const isRetryableTimeout = errStatus === 408 && idempotent;
-        const isNonRetryableHttpError =
-          errStatus !== undefined &&
-          errStatus >= 400 &&
-          errStatus < 500 &&
-          errStatus !== 429 &&
-          !isRetryableTimeout;
-        if (isNonRetryableHttpError && !isRetryableNetworkError) throw lastError;
+        const isRetryableUpstreamHttp =
+          isUpstreamHttpError && (errStatus === 429 || (errStatus !== undefined && errStatus >= 500));
+        if (!isRetryableUpstreamHttp && !isRetryableNetworkError && !isRetryableTimeout) {
+          throw lastError;
+        }
         if (attempt < effectiveRetries) {
           scheduledRetryDelay = exponentialRetryDelay(attempt);
           const errorMessage = sanitizeLogText(getErrorMessageText(lastError));
           logger.warn(
             `Request failed for ${pathname}, will retry after ${scheduledRetryDelay}ms: ${errorMessage}`,
           );
+        }
+      } finally {
+        if (!raw) {
+          attemptCleanup();
         }
       }
     }

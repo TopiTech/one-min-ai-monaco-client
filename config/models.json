@@ -1348,24 +1348,36 @@
         "id": "black-forest-labs/flux-schnell",
         "label": "FLUX.1 Schnell",
         "provider": "Black Forest Labs",
+        "meta": {
+          "mode": "TEXT_TO_IMAGE"
+        },
         "tags": ["image", "fast"]
       },
       {
         "id": "dall-e-3",
         "label": "DALL-E 3",
         "provider": "OpenAI",
+        "meta": {
+          "mode": "TEXT_TO_IMAGE"
+        },
         "tags": ["image", "flagship"]
       },
       {
         "id": "gpt-image-1",
         "label": "GPT Image 1",
         "provider": "OpenAI",
+        "meta": {
+          "mode": "TEXT_TO_IMAGE"
+        },
         "tags": ["image", "flagship"]
       },
       {
         "id": "stable-diffusion-image",
         "label": "Stable Diffusion Image Edit",
         "provider": "Stability",
+        "meta": {
+          "mode": "IMAGE_TO_IMAGE"
+        },
         "tags": ["image", "editor"]
       }
     ],

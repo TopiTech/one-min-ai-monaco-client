@@ -25,13 +25,6 @@ const DIRECT_TEXT_CANDIDATES = [
   (data) => data?.message,
 ];
 
-const STRUCTURED_TEXT_CANDIDATES = [
-  (data) => data?.aiRecord?.aiRecordDetail?.resultObject,
-  (data) => data?.aiRecord?.output,
-  (data) => data?.aiRecord?.resultObject,
-  (data) => data?.resultObject,
-];
-
 function isEmptyPlainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
 }
@@ -114,11 +107,6 @@ export function findTextCandidate(data, seen = new WeakSet()) {
   }
 
   for (const getter of DIRECT_TEXT_CANDIDATES) {
-    const text = normalizeTextValue(getter(data), seen);
-    if (text) return text;
-  }
-
-  for (const getter of STRUCTURED_TEXT_CANDIDATES) {
     const text = normalizeTextValue(getter(data), seen);
     if (text) return text;
   }

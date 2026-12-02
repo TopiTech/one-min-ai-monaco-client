@@ -166,6 +166,12 @@
   border-left: 2px solid var(--warn);
 }
 
+.agent-step.warn .agent-step-card {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  border-left: 2px solid var(--warn);
+}
+
 .agent-step.error .agent-step-card {
   border-left: 2px solid var(--danger);
   background: var(--danger-bg);
@@ -234,6 +240,10 @@
 }
 
 .agent-step.approval .agent-step-icon {
+  color: var(--warn-text);
+}
+
+.agent-step.warn .agent-step-icon {
   color: var(--warn-text);
 }
 

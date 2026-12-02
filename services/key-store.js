@@ -177,7 +177,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     /** @type {Record<string, string>} */
-    const clean = {};
+    const clean = Object.create(null);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       for (const provider of SUPPORTED_PROVIDERS) {
         const val = parsed[provider];
@@ -265,7 +265,7 @@ function getEnvApiKey(providerId) {
  */
 export function getApiKey(providerId = '1min') {
   const stored = loadStoredKeysSync();
-  if (stored[providerId]) {
+  if (stored && Object.hasOwn(stored, providerId) && stored[providerId]) {
     return stored[providerId];
   }
   return getEnvApiKey(providerId);
@@ -278,7 +278,7 @@ export function getApiKey(providerId = '1min') {
  */
 export function getApiKeySource(providerId = '1min') {
   const stored = loadStoredKeysSync();
-  if (stored[providerId]) return 'ui';
+  if (stored && Object.hasOwn(stored, providerId) && stored[providerId]) return 'ui';
   if (getEnvApiKey(providerId)) return 'env';
   return 'none';
 }

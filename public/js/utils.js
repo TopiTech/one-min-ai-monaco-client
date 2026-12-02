@@ -17,6 +17,8 @@ const STEP_ICON_LABEL_KEYS = {
   result: 'icon_result',
   error: 'icon_error',
   approval: 'icon_approval_req',
+  user: 'icon_user',
+  warn: 'icon_warn',
 };
 
 const STEP_ICON_MAP = {
@@ -42,7 +44,78 @@ const STEP_ICON_MAP = {
     paths:
       'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4m0 4h.01',
   },
+  user: {
+    viewBox: '0 0 24 24',
+    paths: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  },
+  warn: {
+    viewBox: '0 0 24 24',
+    paths:
+      'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4m0 4h.01',
+  },
 };
+
+const MARKDOWN_PURIFY_CONFIG = {
+  ALLOWED_TAGS: [
+    'a',
+    'b',
+    'blockquote',
+    'br',
+    'code',
+    'del',
+    'details',
+    'em',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'hr',
+    'i',
+    'img',
+    'ins',
+    'kbd',
+    'li',
+    'ol',
+    'p',
+    'pre',
+    's',
+    'strong',
+    'sub',
+    'summary',
+    'sup',
+    'table',
+    'tbody',
+    'td',
+    'th',
+    'thead',
+    'tr',
+    'ul',
+  ],
+  ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'src', 'alt', 'class', 'colspan', 'rowspan', 'align'],
+  ALLOW_DATA_ATTR: false,
+};
+
+const registeredPurifyHooks = new WeakSet();
+
+function ensureDomPurifyHook(purify) {
+  if (!purify || typeof purify.addHook !== 'function' || registeredPurifyHooks.has(purify)) return;
+  registeredPurifyHooks.add(purify);
+  purify.addHook('afterSanitizeAttributes', (node) => {
+    if (!node || !node.tagName) return;
+    const tag = node.tagName.toUpperCase();
+    if (tag === 'A' && node.hasAttribute('href')) {
+      node.setAttribute('target', '_blank');
+      node.setAttribute('rel', 'noopener noreferrer');
+    } else if (tag === 'IMG' && node.hasAttribute('src')) {
+      const src = node.getAttribute('src') || '';
+      if (!/^(?:\/api\/assets\/proxy|data:image\/|blob:)/i.test(src)) {
+        node.removeAttribute('src');
+      }
+    }
+  });
+}
 
 /**
  * HTML-escape a value for safe innerHTML insertion. Non-string inputs
@@ -79,11 +152,13 @@ export function renderMarkdownSafely(element, markdown) {
     element.textContent = markdown;
     return;
   }
+  ensureDomPurifyHook(window.DOMPurify);
   element.innerHTML = window.DOMPurify.sanitize(
     window.marked.parse(markdown, {
       gfm: true,
       breaks: false,
     }),
+    MARKDOWN_PURIFY_CONFIG,
   );
 }
 
@@ -169,15 +244,26 @@ export function cleanOutsideStructuralTags(text, cleanFn) {
   if (typeof text !== 'string' || typeof cleanFn !== 'function') return text;
   const pattern = /<(call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/\1>/g;
   const matches = [...text.matchAll(pattern)];
-  if (matches.length === 0) return cleanFn(text);
+  if (matches.length === 0) {
+    return cleanFn(text, { isFirst: true, isLast: true, followedByStructuralTag: false });
+  }
   let out = '';
   let cursor = 0;
-  for (const m of matches) {
-    out += cleanFn(text.slice(cursor, m.index));
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    out += cleanFn(text.slice(cursor, m.index), {
+      isFirst: i === 0,
+      isLast: false,
+      followedByStructuralTag: true,
+    });
     out += m[0]; // structural tag content is preserved verbatim
     cursor = m.index + m[0].length;
   }
-  out += cleanFn(text.slice(cursor));
+  out += cleanFn(text.slice(cursor), {
+    isFirst: false,
+    isLast: true,
+    followedByStructuralTag: false,
+  });
   return out;
 }
 
@@ -204,16 +290,21 @@ function stripCrawlStatusLines(cleaned) {
 export function stripSearchArtifacts(text) {
   if (typeof text !== 'string') return '';
 
-  const cleanSegment = (segment) => {
+  const preambleRegex =
+    /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i;
+
+  const cleanSegment = (segment, { isFirst = true, isLast = true, followedByStructuralTag = false } = {}) => {
     let cleaned = segment;
 
-    // 1. Remove trailing sources / references / citations blocks
-    cleaned = cleaned.replace(
-      /\n+(?:(?:Web\s+)?Sources?|(?:Web\s+)?References?|Citations?|External\s+[Ll]inks?|Web\s+Search\s+Sources?):\s*\n+[\s\S]*$/i,
-      '',
-    );
-    cleaned = cleaned.replace(/\n+(?:\[\d+\]:?\s*https?:\/\/[^\s\n]+[\s\S]*)$/i, '');
-    cleaned = cleaned.replace(/\n+(?:\[\^\d+\]:?[\s\S]*)$/i, '');
+    // 1. Remove trailing sources / references / citations blocks (final segment only)
+    if (isLast) {
+      cleaned = cleaned.replace(
+        /\n+(?:(?:Web\s+)?Sources?|(?:Web\s+)?References?|Citations?|External\s+[Ll]inks?|Web\s+Search\s+Sources?):\s*\n+[\s\S]*$/i,
+        '',
+      );
+      cleaned = cleaned.replace(/\n+(?:\[\d+\]:?\s*https?:\/\/[^\s\n]+[\s\S]*)$/i, '');
+      cleaned = cleaned.replace(/\n+(?:\[\^\d+\]:?[\s\S]*)$/i, '');
+    }
 
     // 2. Remove crawl / browsing / search status lines (URL-anchored)
     cleaned = stripCrawlStatusLines(cleaned);
@@ -224,13 +315,11 @@ export function stripSearchArtifacts(text) {
     );
     if (markerMatch && typeof markerMatch.index === 'number' && markerMatch.index > 0) {
       const prefix = cleaned.slice(0, markerMatch.index);
-      if (
-        /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i.test(
-          prefix,
-        )
-      ) {
+      if (preambleRegex.test(prefix)) {
         cleaned = cleaned.slice(markerMatch.index);
       }
+    } else if (!markerMatch && isFirst && followedByStructuralTag && preambleRegex.test(cleaned)) {
+      cleaned = '';
     }
 
     return cleaned;
@@ -614,6 +703,23 @@ export function parseXMLTags(text) {
 
   let toolCall = null;
 
+  const findOutsideCdata = (haystackLower, targetLower, fromIdx = 0) => {
+    let pos = fromIdx;
+    while (pos < haystackLower.length) {
+      const matchIdx = haystackLower.indexOf(targetLower, pos);
+      if (matchIdx === -1) return -1;
+      const cdataIdx = haystackLower.indexOf('<![cdata[', pos);
+      if (cdataIdx !== -1 && cdataIdx < matchIdx) {
+        const cdataEnd = haystackLower.indexOf(']]>', cdataIdx + 9);
+        if (cdataEnd === -1) return -1;
+        pos = cdataEnd + 3;
+        continue;
+      }
+      return matchIdx;
+    }
+    return -1;
+  };
+
   // Custom simple parsing to prevent ReDoS on huge unclosed tags
   const lowerText = normalizedText.toLowerCase();
   const findTag = (tagStr) => {
@@ -621,7 +727,7 @@ export function parseXMLTags(text) {
     let searchFrom = 0;
     let startIdx = -1;
     while (searchFrom < lowerText.length) {
-      const idx = lowerText.indexOf(prefix, searchFrom);
+      const idx = findOutsideCdata(lowerText, prefix, searchFrom);
       if (idx === -1) return null;
       const boundaryChar = lowerText[idx + prefix.length];
       if (boundaryChar && /[\s>/]/.test(boundaryChar)) {
@@ -645,9 +751,9 @@ export function parseXMLTags(text) {
     const tagParts = startTagContent.split(/\s+/);
     const actualTag = tagParts[0];
 
-    // Find the close tag
+    // Find the close tag (skipping <![CDATA[...]]> spans)
     const closeTag = `</${actualTag.toLowerCase()}>`;
-    let closeIdx = lowerText.indexOf(closeTag, endOfStartIdx);
+    let closeIdx = findOutsideCdata(lowerText, closeTag, endOfStartIdx + 1);
     if (closeIdx === -1) {
       // Fallback: till the next <tag> or end of string
       const nextTagMatch = lowerText
@@ -764,34 +870,37 @@ export function parseXMLTags(text) {
     let nameMatch = toolMatch.startTagContent.match(/name\s*=\s*["']?([\w-]+)["']?/i);
     const toolName = nameMatch ? nameMatch[1] : '';
 
-    const paramStartRegex = /<parameter\s+name\s*=\s*["']?([\w-]+)["']?\s*(?:[^>]*?)?>/gi;
-    let match;
+    const lowerInner = innerText.toLowerCase();
     const matches = [];
-
-    while ((match = paramStartRegex.exec(innerText)) !== null) {
-      matches.push({
-        name: match[1],
-        startIndex: match.index,
-        contentStart: match.index + match[0].length,
-      });
+    let cursor = 0;
+    while (cursor < innerText.length) {
+      const paramStart = findOutsideCdata(lowerInner, '<parameter', cursor);
+      if (paramStart === -1) break;
+      const tagClose = innerText.indexOf('>', paramStart);
+      if (tagClose === -1) break;
+      const openTag = innerText.slice(paramStart, tagClose + 1);
+      const nameAttr = openTag.match(/^<parameter\s+name\s*=\s*["']?([\w-]+)["']?\s*(?:[^>]*?)?>$/i);
+      if (nameAttr) {
+        matches.push({
+          name: nameAttr[1],
+          startIndex: paramStart,
+          contentStart: tagClose + 1,
+        });
+      }
+      cursor = tagClose + 1;
     }
 
     for (let i = 0; i < matches.length; i++) {
       const current = matches[i];
       const next = matches[i + 1];
-      const endTagRegex = /<\/parameter>/i;
-
-      const searchSpace = next
-        ? innerText.substring(current.contentStart, next.startIndex)
-        : innerText.substring(current.contentStart);
-
-      const endMatch = searchSpace.match(endTagRegex);
-      let rawVal;
-      if (endMatch) {
-        rawVal = searchSpace.substring(0, endMatch.index);
-      } else {
-        rawVal = searchSpace;
-      }
+      const endTagIdx = findOutsideCdata(lowerInner, '</parameter>', current.contentStart);
+      const endBound =
+        endTagIdx !== -1 && (!next || endTagIdx < next.startIndex)
+          ? endTagIdx
+          : next
+            ? next.startIndex
+            : innerText.length;
+      const rawVal = innerText.substring(current.contentStart, endBound);
       params[current.name] = unwrapCdataOrUnescape(rawVal);
     }
     if (toolName) {

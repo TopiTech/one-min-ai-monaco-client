@@ -81,6 +81,16 @@ describe('stripSearchArtifacts preserves structural tool payloads', () => {
     expect(stripSearchArtifactsBackend(stripped)).not.toContain('Fetching');
   });
 
+  test('strips search results preamble before <call_tool> without corrupting trailing thought blocks', () => {
+    const withPreamble =
+      'Web Search results:\n1. Example\n\n<call_tool name="read_file"><parameter name="path">a.js</parameter></call_tool>';
+    for (const strip of [stripSearchArtifacts, stripSearchArtifactsBackend]) {
+      expect(strip(withPreamble)).toBe(
+        '<call_tool name="read_file"><parameter name="path">a.js</parameter></call_tool>',
+      );
+    }
+  });
+
   test('backend cleanOutsideStructuralTags leaves tag content untouched', () => {
     const input =
       'noise before\n<finish>keep  this</finish>noise after\n\nReferences:\n[1] https://example.com';

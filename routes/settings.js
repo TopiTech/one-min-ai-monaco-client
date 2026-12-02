@@ -13,9 +13,17 @@ import {
 import { HttpError } from '../utils/errors.js';
 import { fetchWithTimeout } from '../utils/http-client.js';
 import logger from '../utils/logger.js';
-import { bindRequestAbortSignal } from './ai/utils.js';
+import { bindRequestAbortSignal, handleAbortedOrNext } from './ai/utils.js';
 
 const router = express.Router();
+/** @type {Map<string, number>} */
+const providerMutationGen = new Map();
+
+function bumpProviderMutationGen(provider) {
+  const next = (providerMutationGen.get(provider) || 0) + 1;
+  providerMutationGen.set(provider, next);
+  return next;
+}
 
 const saveKeySchema = z.object({
   provider: z.enum(['1min', '1forall'], {
@@ -90,6 +98,7 @@ router.post('/keys', async (req, res, next) => {
     }
     const { provider, apiKey, verify } = parsed.data;
     const normalizedKey = validateApiKeyInput(apiKey);
+    const genAtStart = bumpProviderMutationGen(provider);
 
     let verification = { verified: false, skipped: !verify };
     if (verify) {
@@ -97,7 +106,7 @@ router.post('/keys', async (req, res, next) => {
         const result = await verifyProviderApiKey(provider, normalizedKey, controller.signal);
         verification = { verified: result.verified, skipped: false };
       } catch (err) {
-        if (controller.signal.aborted || err?.status === 499) {
+        if (controller.signal.aborted || err?.status === 499 || err?.name === 'AbortError') {
           return;
         }
         if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
@@ -112,6 +121,11 @@ router.post('/keys', async (req, res, next) => {
     }
 
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
+    if (providerMutationGen.get(provider) !== genAtStart) {
+      return res.status(409).json({
+        error: 'API key change was superseded by a newer update or deletion.',
+      });
+    }
 
     const status = await setApiKey(provider, normalizedKey);
     logger.info('API key updated via settings UI', { provider, verified: verification.verified });
@@ -124,14 +138,14 @@ router.post('/keys', async (req, res, next) => {
       });
     });
 
+    if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
     res.json({
       ok: true,
       provider: status,
       verification,
     });
   } catch (err) {
-    if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
   }
@@ -143,6 +157,7 @@ router.delete('/keys/:provider', async (req, res, next) => {
     if (provider !== '1min' && provider !== '1forall') {
       return res.status(400).json({ error: 'provider must be "1min" or "1forall"' });
     }
+    bumpProviderMutationGen(provider);
     const status = await deleteApiKey(provider);
     logger.info('UI-stored API key removed', { provider });
 

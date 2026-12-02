@@ -44,11 +44,15 @@ import { optionalNumberInput } from './ai/utils.js';
 
 const router = express.Router();
 
-const workspaceSelectSchema = z.object({ dir: z.string().min(1, 'dir is required') });
-const listSchema = z.object({ dir: z.string().optional() });
+const workspaceSelectSchema = z.object({
+  dir: z.string().min(1, 'dir is required').max(4096, 'dir is too long'),
+});
+const listSchema = z.object({
+  dir: z.string().max(4096, 'dir is too long').optional(),
+});
 const readSchema = z
   .object({
-    path: z.string().min(1, 'path is required'),
+    path: z.string().min(1, 'path is required').max(4096, 'path is too long'),
     startLine: optionalNumberInput(z.number().int().min(1).optional()),
     endLine: optionalNumberInput(z.number().int().min(1).optional()),
   })
@@ -226,11 +230,11 @@ router.post('/workspace/select', async (req, res, next) => {
     const { dir } = result.data;
 
     const resolvedDir = validatePath(dir);
-    await resolveValidatedFsDirectory(resolvedDir, true);
+    const realDir = await resolveValidatedFsDirectory(resolvedDir, true);
 
     res.json({
       ok: true,
-      dir: resolvedDir,
+      dir: realDir,
       isDirectory: true,
     });
   } catch (err) {
@@ -257,7 +261,7 @@ router.get('/list', async (req, res, next) => {
     const maxListEntries = serverConfig.fsMaxListEntries;
     try {
       while ((entry = await dir.read()) !== null) {
-        const fullPath = path.join(dirPath, entry.name);
+        const fullPath = path.join(realDirPath, entry.name);
         if (isProtectedPathForListing(fullPath)) {
           continue;
         }
@@ -270,7 +274,7 @@ router.get('/list', async (req, res, next) => {
           // Peek ahead for any non-protected entry to determine if truncation occurred.
           let peeked;
           while ((peeked = await dir.read()) !== null) {
-            const peekPath = path.join(dirPath, peeked.name);
+            const peekPath = path.join(realDirPath, peeked.name);
             if (!isProtectedPathForListing(peekPath)) {
               truncated = true;
               break;
@@ -289,7 +293,7 @@ router.get('/list', async (req, res, next) => {
       return a.name.localeCompare(b.name);
     });
 
-    res.json({ dir: dirPath, items, truncated });
+    res.json({ dir: realDirPath, items, truncated });
   } catch (err) {
     next(err);
   }
@@ -312,8 +316,8 @@ router.get('/read', async (req, res, next) => {
     assertNotProtectedPath(realPath);
 
     const stat = await fs.stat(realPath);
-    if (stat.isDirectory()) {
-      return res.status(400).json({ error: 'Specified path is a directory' });
+    if (!stat.isFile()) {
+      return res.status(400).json({ error: 'Specified path is not a regular file' });
     }
     if (stat.size > serverConfig.maxFileReadSize) {
       return res.status(413).json({
@@ -425,38 +429,58 @@ router.post('/create', async (req, res, next) => {
  * This prevents accidentally deleting protected files when a parent
  * directory is removed with recursive: true.
  */
-async function assertNoProtectedChildren(dirPath, maxDepth = 20) {
+async function assertNoProtectedChildren(
+  dirPath,
+  maxDepth = 20,
+  signal = null,
+  deadlineMs = Date.now() + 15_000,
+) {
+  if (signal?.aborted) throw new BadRequestError('Directory inspection aborted');
+  if (Date.now() > deadlineMs) throw new BadRequestError('Directory inspection timed out');
   if (maxDepth <= 0) throw new BadRequestError('Directory is too deep to validate');
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
   for (const entry of entries) {
+    if (signal?.aborted) throw new BadRequestError('Directory inspection aborted');
+    if (Date.now() > deadlineMs) throw new BadRequestError('Directory inspection timed out');
     const fullPath = path.join(dirPath, entry.name);
     assertNotWriteProtectedPath(fullPath);
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
-      await assertNoProtectedChildren(fullPath, maxDepth - 1);
+      await assertNoProtectedChildren(fullPath, maxDepth - 1, signal, deadlineMs);
     }
   }
 }
 
-async function countDirectoryEntries(
+async function inspectDirectoryForDelete(
   dirPath,
   maxDepth = 20,
   limit = serverConfig.fsMaxDeleteEntries,
-  state = { count: 0 },
+  state = { count: 0, limitExceeded: false },
+  signal = null,
+  deadlineMs = Date.now() + 15_000,
 ) {
-  if (maxDepth <= 0) {
-    state.count = limit + 1;
-    return state.count;
-  }
+  if (signal?.aborted) throw new BadRequestError('Directory inspection aborted');
+  if (Date.now() > deadlineMs) throw new BadRequestError('Directory inspection timed out');
+  if (maxDepth <= 0) throw new BadRequestError('Directory is too deep to validate');
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  const hardScanCap = Math.max(limit, 500);
   for (const entry of entries) {
+    if (signal?.aborted) throw new BadRequestError('Directory inspection aborted');
+    if (Date.now() > deadlineMs) throw new BadRequestError('Directory inspection timed out');
+    const fullPath = path.join(dirPath, entry.name);
+    assertNotWriteProtectedPath(fullPath);
     state.count++;
-    if (state.count > limit) return state.count;
+    if (state.count > limit) {
+      state.limitExceeded = true;
+    }
+    if (state.count > hardScanCap) {
+      return state;
+    }
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
-      await countDirectoryEntries(path.join(dirPath, entry.name), maxDepth - 1, limit, state);
-      if (state.count > limit) return state.count;
+      await inspectDirectoryForDelete(fullPath, maxDepth - 1, limit, state, signal, deadlineMs);
+      if (state.count > hardScanCap) return state;
     }
   }
-  return state.count;
+  return state;
 }
 
 /**
@@ -489,13 +513,12 @@ router.post('/delete', async (req, res, next) => {
 
     const stat = await fs.stat(realPath);
     if (stat.isDirectory()) {
-      // Recursively verify no protected paths exist within before deleting
-      await assertNoProtectedChildren(realPath);
+      // Recursively verify no protected paths exist within while enforcing entry limit
       const maxDeleteEntries = serverConfig.fsMaxDeleteEntries;
-      const entryCount = await countDirectoryEntries(realPath, 20, maxDeleteEntries);
-      if (entryCount > maxDeleteEntries) {
+      const inspection = await inspectDirectoryForDelete(realPath, 20, maxDeleteEntries);
+      if (inspection.limitExceeded || inspection.count > maxDeleteEntries) {
         return res.status(413).json({
-          error: `Directory contains ${entryCount} entries, exceeding the safety limit of ${maxDeleteEntries}. Delete subdirectories individually.`,
+          error: `Directory contains more than ${maxDeleteEntries} entries, exceeding the safety limit of ${maxDeleteEntries}. Delete subdirectories individually.`,
         });
       }
       await fs.rm(realPath, { recursive: true });

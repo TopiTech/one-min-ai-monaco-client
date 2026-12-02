@@ -31,9 +31,9 @@ const CANONICAL_TARGETS = Object.freeze({
   prompt: ['prompt'],
   imageUrl: ['imageUrl', 'image_url', 'image'],
   maskUrl: ['maskUrl', 'mask'],
-  num_outputs: ['n', 'num_outputs', 'num_images'],
-  aspect_ratio: ['aspect_ratio'],
-  size: ['size', 'imageSize'],
+  num_outputs: ['n', 'num_outputs', 'num_images', 'samples'],
+  aspect_ratio: ['aspect_ratio', 'aspectRatio'],
+  size: ['size'],
   quality: ['quality'],
   background: ['background'],
   output_format: ['output_format', 'format'],
@@ -52,7 +52,7 @@ const CANONICAL_TARGETS = Object.freeze({
  */
 const REQUIRED_PARAM_DEFAULTS = Object.freeze({
   size: '1024x1024',
-  imageSize: '1024x1024',
+  imageSize: '1K',
   width: 1024,
   height: 1024,
   n: 1,
@@ -66,6 +66,13 @@ const REQUIRED_PARAM_DEFAULTS = Object.freeze({
   output_format: 'png',
   format: 'png',
   style_type: 'AUTO',
+  taskType: 'recraftv3',
+});
+
+const MODEL_REQUIRED_PARAM_DEFAULTS = Object.freeze({
+  'IMAGE_EXTENDER:ideogram-3': Object.freeze({ resolution: '1024x1024' }),
+  'IMAGE_GENERATOR:dzine': Object.freeze({ quality: 'STANDARD', output_format: 'webp' }),
+  'IMAGE_VARIATOR:dzine': Object.freeze({ quality: 'STANDARD' }),
 });
 
 const ASPECT_RATIO_SIZES = Object.freeze({
@@ -146,8 +153,9 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
     // size-like parameters instead of rejecting the request.
     if (canonicalKey === 'num_outputs') continue;
     if (canonicalKey === 'aspect_ratio') {
-      const sizeKey = ['size', 'imageSize'].find((key) => byKey.has(key));
-      if (sizeKey && !isProvided(values[sizeKey])) values[sizeKey] = aspectRatioToSize(String(rawValue));
+      if (byKey.has('size') && !isProvided(values.size)) {
+        values.size = aspectRatioToSize(String(rawValue));
+      }
       continue;
     }
     if (canonicalKey === 'prompt') {
@@ -175,11 +183,16 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
     values[key] = rawValue;
   }
 
+  const modelDefaults = MODEL_REQUIRED_PARAM_DEFAULTS[`${feature}:${model}`] || {};
   for (const descriptor of descriptors) {
     if (!descriptor.required) continue;
     if (isProvided(values[descriptor.key])) continue;
     if (typeof descriptor.default !== 'undefined') {
       values[descriptor.key] = descriptor.default;
+      continue;
+    }
+    if (descriptor.key in modelDefaults) {
+      values[descriptor.key] = modelDefaults[descriptor.key];
       continue;
     }
     if (descriptor.key in REQUIRED_PARAM_DEFAULTS) {

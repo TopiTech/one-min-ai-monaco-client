@@ -227,6 +227,30 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(syncSpecsSrc).toMatch(
         /try\s*\{[\s\S]*await fs\.writeFile\(tmpOutPath[\s\S]*await fs\.rename\(tmpOutPath,\s*OUT_PATH\)[\s\S]*\}\s*finally\s*\{[\s\S]*unlink\(tmpOutPath\)/,
       );
+      expect(androidBuildSrc).toContain('process.argv.slice(2)');
+    });
+
+    test('Unit 6 Android hardening: loopback CSRF headers, back history guard, scoped FileProvider paths, MediaStore cleanup, and share TTL pruning', async () => {
+      const [mainActivity, filePathsXml] = await Promise.all([
+        fs.readFile(
+          new URL('../android/app/src/main/java/com/topitech/oneminai/MainActivity.java', import.meta.url),
+          'utf8',
+        ),
+        fs.readFile(new URL('../android/app/src/main/res/xml/file_paths.xml', import.meta.url), 'utf8'),
+      ]);
+
+      expect(mainActivity).toContain('conn.setRequestProperty("Referer", BFF_ROOT_URL)');
+      expect(mainActivity).toContain('conn.setRequestProperty("Sec-Fetch-Site", "same-origin")');
+      expect(mainActivity).toContain('clearedLoaderHistory.compareAndSet(false, true)');
+      expect(mainActivity).toContain('webView.clearHistory()');
+      expect(mainActivity).toContain('canGoBackToTrustedBff(webView)');
+      expect(mainActivity).toContain('shareIntent.setClipData(ClipData.newRawUri("", contentUri))');
+      expect(mainActivity).toContain('chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)');
+      expect(mainActivity).toContain('pruneExpiredSharedDirs(shareDir)');
+      expect(mainActivity).toContain('catch (Exception e)');
+      expect(filePathsXml).toContain('path="shared/"');
+      expect(filePathsXml).not.toContain('<external-path');
+      expect(filePathsXml).not.toContain('path="."');
     });
   });
 });

@@ -615,4 +615,123 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
     registerOneForAllModelLimits([{ id: 'null-min-model', min_max_tokens: null, default_max_tokens: null }]);
     expect(resolveOneForAllMaxTokens({ requestedMaxTokens: 0.5, model: 'null-min-model' })).toBe(1);
   });
+
+  test('Unit 3 regressions: owned URL checks, octet-stream magic sniffing, ratio matching, non-sync image routing, and video negativePrompt', async () => {
+    const { isOneForAllOwnedUrl, downloadImageForUpload, pickOneForAllSize } =
+      await import('../providers/one-for-all/images.js');
+
+    expect(isOneForAllOwnedUrl('https://voicegen-storage.s3.amazonaws.com/img.png')).toBe(true);
+    expect(isOneForAllOwnedUrl('http://voicegen-storage.s3.amazonaws.com/img.png')).toBe(false);
+    expect(isOneForAllOwnedUrl('https://voicegen-storage.s3.amazonaws.com:8443/img.png')).toBe(false);
+
+    // application/octet-stream with valid PNG magic bytes succeeds
+    const pngMagic = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    globalThis.fetch = jest.fn(
+      async () =>
+        new Response(pngMagic, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    );
+    const pngBlob = await downloadImageForUpload('https://voicegen-storage.s3.amazonaws.com/raw.bin');
+    expect(pngBlob.type).toBe('image/png');
+
+    // application/octet-stream with invalid binary payload rejects with 415
+    globalThis.fetch = jest.fn(
+      async () =>
+        new Response(Buffer.from('not-an-image'), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    );
+    await expect(
+      downloadImageForUpload('https://voicegen-storage.s3.amazonaws.com/bad.bin'),
+    ).rejects.toMatchObject({ status: 415, code: 'INVALID_IMAGE_TYPE' });
+
+    // pickOneForAllSize matches item.ratio and sync endpoint translates matched ratio to OpenAI pixels
+    const ratioCodeEntry = {
+      meta: {
+        sizes: [
+          { code: 'square_1_1', ratio: '1:1', default: true, enabled: true },
+          { code: 'landscape_16_9', ratio: '16:9', enabled: true },
+        ],
+        additionalFields: [
+          { code: 'mask_image', name: 'Mask', type: 'IMAGE', required: false, enabled: true },
+          { code: 'steps', name: 'Steps', type: 'INTEGER', min: 1, max: 50, enabled: true },
+        ],
+      },
+    };
+    expect(pickOneForAllSize(ratioCodeEntry, { aspectRatio: '16:9' })).toBe('landscape_16_9');
+
+    const captured = [];
+    globalThis.fetch = jest.fn(async (url, opts) => {
+      const u = String(url);
+      if (u.endsWith('/v1/images/generations')) {
+        captured.push({ url: u, body: JSON.parse(opts.body) });
+        return new Response(
+          JSON.stringify({ data: [{ url: 'https://voicegen-storage.s3.amazonaws.com/sync.png' }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.endsWith('/v1/external/image/upload/')) {
+        captured.push({ url: u });
+        return new Response(
+          JSON.stringify({
+            uploaded_image_url: 'https://voicegen-storage.s3.amazonaws.com/uploaded-mask.png',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.endsWith('/v1/external/image/text-to-image/')) {
+        captured.push({ url: u, body: JSON.parse(opts.body) });
+        return new Response(JSON.stringify({ code_ref: 'img-async-1', status: 'pending' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (u.endsWith('/v1/external/video/convert-to-video/')) {
+        captured.push({ url: u, body: JSON.parse(opts.body) });
+        return new Response(JSON.stringify({ code_ref: 'vid-1', status: 'pending' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    await oneForAllProvider.generateImage({
+      prompt: 'sync landscape',
+      model: 'flux-ratio',
+      entry: ratioCodeEntry,
+      aspect_ratio: '16:9',
+    });
+    expect(captured[0].body.size).toBe('1792x1024');
+
+    // Non-sync canonical param / extra image upload routes to native async endpoint and uploads extra IMAGE field
+    const asyncRes = await oneForAllProvider.generateImage({
+      prompt: 'masked scene',
+      model: 'flux-ratio',
+      entry: ratioCodeEntry,
+      params: { steps: 25 },
+      extra: {
+        mask_image:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      },
+    });
+    expect(asyncRes.jobId).toBe('img-async-1');
+    expect(captured.some((c) => c.url.endsWith('/v1/external/image/upload/'))).toBe(true);
+    const nativeBody = captured.find((c) => c.url.endsWith('/v1/external/image/text-to-image/')).body;
+    expect(nativeBody.additional_fields).toMatchObject({
+      steps: 25,
+      mask_image: 'https://voicegen-storage.s3.amazonaws.com/uploaded-mask.png',
+    });
+
+    await oneForAllProvider.generateVideo({
+      prompt: 'ocean storm',
+      model: 'kling-v2',
+      negativePrompt: 'blurry, lowres',
+    });
+    const videoBody = captured.find((c) => c.url.endsWith('/v1/external/video/convert-to-video/')).body;
+    expect(videoBody.additional_fields).toEqual({ negative_prompt: 'blurry, lowres' });
+  });
 });

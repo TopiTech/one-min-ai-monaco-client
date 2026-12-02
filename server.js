@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { serverConfig, isAndroidPlatform } from './config/server.js';
-import { DATA_DIR, TMP_DIR, migrateLegacyDataSync } from './config/paths.js';
+import { DATA_DIR, migrateLegacyDataSync, resolveCodeRunTmpDir } from './config/paths.js';
 import logger, { initLogger, sanitizeUrlForLogging } from './utils/logger.js';
 import { validateBufferMimeType, getExtensionFromMimeType } from './utils/mime-guard.js';
 import { readHeadBytes } from './utils/fs-utils.js';
@@ -25,9 +25,15 @@ import { assetProxyHandler } from './services/asset-proxy.js';
 import { upload, mapMulterError, UPLOAD_TMP_DIR } from './middlewares/upload.js';
 import { startupCleanup, startPeriodicCleanup } from './services/tmp-cleanup.js';
 import { killAllActiveProcesses } from './services/command-runner.js';
-import { HttpError, ForbiddenError, BadRequestError, shouldExposeErrorText } from './utils/errors.js';
+import {
+  HttpError,
+  ForbiddenError,
+  BadRequestError,
+  isLocalRequest,
+  shouldExposeErrorText,
+} from './utils/errors.js';
 import aiRoutes from './routes/ai/index.js';
-import { bindRequestAbortSignal } from './routes/ai/utils.js';
+import { bindRequestAbortSignal, handleAbortedOrNext } from './routes/ai/utils.js';
 import fsRoutes from './routes/fs.js';
 import agentRoutes, { flushPendingWriters, initAgentState, killAllSearchProcesses } from './routes/agent.js';
 import agentChatRoutes from './routes/agent-chat.js';
@@ -46,7 +52,7 @@ export function shouldExposeDetails(req) {
     process.env.EXPOSE_ERROR_DETAILS !== undefined
       ? String(process.env.EXPOSE_ERROR_DETAILS).toLowerCase() === 'true'
       : isDev;
-  const isLocalHost = isDev || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req?.get?.('host') || '');
+  const isLocalHost = isDev || isLocalRequest(req);
   return dynamicExposeErrorDetails && isLocalHost;
 }
 
@@ -75,9 +81,6 @@ function buildRateLimit(overrides = {}) {
     ...overrides,
   });
 }
-
-const autocompleteRateLimit = buildRateLimit({ max: serverConfig.rateLimitAutocompleteMax });
-const aiChatRateLimit = buildRateLimit({ max: serverConfig.rateLimitChatMax });
 
 function normalizePayloadError(err) {
   if (!err || !err.payload) return null;
@@ -266,9 +269,11 @@ async function handleAssetUpload(req, res, next) {
     await cleanupTmpFile();
     res.json(normalized);
   } catch (err) {
-    logger.error('Asset upload failed', { error: err.message });
+    if (!controller.signal.aborted && err?.name !== 'AbortError') {
+      logger.error('Asset upload failed', { error: err?.message || String(err) });
+    }
     await cleanupTmpFile();
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
   } finally {
     cleanup();
     // Always clean up the temporary file regardless of outcome to avoid
@@ -389,18 +394,20 @@ export function createApp(options = {}) {
   });
 
   if (enableRateLimit) {
+    const autocompleteRateLimit = buildRateLimit({ max: serverConfig.rateLimitAutocompleteMax });
+    const aiChatRateLimit = buildRateLimit({ max: serverConfig.rateLimitChatMax });
     // Apply specific (higher) rate limits for high-frequency API endpoints first
     // so they take precedence over the global default limit.
     app.use('/api/chat', aiChatRateLimit);
-    app.use('/api/code', autocompleteRateLimit);
+    app.use('/api/code/autocomplete', autocompleteRateLimit);
     app.use('/api/agent/chat', aiChatRateLimit);
     // Global default limit for /api only — static assets and the app shell
     // are excluded so loading Monaco (100+ chunk files) does not exhaust the
     // rate limit before the user makes any API calls. Endpoints that already
-    // went through a dedicated limiter above (/api/chat, /api/code, /api/agent/chat)
-    // are skipped here; otherwise every chat/autocomplete request would be
-    // double-counted and the global limit would silently override the
-    // dedicated (higher) limits.
+    // went through a dedicated limiter above (/api/chat, /api/code/autocomplete,
+    // /api/agent/chat) are skipped here; otherwise every chat/autocomplete
+    // request would be double-counted and the global limit would silently
+    // override the dedicated (higher) limits.
     app.use(
       '/api',
       buildRateLimit({
@@ -409,8 +416,8 @@ export function createApp(options = {}) {
           return (
             p === '/chat' ||
             p.startsWith('/chat/') ||
-            p === '/code' ||
-            p.startsWith('/code/') ||
+            p === '/code/autocomplete' ||
+            p.startsWith('/code/autocomplete/') ||
             p === '/agent/chat' ||
             p.startsWith('/agent/chat/')
           );
@@ -513,7 +520,12 @@ export function createApp(options = {}) {
     } catch {
       return next(new BadRequestError('Malformed request path'));
     }
-    if (decodedPath.toLowerCase().endsWith('.map')) {
+    if (
+      decodedPath
+        .replace(/[.\s]+$/, '')
+        .toLowerCase()
+        .endsWith('.map')
+    ) {
       return next(new ForbiddenError('Source map access denied'));
     }
     next();
@@ -582,14 +594,16 @@ export function createApp(options = {}) {
     const exposeErrorText = shouldExposeErrorText(status, req);
 
     const logLevel = status >= 500 ? 'error' : 'warn';
-    const safeErrMessage = redactSecrets(String(err.message || ''));
-    const safeStack = typeof err.stack === 'string' ? redactSecrets(err.stack) : undefined;
+    const rawMsg =
+      typeof err === 'string' ? err : err && typeof err === 'object' && 'message' in err ? err.message : '';
+    const safeErrMessage = redactSecrets(String(rawMsg || ''));
+    const safeStack = typeof err?.stack === 'string' ? redactSecrets(err.stack) : undefined;
     logger[logLevel](`API Error: ${status}`, {
       error: safeErrMessage,
       status,
       method: req.method,
       url: sanitizeUrlForLogging(req.originalUrl),
-      payload: exposeDetails ? err.payload : undefined,
+      payload: exposeDetails ? err?.payload : undefined,
       stack: exposeDetails ? safeStack : undefined,
     });
 
@@ -602,8 +616,8 @@ export function createApp(options = {}) {
       : 'Internal Server Error';
     res.status(status).json({
       error: rawErrorText,
-      code: err.code || 'UNKNOWN_ERROR',
-      details: exposeDetails ? sanitizePayload(err.payload) || null : null,
+      code: err?.code || 'UNKNOWN_ERROR',
+      details: exposeDetails ? sanitizePayload(err?.payload) || null : null,
       stack: exposeDetails ? safeStack : undefined,
     });
   });
@@ -673,8 +687,7 @@ function validateEnvironment() {
 
 if (process.env.NODE_ENV !== 'test') {
   validateEnvironment();
-  const CODE_RUN_TMP_DIR = TMP_DIR;
-  fs.mkdirSync(CODE_RUN_TMP_DIR, { recursive: true });
+  const CODE_RUN_TMP_DIR = resolveCodeRunTmpDir();
 
   // E-1: Startup cleanup to remove orphaned temporary files from previous runs
   startupCleanup(UPLOAD_TMP_DIR).catch((err) =>
@@ -750,25 +763,25 @@ if (process.env.NODE_ENV !== 'test') {
             error: err.message,
           });
         }
-        flushPendingWriters()
-          .catch((err) => {
-            logger.error('Failed to flush pending writers during shutdown', {
+        server.closeIdleConnections?.();
+        server.close((err) => {
+          if (err) {
+            logger.error('Error closing HTTP server during shutdown', {
               error: err.message,
             });
-          })
-          .finally(() => {
-            server.closeIdleConnections?.();
-            server.close((err) => {
-              if (err) {
-                logger.error('Error closing HTTP server during shutdown', {
-                  error: err.message,
-                });
-              } else {
-                logger.info('HTTP server closed. Exiting process.');
-              }
+          } else {
+            logger.info('HTTP server closed. Flushing pending writers...');
+          }
+          flushPendingWriters()
+            .catch((flushErr) => {
+              logger.error('Failed to flush pending writers during shutdown', {
+                error: flushErr.message,
+              });
+            })
+            .finally(() => {
               process.exit(0);
             });
-          });
+        });
         // 強制終了タイムアウトを設定 (10秒)
         setTimeout(() => {
           logger.warn('Forcing shutdown after timeout.');

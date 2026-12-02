@@ -1129,7 +1129,8 @@ html[data-platform='android'] .settings-setup-grid {
     padding-right: calc(10px + var(--safe-area-inset-right, 0px));
   }
 
-  .topbar h2 {
+  .topbar h2,
+  .topbar strong {
     font-size: 0.88rem;
   }
 

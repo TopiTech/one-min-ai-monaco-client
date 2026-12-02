@@ -158,4 +158,10 @@ describe('services/key-store.js', () => {
     expect(getApiKey('1min')).toBe('');
     await expect(setApiKey('1min', 'sk_live_new_key_12345')).rejects.toThrow();
   });
+
+  test('does not match Object.prototype properties for unknown provider names', () => {
+    expect(getApiKey('toString')).toBe('');
+    expect(getApiKey('constructor')).toBe('');
+    expect(getApiKeySource('toString')).toBe('none');
+  });
 });

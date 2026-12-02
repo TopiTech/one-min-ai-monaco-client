@@ -398,4 +398,38 @@ describe('Video, Jobs, and Multi-Provider Route Integration Tests', () => {
     expect(resGzip.status).toBe(200);
     expect(resGzip.headers['content-length']).not.toBe('999');
   });
+
+  test('Unit 4 video additionalFields rejects nested objects, prototype keys, and oversized payloads, while whitespace optional prompts normalize', async () => {
+    const protoRes = await request(app)
+      .post('/api/videos/generate')
+      .send(JSON.parse('{"prompt":"ocean","additionalFields":{"__proto__":"bad"}}'));
+    expect(protoRes.status).toBe(400);
+
+    const nestedRes = await request(app)
+      .post('/api/videos/generate')
+      .send({ prompt: 'ocean', additionalFields: { nested: { deep: true } } });
+    expect(nestedRes.status).toBe(400);
+
+    const tooManyKeys = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, i]));
+    const manyRes = await request(app)
+      .post('/api/videos/generate')
+      .send({ prompt: 'ocean', additionalFields: tooManyKeys });
+    expect(manyRes.status).toBe(400);
+
+    // Valid whitespace optional prompt on IMAGE_UPSCALER normalizes cleanly to omitted prompt
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(
+        JSON.stringify({ aiRecord: { temporaryUrl: 'https://asset.1min.ai/images/up.png' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const imgFeatureRes = await request(app).post('/api/images/feature').send({
+      provider: '1min',
+      feature: 'IMAGE_UPSCALER',
+      model: 'recraft',
+      imageUrl: 'https://asset.1min.ai/images/src.png',
+      prompt: '   ',
+    });
+    expect(imgFeatureRes.status).toBe(200);
+  });
 });

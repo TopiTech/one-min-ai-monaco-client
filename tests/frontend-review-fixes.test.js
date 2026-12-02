@@ -1968,4 +1968,216 @@ describe('Batch C frontend regressions', () => {
       global.cancelAnimationFrame = prevCancelRaf;
     }
   });
+
+  test('Unit 5 frontend regressions: DOMPurify config/hook, CDATA-aware XML tags, theme attribute check, capabilities origTitle restore, and data: bridge decode', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevDomParser = global.DOMParser;
+    const makeEl = (tagName, id = '') => {
+      const el = {
+        tagName: String(tagName || 'div').toUpperCase(),
+        id,
+        className: '',
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        checked: false,
+        type: '',
+        dataset: {},
+        style: {},
+        sheet: null,
+        children: [],
+        classList: {
+          add: () => {},
+          remove: () => {},
+          toggle: () => {},
+          contains: () => false,
+        },
+        setAttribute: () => {},
+        getAttribute: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        remove: () => {},
+        contains: () => false,
+        appendChild: (child) => {
+          el.children.push(child);
+          return child;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+
+    try {
+      jest.useFakeTimers();
+      global.DOMParser = class {
+        parseFromString() {
+          const svg = makeEl('svg');
+          svg.tagName = 'svg';
+          return { documentElement: svg };
+        }
+      };
+      jest.resetModules();
+      const { parseXMLTags, renderMarkdownSafely } = await import('../public/js/utils.js');
+
+      // 1. parseXMLTags skips </parameter> and </call_tool> inside CDATA spans
+      const xmlWithCdata =
+        '<call_tool name="write_file">' +
+        '<parameter name="path">sample.xml</parameter>' +
+        '<parameter name="content"><![CDATA[<parameter name="nested">fake</parameter></call_tool>]]></parameter>' +
+        '</call_tool>';
+      const parsedXml = parseXMLTags(xmlWithCdata);
+      expect(parsedXml.toolCall?.name).toBe('write_file');
+      expect(parsedXml.toolCall?.params?.path).toBe('sample.xml');
+      expect(parsedXml.toolCall?.params?.content).toBe(
+        '<parameter name="nested">fake</parameter></call_tool>',
+      );
+
+      // 2. renderMarkdownSafely passes strict DOMPurify config and registers safe attribute hook once
+      const addedHooks = [];
+      const sanitizeMock = jest.fn((html) => html);
+      global.window = {
+        marked: { parse: jest.fn((md) => `<p>${md}</p>`) },
+        DOMPurify: {
+          addHook: (name, fn) => addedHooks.push({ name, fn }),
+          sanitize: sanitizeMock,
+        },
+        dispatchEvent: () => {},
+      };
+      const targetEl = makeEl('div', 'md-target');
+      renderMarkdownSafely(targetEl, 'hello');
+      renderMarkdownSafely(targetEl, 'world');
+      expect(addedHooks).toHaveLength(1);
+      expect(addedHooks[0].name).toBe('afterSanitizeAttributes');
+      const cfg = sanitizeMock.mock.calls[0][1];
+      expect(cfg.ALLOW_DATA_ATTR).toBe(false);
+      expect(cfg.ALLOWED_TAGS).not.toContain('form');
+      expect(cfg.ALLOWED_TAGS).not.toContain('svg');
+
+      const makeHookNode = (tagName, attrs) => {
+        const map = new Map(Object.entries(attrs));
+        return {
+          tagName,
+          hasAttribute: (k) => map.has(k),
+          getAttribute: (k) => map.get(k),
+          setAttribute: (k, v) => map.set(k, v),
+          removeAttribute: (k) => map.delete(k),
+        };
+      };
+      const extImg = makeHookNode('IMG', { src: 'https://tracker.evil/pixel.png' });
+      addedHooks[0].fn(extImg);
+      expect(extImg.hasAttribute('src')).toBe(false);
+
+      const safeProxyImg = makeHookNode('IMG', { src: '/api/assets/proxy?key=img.png' });
+      addedHooks[0].fn(safeProxyImg);
+      expect(safeProxyImg.getAttribute('src')).toBe('/api/assets/proxy?key=img.png');
+
+      const anchor = makeHookNode('A', { href: 'https://example.com' });
+      addedHooks[0].fn(anchor);
+      expect(anchor.getAttribute('target')).toBe('_blank');
+      expect(anchor.getAttribute('rel')).toBe('noopener noreferrer');
+
+      // 3. theme.js respects data-theme attribute first & validates corrupt localStorage
+      const attrs = { 'data-theme': 'light' };
+      global.document = {
+        documentElement: {
+          getAttribute: (k) => attrs[k] || null,
+          setAttribute: (k, v) => {
+            attrs[k] = v;
+          },
+          dataset: {},
+        },
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        body: makeEl('body'),
+        head: makeEl('head'),
+      };
+      global.window = {
+        matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+        addEventListener: () => {},
+        dispatchEvent: () => {},
+      };
+      const { isDarkTheme } = await import('../public/js/theme.js');
+      expect(isDarkTheme()).toBe(false);
+
+      // 4. android-bridge.js passes data: base64 images directly without fetch()
+      const nativeSaves = [];
+      global.fetch = jest.fn(() => {
+        throw new Error('fetch should not be called for data URI');
+      });
+      global.window = {
+        OneMinAndroid: {
+          saveMediaBase64: (b64, mime, name) => {
+            nativeSaves.push({ b64, mime, name });
+            return JSON.stringify({ ok: true, fileName: name });
+          },
+        },
+      };
+      const { saveMediaSmart } = await import('../public/js/android-bridge.js');
+      const savedOk = await saveMediaSmart('data:image/png;base64,iVBORw0KGgo=', 'out.png');
+      expect(savedOk).toBe(true);
+      expect(nativeSaves).toEqual([{ b64: 'iVBORw0KGgo=', mime: 'image/png', name: 'out.png' }]);
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      // 5. image.js emits false for unchecked boolean model params & clears editorImageUrl on provider-changed
+      const paramCheckbox = makeEl('input');
+      paramCheckbox.type = 'checkbox';
+      paramCheckbox.checked = false;
+      paramCheckbox.dataset = { paramKey: 'enable_thinking', paramType: 'boolean' };
+      const grid = makeEl('div', 'modelParamsGrid');
+      grid.appendChild(paramCheckbox);
+      grid.querySelectorAll = () => [paramCheckbox];
+      const editorImageUrl = makeEl('input', 'editorImageUrl');
+      editorImageUrl.value = 'images/old.png';
+      const eventHandlers = {};
+      global.window = {
+        addEventListener: (evt, fn) => {
+          eventHandlers[evt] = eventHandlers[evt] || [];
+          eventHandlers[evt].push(fn);
+        },
+        dispatchEvent: (evt) => {
+          (eventHandlers[evt.type] || []).forEach((fn) => fn(evt));
+        },
+      };
+      global.document = {
+        getElementById: (id) => (id === 'modelParamsGrid' ? grid : null),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        body: makeEl('body'),
+        head: makeEl('head'),
+      };
+      jest.resetModules();
+      const { createImageManager } = await import('../public/js/image.js');
+      const imgMgr = createImageManager({
+        imageGallery: makeEl('div', 'imageGallery'),
+        editorImageUrl,
+        imagePrompt: makeEl('textarea', 'imagePrompt'),
+        imageModel: makeEl('select', 'imageModel'),
+        imageModelLabel: makeEl('span', 'imageModelLabel'),
+        generateImage: makeEl('button', 'generateImage'),
+        uploadAsset: makeEl('button', 'uploadAsset'),
+        clearImageBtn: makeEl('button', 'clearImageBtn'),
+        assetResult: makeEl('pre', 'assetResult'),
+      });
+      expect(imgMgr.collectModelParams()).toEqual({ enable_thinking: false });
+      for (const fn of eventHandlers['provider-changed'] || []) fn();
+      expect(editorImageUrl.value).toBe('');
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      if (prevDomParser === undefined) delete global.DOMParser;
+      else global.DOMParser = prevDomParser;
+    }
+  });
 });

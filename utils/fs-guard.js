@@ -150,10 +150,17 @@ let _cachedAllowedRootsRaw = null;
 let _cachedRealAllowedRoots = null;
 let _cachedRealAllowedRootsRaw = null;
 
+function realpathNativeSync(targetPath) {
+  if (typeof fs.realpathSync?.native === 'function') {
+    return fs.realpathSync.native(targetPath);
+  }
+  return fs.realpathSync(targetPath);
+}
+
 function resolveRootsRealpaths(roots) {
   return roots.map((root) => {
     try {
-      return fs.realpathSync(root);
+      return realpathNativeSync(root);
     } catch {
       return root;
     }
@@ -253,6 +260,19 @@ function hasWindowsTrailingDotOrSpace(targetPath) {
   return false;
 }
 
+const WINDOWS_SHORT_NAME_PATTERN = /^[^\\/]{1,6}~\d+(?:\.[^\\/]{1,3})?$/i;
+
+function isUncOrDevicePath(targetPath) {
+  return /^(?:\\\\|\/\/)/.test(targetPath);
+}
+
+function hasWindowsShortNameInRelativeSegments(resolvedPath, matchedRoot) {
+  if (process.platform !== 'win32' || !matchedRoot) return false;
+  const rel = path.relative(matchedRoot, resolvedPath);
+  if (!rel || rel === '.') return false;
+  return rel.split(/[\\/]/).some((part) => WINDOWS_SHORT_NAME_PATTERN.test(part));
+}
+
 /**
  * Checks whether candidatePath is equal to or inside basePath.
  * Accurately handles filesystem and drive roots (e.g. C:\ or /) where
@@ -336,20 +356,42 @@ export function validatePath(targetPath, { resolveSymlinks = true } = {}) {
 
   const isAbsolute = path.isAbsolute(targetPath);
   const resolvedPath = isAbsolute ? path.resolve(targetPath) : path.resolve(PROJECT_ROOT, targetPath);
+
   const allowedRoots = getAllowedRoots();
+  const realAllowedRoots = getRealAllowedRoots();
+  const matchedRawRoot = allowedRoots.find((root) => isSubPath(resolvedPath, root));
+  const matchedRealRoot = matchedRawRoot
+    ? undefined
+    : realAllowedRoots.find((root) => isSubPath(resolvedPath, root));
+  const matchedRoot = matchedRawRoot || matchedRealRoot;
+
+  // Block Windows UNC/device paths BEFORE touching the filesystem (realpathSync
+  // on \\attacker\share triggers outbound SMB/NTLM auth and blocks the event loop)
+  // unless an allowed root explicitly uses a matching UNC prefix.
+  if (
+    (isUncOrDevicePath(targetPath) || isUncOrDevicePath(resolvedPath)) &&
+    !(matchedRoot && isUncOrDevicePath(matchedRoot))
+  ) {
+    throw new ForbiddenError('Access denied: UNC or device paths are not permitted');
+  }
+
+  // SEC-VAL-1: Verify lexical containment against allowed roots (or their realpaths)
+  // BEFORE invoking realpathSync on untrusted filesystem paths.
+  if (!matchedRoot) {
+    throw new ForbiddenError('Access denied: Path is outside the allowed directories');
+  }
+
+  // Reject NTFS 8.3 short-name aliases (e.g. ENV~1, PACKAG~2.JSO, ONEMIN~1)
+  // in path segments below the matched allowed root so callers cannot bypass
+  // protected-file globs even with { resolveSymlinks: false }.
+  if (hasWindowsShortNameInRelativeSegments(resolvedPath, matchedRoot)) {
+    throw new ForbiddenError('Access denied: Windows 8.3 short filenames are not permitted');
+  }
 
   if (!resolveSymlinks) {
-    const isAllowed = allowedRoots.some((root) => isSubPath(resolvedPath, root));
-    if (!isAllowed) {
-      throw new ForbiddenError('Access denied: Path is outside the allowed directories');
-    }
     return resolvedPath;
   }
 
-  // SEC-VAL-1: Validate the resolved path against allowed roots BEFORE attempting
-  // realpathSync. This prevents path traversal via symlink swaps where an attacker
-  // creates a symlink at a non-existent path that resolves outside allowed roots.
-  // The fallback for non-existent paths must re-validate the reconstructed path.
   const { realPath } = resolvePathWithAncestors(resolvedPath);
   assertPathWithinRealRoots(realPath);
   return realPath;
@@ -370,7 +412,7 @@ function getRealAllowedRoots() {
 
 function resolvePathWithAncestors(resolvedPath) {
   try {
-    return { realPath: fs.realpathSync(resolvedPath), needsRevalidation: false };
+    return { realPath: realpathNativeSync(resolvedPath), needsRevalidation: false };
   } catch {
     // Path does not exist (or is a dangling symlink). Walk up to find the
     // deepest existing ancestor, rejecting any dangling symbolic links
@@ -379,7 +421,7 @@ function resolvePathWithAncestors(resolvedPath) {
     let existingAncestor = null;
     while (current !== path.dirname(current)) {
       try {
-        existingAncestor = fs.realpathSync(current);
+        existingAncestor = realpathNativeSync(current);
         break;
       } catch {
         try {
@@ -673,7 +715,7 @@ export function assertNotWriteProtectedPath(resolvedPath) {
 export function revalidateRealPath(resolvedPath) {
   let real;
   try {
-    real = fs.realpathSync(resolvedPath);
+    real = realpathNativeSync(resolvedPath);
   } catch (err) {
     const e = new NotFoundError(`Path not found: ${resolvedPath}`);
     e.cause = err;

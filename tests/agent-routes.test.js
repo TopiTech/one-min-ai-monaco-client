@@ -912,6 +912,24 @@ replaced
           .post(`/api/agent/sessions/${sid}/commands`)
           .send({ command: 'node --version', cwd: 'indent.py' });
         expect(fileCwdRes.status).toBe(400);
+
+        // POST /api/agent/sessions works cleanly with no request body
+        const emptySessionRes = await request(app).post('/api/agent/sessions');
+        expect(emptySessionRes.status).toBe(200);
+
+        // parseSearchReplaceBlocks rejects empty SEARCH blocks rather than skipping them
+        const { parseSearchReplaceBlocks } = await import('../routes/agent.js');
+        expect(parseSearchReplaceBlocks('<<<<<<< SEARCH\n=======\nadded\n>>>>>>> REPLACE')).toEqual([]);
+
+        // bindRequestAbortSignal immediately aborts pre-destroyed responses
+        const { EventEmitter } = await import('events');
+        const { bindRequestAbortSignal } = await import('../routes/ai/utils.js');
+        const deadRes = new EventEmitter();
+        deadRes.destroyed = true;
+        deadRes.writableEnded = false;
+        const bound = bindRequestAbortSignal(deadRes);
+        expect(bound.signal.aborted).toBe(true);
+        bound.cleanup();
       } finally {
         serverConfig.enableCommandExecution = prevExec;
         serverConfig.agentAutoApprove = prevAuto;

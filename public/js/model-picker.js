@@ -138,9 +138,16 @@ function applyActiveProviderCatalog(providerId = getActiveProvider(), { notifyIm
 }
 
 function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notifyImage = false } = {}) {
-  const isImageEditorMode = Boolean(document.getElementById('editorImageUrl')?.value?.trim());
+  const isImageEditorMode =
+    document.getElementById('imageFeature')?.value === 'IMAGE_EDITOR' ||
+    Boolean(document.getElementById('editorImageUrl')?.value?.trim());
   const pairs = [
-    { inputId: 'chatModel', labelId: 'chatModelLabel', models: _allChatModels, fallbackId: 'gpt-4o-mini' },
+    {
+      inputId: 'chatModel',
+      labelId: 'chatModelLabel',
+      models: _allChatModels,
+      fallbackId: providerId === '1forall' ? 'openai/gpt-4o-mini' : 'gpt-4o-mini',
+    },
     {
       inputId: 'codeModel',
       labelId: 'codeModelLabel',
@@ -397,11 +404,12 @@ function renderPickerList(models, search = '', tag = 'all') {
       item.dataset.id = m.id;
       item.dataset.label = m.label;
       item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', 'false');
       const targetInput = _activePickerBtn
         ? document.getElementById(_activePickerBtn.dataset.targetInput)
         : null;
-      if (targetInput && targetInput.value === m.id) item.classList.add('selected');
+      const isSelected = Boolean(targetInput && targetInput.value === m.id);
+      if (isSelected) item.classList.add('selected');
+      item.setAttribute('aria-selected', String(isSelected));
 
       const contentRow = document.createElement('div');
       contentRow.className = 'model-picker-item-content';
@@ -528,8 +536,39 @@ function openModelPicker(btn, type) {
           : _allChatModels;
 
   if (type === 'image') {
-    const isEditMode = !!document.getElementById('editorImageUrl')?.value?.trim();
-    if (isEditMode) {
+    const featureEl = document.getElementById('imageFeature');
+    const selectedFeature = featureEl?.value || 'IMAGE_GENERATOR';
+    const hasSourceImage = !!document.getElementById('editorImageUrl')?.value?.trim();
+    const isEditMode =
+      selectedFeature === 'IMAGE_EDITOR' || (selectedFeature === 'IMAGE_GENERATOR' && hasSourceImage);
+    const activeFeature =
+      selectedFeature !== 'IMAGE_GENERATOR' && selectedFeature !== 'IMAGE_EDITOR'
+        ? selectedFeature
+        : isEditMode
+          ? 'IMAGE_EDITOR'
+          : 'IMAGE_GENERATOR';
+
+    let supportedSet = null;
+    if (featureEl?.dataset?.supportedFeature === activeFeature && featureEl.dataset.supportedModels) {
+      try {
+        const parsedModels = JSON.parse(featureEl.dataset.supportedModels);
+        if (Array.isArray(parsedModels) && parsedModels.length > 0) {
+          supportedSet = new Set(parsedModels);
+        }
+      } catch {
+        // Ignore malformed capability cache metadata
+      }
+    }
+
+    if (supportedSet) {
+      const featureModels = models.filter((m) => supportedSet.has(m.id));
+      if (featureModels.length > 0) {
+        models = featureModels;
+      } else if (isEditMode) {
+        const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
+        models = editorModels.length > 0 ? editorModels : models;
+      }
+    } else if (isEditMode) {
       const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
       models = editorModels.length > 0 ? editorModels : models;
     } else {
@@ -690,6 +729,7 @@ function refreshPickerList() {
   const search = document.getElementById('modelPickerSearch');
   if (!search) return;
   renderPickerList(_modelsCache, search.value, _activeTag);
+  syncPickerActiveDescendant();
 }
 
 function closePicker(e) {

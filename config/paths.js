@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -61,4 +62,40 @@ export function migrateLegacyDataSync({ legacyDir = LEGACY_DATA_DIR, dataDir = D
   } catch {
     // Best-effort: the app can start with a fresh data directory.
   }
+}
+
+function isDirWritable(dir) {
+  const probe = path.join(dir, `.write-probe-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return true;
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EROFS') {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Returns a writable directory for temporary `POST /api/code/run` snippets,
+ * falling back to the OS temp directory when `TMP_DIR` is read-only.
+ *
+ * @returns {string}
+ */
+export function resolveCodeRunTmpDir() {
+  try {
+    fs.mkdirSync(TMP_DIR, { recursive: true, mode: 0o700 });
+    if (isDirWritable(TMP_DIR)) {
+      return TMP_DIR;
+    }
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES' && err?.code !== 'EROFS') {
+      throw err;
+    }
+  }
+  const fallback = path.join(os.tmpdir(), 'one-min-ai-code-run');
+  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+  return fallback;
 }

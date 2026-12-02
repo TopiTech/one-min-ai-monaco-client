@@ -700,11 +700,34 @@ export function createChatManager(dom, state) {
     try {
       let requestPayload;
       if (provider === '1forall') {
-        const history = Array.isArray(state.chat.history) ? state.chat.history : [];
+        const MAX_ENTRY_CHARS = 50_000;
+        const MAX_TOTAL_CHARS = 200_000;
+        const rawHistory = Array.isArray(state.chat.history) ? state.chat.history : [];
+        const userEntry = {
+          role: 'user',
+          content: String(prompt || '').slice(0, MAX_ENTRY_CHARS),
+        };
+        let remainingBudget = Math.max(0, MAX_TOTAL_CHARS - userEntry.content.length);
+        const boundedHistory = [];
+        for (let i = rawHistory.length - 1; i >= 0 && remainingBudget > 0; i--) {
+          const item = rawHistory[i];
+          if (!item) continue;
+          const content = String(item.content || '').slice(0, MAX_ENTRY_CHARS);
+          if (content.length > remainingBudget) {
+            boundedHistory.unshift({
+              role: item.role || 'user',
+              content: content.slice(content.length - remainingBudget),
+            });
+            remainingBudget = 0;
+          } else {
+            boundedHistory.unshift({ role: item.role || 'user', content });
+            remainingBudget -= content.length;
+          }
+        }
         requestPayload = {
           provider: '1forall',
           prompt,
-          messages: [...history, { role: 'user', content: prompt }],
+          messages: [...boundedHistory, userEntry],
           model: dom.chatModel.value,
         };
       } else {
@@ -880,6 +903,7 @@ export function createChatManager(dom, state) {
 
               if (currentEvent === 'error') {
                 streamError = new Error(data?.error || data?.message || 'Stream error');
+                streamError.nonRetryable = true;
                 streamDone = true;
                 return;
               }
@@ -1072,7 +1096,7 @@ export function createChatManager(dom, state) {
       aiMsgDiv.classList.remove('streaming');
       const sessionChanged = _sessionSwitchEpoch !== originSessionEpoch;
       const ownsActiveRequest = state.chat.abortController === abortController;
-      if (!sessionChanged) {
+      if (!sessionChanged || ownsActiveRequest) {
         dom.chatLog.setAttribute('aria-busy', 'false');
       }
       if (ownsActiveRequest) {
@@ -1093,6 +1117,7 @@ export function createChatManager(dom, state) {
               URL.revokeObjectURL(att.previewUrl);
             }
           } else {
+            att.uploading = false;
             remaining.push(att);
           }
         });
@@ -1101,6 +1126,10 @@ export function createChatManager(dom, state) {
         updateAttachmentPreview();
         updateSendButton();
       } else if (ownsActiveRequest) {
+        state.chat.attachments.forEach((att) => {
+          att.uploading = false;
+        });
+        updateAttachmentPreview();
         updateSendButton();
       }
     }

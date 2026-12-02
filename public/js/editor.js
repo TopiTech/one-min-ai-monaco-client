@@ -11,6 +11,7 @@ const AUTOCOMPLETE_CONTEXT_BEFORE_LINES = 80;
 const AUTOCOMPLETE_CONTEXT_AFTER_LINES = 40;
 const AUTOCOMPLETE_MIN_PREFIX_LENGTH = 3;
 const AUTOCOMPLETE_DEBOUNCE_MS = 180;
+const MAX_AUTOCOMPLETE_CONTEXT_CHARS = 100_000;
 
 function getAutocompleteContext(model, position) {
   const lineCount = model.getLineCount();
@@ -23,10 +24,32 @@ function getAutocompleteContext(model, position) {
     endColumn: model.getLineMaxColumn(endLine),
   });
 
+  const relLine = position.lineNumber - startLine + 1;
+  if (context.length <= MAX_AUTOCOMPLETE_CONTEXT_CHARS) {
+    return {
+      code: context,
+      line: relLine,
+      column: position.column,
+    };
+  }
+
+  const lines = context.split('\n');
+  let cursorOffset = 0;
+  for (let i = 0; i < relLine - 1 && i < lines.length; i++) {
+    cursorOffset += lines[i].length + 1;
+  }
+  cursorOffset += Math.max(0, position.column - 1);
+  const beforeBudget = Math.floor(MAX_AUTOCOMPLETE_CONTEXT_CHARS * 0.7);
+  const start = Math.max(
+    0,
+    Math.min(context.length - MAX_AUTOCOMPLETE_CONTEXT_CHARS, cursorOffset - beforeBudget),
+  );
+  const sliced = context.slice(start, start + MAX_AUTOCOMPLETE_CONTEXT_CHARS);
+  const beforeCursorLines = sliced.slice(0, cursorOffset - start).split('\n');
   return {
-    code: context,
-    line: position.lineNumber - startLine + 1,
-    column: position.column,
+    code: sliced,
+    line: beforeCursorLines.length,
+    column: beforeCursorLines[beforeCursorLines.length - 1].length + 1,
   };
 }
 

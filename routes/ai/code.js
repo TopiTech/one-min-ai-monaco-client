@@ -7,13 +7,12 @@ import { extractText } from '../../utils/api-client.js';
 import { parseWebSearchParams } from '../../utils/web-search.js';
 import { assertCapability, getProvider, resolveProviderId } from '../../providers/index.js';
 import fsPkg from 'fs/promises';
-import osPkg from 'os';
 import pathPkg from 'path';
 import cryptoPkg from 'crypto';
 import { validatePath, assertNotProtectedPath, PROJECT_ROOT } from '../../utils/fs-guard.js';
 import { getSafeEnv } from '../../utils/env-guard.js';
 import { serverConfig } from '../../config/server.js';
-import { TMP_DIR } from '../../config/paths.js';
+import { resolveCodeRunTmpDir } from '../../config/paths.js';
 import {
   bindRequestAbortSignal,
   booleanFlagInput,
@@ -33,13 +32,13 @@ const codeGenerateSchema = z.object({
       .refine((val) => val.trim().length > 0, { message: 'instruction is required' })
       .refine((val) => val.length <= 50000, { message: 'instruction exceeds 50000 characters' }),
   ),
-  fileName: z.string().default('untitled'),
-  language: z.string().default('plaintext'),
+  fileName: z.string().max(512).default('untitled'),
+  language: z.string().max(50).default('plaintext'),
   code: z.preprocess(
     (val) => (val === undefined || val === null ? '' : val),
     z.string().refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   ),
-  model: z.string().optional(),
+  model: z.string().max(200).optional(),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),
@@ -64,9 +63,9 @@ const codeAutocompleteSchema = z.object({
     .refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   line: lineColumnSchema(),
   column: lineColumnSchema(),
-  fileName: z.string().optional(),
-  language: z.string().optional(),
-  model: z.string().optional(),
+  fileName: z.string().max(512).optional(),
+  language: z.string().max(50).optional(),
+  model: z.string().max(200).optional(),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),
@@ -85,9 +84,9 @@ const codeInlineChatSchema = z.object({
     .refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   line: lineColumnSchema(),
   column: lineColumnSchema(),
-  fileName: z.string().optional(),
-  language: z.string().optional(),
-  model: z.string().optional(),
+  fileName: z.string().max(512).optional(),
+  language: z.string().max(50).optional(),
+  model: z.string().max(200).optional(),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),
@@ -176,7 +175,7 @@ ${data.code}
       task: 'generate',
       context: 'Code Generator generate',
       signal: controller.signal,
-      timeout: 600000,
+      timeout: serverConfig.agentChatTimeoutMs,
     });
     res.json(normalizedDataRes);
   } catch (err) {
@@ -237,7 +236,7 @@ Suggested code:`;
       signal: controller.signal,
     });
 
-    let suggestion = extractText(normalizedDataRes);
+    let suggestion = extractText(normalizedDataRes) ?? '';
     suggestion = stripCodeFences(suggestion);
 
     res.json({ suggestion });
@@ -299,7 +298,7 @@ Inserted/Modified code:`;
       signal: controller.signal,
     });
 
-    let codeResult = extractText(normalizedDataRes);
+    let codeResult = extractText(normalizedDataRes) ?? '';
     codeResult = stripCodeFences(codeResult);
 
     res.json({ code: codeResult });
@@ -313,12 +312,13 @@ Inserted/Modified code:`;
 const codeRunSchema = z.object({
   filePath: z
     .string()
+    .max(4096)
     .refine((val) => /^[^"\n\r;|`<>&]*$/.test(val), {
       message: 'filePath contains invalid shell characters',
     })
     .optional(),
   code: z.string().max(500000, 'code exceeds 500000 characters').optional(),
-  language: z.string().optional(),
+  language: z.string().max(50).optional(),
   // SEC-5: `extension` is used to build the temp file name handed to node/python.
   // Restrict it to short alphanumeric strings so it can never inject path
   // separators or traversal sequences (`../`) into the resolved tmp path.
@@ -351,9 +351,23 @@ router.post('/run', async (req, res, next) => {
     }
 
     ({ filePath, code, language, extension } = result.data);
+    language = typeof language === 'string' ? language.trim().toLowerCase() : undefined;
     if (filePath) {
       resolvedFilePath = validatePath(filePath);
       assertNotProtectedPath(resolvedFilePath);
+      if (code === undefined) {
+        try {
+          const targetStat = await fsPkg.stat(resolvedFilePath);
+          if (!targetStat.isFile()) {
+            return res.status(400).json({ error: 'Target path is not a regular file.' });
+          }
+        } catch (statErr) {
+          if (statErr?.code === 'ENOENT') {
+            return res.status(404).json({ error: 'Target file does not exist.' });
+          }
+          throw statErr;
+        }
+      }
     }
     const ext = (
       extension || (resolvedFilePath ? pathPkg.extname(resolvedFilePath).replace('.', '') : '')
@@ -373,8 +387,9 @@ router.post('/run', async (req, res, next) => {
     }
 
     if (!runner) {
+      const displayLang = String(language || ext || 'unknown').slice(0, 32);
       return res.status(400).json({
-        error: `Unsupported language for execution: ${language || ext || 'unknown'}. Supported: node (js), python (py).`,
+        error: `Unsupported language for execution: ${displayLang}. Supported: node (js), python (py).`,
       });
     }
 
@@ -405,16 +420,7 @@ router.post('/run', async (req, res, next) => {
         await fsPkg.writeFile(candidate, code, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
         return candidate;
       };
-      let tmpFile;
-      try {
-        tmpFile = await writeSnippet(TMP_DIR);
-      } catch (tmpErr) {
-        if (tmpErr?.code === 'EPERM' || tmpErr?.code === 'EACCES' || tmpErr?.code === 'EROFS') {
-          tmpFile = await writeSnippet(pathPkg.join(osPkg.tmpdir(), 'one-min-ai-code-run'));
-        } else {
-          throw tmpErr;
-        }
-      }
+      const tmpFile = await writeSnippet(resolveCodeRunTmpDir());
       targetPath = tmpFile;
       temporaryTargetPath = tmpFile;
     }
@@ -472,6 +478,7 @@ router.post('/run', async (req, res, next) => {
       stderr: output.stderr || '',
       output: output.stdout || '',
       exitCode: output.exitCode ?? 0,
+      timedOut: Boolean(output.timedOut),
       stdoutTruncated: output.stdoutTruncated,
       stderrTruncated: output.stderrTruncated,
     });

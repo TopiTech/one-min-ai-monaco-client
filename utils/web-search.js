@@ -93,22 +93,33 @@ export function buildCodePayload({ prompt, model, webSearch, parsedNumOfSite, pa
  * Content inside tool parameters is the agent's raw payload (e.g. file bodies
  * or diffs) and must never be rewritten by heuristic cleanup.
  * @param {string} text
- * @param {(segment: string) => string} cleanFn
+ * @param {(segment: string, meta?: { isFirst: boolean, isLast: boolean, followedByStructuralTag: boolean }) => string} cleanFn
  * @returns {string}
  */
 export function cleanOutsideStructuralTags(text, cleanFn) {
   if (typeof text !== 'string' || typeof cleanFn !== 'function') return text;
   const pattern = /<(call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/\1>/g;
   const matches = [...text.matchAll(pattern)];
-  if (matches.length === 0) return cleanFn(text);
+  if (matches.length === 0) {
+    return cleanFn(text, { isFirst: true, isLast: true, followedByStructuralTag: false });
+  }
   let out = '';
   let cursor = 0;
-  for (const m of matches) {
-    out += cleanFn(text.slice(cursor, m.index));
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    out += cleanFn(text.slice(cursor, m.index), {
+      isFirst: i === 0,
+      isLast: false,
+      followedByStructuralTag: true,
+    });
     out += m[0]; // structural tag content is preserved verbatim
     cursor = m.index + m[0].length;
   }
-  out += cleanFn(text.slice(cursor));
+  out += cleanFn(text.slice(cursor), {
+    isFirst: false,
+    isLast: true,
+    followedByStructuralTag: false,
+  });
   return out;
 }
 
@@ -137,16 +148,21 @@ function stripCrawlStatusLines(cleaned) {
 export function stripSearchArtifacts(text) {
   if (typeof text !== 'string') return '';
 
-  const cleanSegment = (segment) => {
+  const preambleRegex =
+    /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i;
+
+  const cleanSegment = (segment, { isFirst = true, isLast = true, followedByStructuralTag = false } = {}) => {
     let cleaned = segment;
 
-    // 1. Remove trailing sources / references / citations blocks
-    cleaned = cleaned.replace(
-      /\n+(?:(?:Web\s+)?Sources?|(?:Web\s+)?References?|Citations?|External\s+[Ll]inks?|Web\s+Search\s+Sources?):\s*\n+[\s\S]*$/i,
-      '',
-    );
-    cleaned = cleaned.replace(/\n+(?:\[\d+\]:?\s*https?:\/\/[^\s\n]+[\s\S]*)$/i, '');
-    cleaned = cleaned.replace(/\n+(?:\[\^\d+\]:?[\s\S]*)$/i, '');
+    // 1. Remove trailing sources / references / citations blocks (final segment only)
+    if (isLast) {
+      cleaned = cleaned.replace(
+        /\n+(?:(?:Web\s+)?Sources?|(?:Web\s+)?References?|Citations?|External\s+[Ll]inks?|Web\s+Search\s+Sources?):\s*\n+[\s\S]*$/i,
+        '',
+      );
+      cleaned = cleaned.replace(/\n+(?:\[\d+\]:?\s*https?:\/\/[^\s\n]+[\s\S]*)$/i, '');
+      cleaned = cleaned.replace(/\n+(?:\[\^\d+\]:?[\s\S]*)$/i, '');
+    }
 
     // 2. Remove crawl / browsing / search status lines (URL-anchored)
     cleaned = stripCrawlStatusLines(cleaned);
@@ -157,13 +173,11 @@ export function stripSearchArtifacts(text) {
     );
     if (markerMatch && typeof markerMatch.index === 'number' && markerMatch.index > 0) {
       const prefix = cleaned.slice(0, markerMatch.index);
-      if (
-        /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i.test(
-          prefix,
-        )
-      ) {
+      if (preambleRegex.test(prefix)) {
         cleaned = cleaned.slice(markerMatch.index);
       }
+    } else if (!markerMatch && isFirst && followedByStructuralTag && preambleRegex.test(cleaned)) {
+      cleaned = '';
     }
 
     return cleaned;

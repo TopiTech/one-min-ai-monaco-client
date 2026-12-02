@@ -55,6 +55,10 @@ export function booleanFlagInput(defaultValue = false) {
  */
 export function bindRequestAbortSignal(res) {
   const controller = new AbortController();
+  if ((res.destroyed || res.closed) && !res.writableEnded) {
+    controller.abort();
+    return { controller, signal: controller.signal, cleanup: () => {} };
+  }
   const onClose = () => {
     if (!res.writableEnded) {
       controller.abort();

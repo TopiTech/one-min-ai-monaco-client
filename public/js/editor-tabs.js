@@ -206,7 +206,10 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     // model.setValue(), which resets the undo stack and the cursor position of
     // the tab the user is switching to; switch to the model instead unless an
     // explicit reload (e.g. after agent disk edit) was requested.
-    const existingModel = monaco.editor.getModel(monaco.Uri.file(filePath));
+    const existingModel =
+      typeof monaco !== 'undefined' && monaco?.Uri && monaco?.editor
+        ? monaco.editor.getModel(monaco.Uri.file(filePath))
+        : null;
     if (!reload && editorState.openTabs.includes(filePath) && existingModel) {
       await switchToTab(filePath);
       return;

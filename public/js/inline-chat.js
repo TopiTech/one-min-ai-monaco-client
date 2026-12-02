@@ -147,6 +147,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
 
   async function submitInlineChat() {
     if (_isSubmitting || !editorState.activeFilePath || !editorManager.instance) return;
+    if (editorState.readOnlyFiles?.[editorState.activeFilePath]) {
+      toast.warning(t('file_read_only_save_blocked'));
+      return;
+    }
     const domNode = getOrCreateDomNode();
     const input = domNode.querySelector('#inlineChatPrompt');
     const statusDiv = domNode.querySelector('#inlineChatStatus');
@@ -278,6 +282,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     if (!editorManager.instance) return;
     if (!editorState.activeFilePath) {
       toast.warning(t('inline_chat_no_file'));
+      return;
+    }
+    if (!isOpen && editorState.readOnlyFiles?.[editorState.activeFilePath]) {
+      toast.warning(t('file_read_only_save_blocked'));
       return;
     }
     if (isOpen) {

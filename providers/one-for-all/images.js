@@ -9,6 +9,7 @@
 import { serverConfig } from '../../config/server.js';
 import { HttpError, invalidRequestError } from '../../utils/errors.js';
 import { isTrustedAssetUrl } from '../../services/asset-proxy.js';
+import { validateBufferMimeType } from '../../utils/mime-guard.js';
 import {
   describeOneForAllParams,
   getCatalogImageFields,
@@ -23,6 +24,13 @@ const DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_DOWNLOAD_REDIRECTS = 5;
 const MAX_PROMPT_LENGTH = 5000;
 const MAX_TITLE_LENGTH = 100;
+const SNIFFABLE_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
+function sniffImageMimeType(buffer) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length === 0) return '';
+  return SNIFFABLE_IMAGE_MIMES.find((candidate) => validateBufferMimeType(buf, candidate)) || '';
+}
 
 /** Ratio code -> pixel size used by the OpenAI-compatible endpoint. */
 const RATIO_TO_PIXELS = Object.freeze({
@@ -48,8 +56,16 @@ const CANONICAL_TARGETS = Object.freeze({
   seed: ['seed'],
   steps: ['steps', 'num_inference_steps'],
   guidance: ['guidance', 'guidance_scale'],
-  num_outputs: ['num_outputs', 'n'],
+  num_outputs: ['num_outputs', 'n', 'num_images'],
 });
+
+/** True when `entry`'s catalog metadata defines a target field for `canonicalKey`. */
+export function hasOneForAllCanonicalParamSupport(entry, canonicalKey) {
+  const targets = CANONICAL_TARGETS[canonicalKey];
+  if (!targets || targets.length === 0) return false;
+  const keys = new Set(describeOneForAllParams(entry).map((descriptor) => descriptor.key));
+  return targets.some((target) => keys.has(target));
+}
 
 export function buildOneForAllTitle(prompt, fallback = 'AI Generation') {
   if (typeof prompt !== 'string') return fallback;
@@ -80,8 +96,10 @@ export function isOneForAllOwnedUrl(rawUrl) {
   } catch {
     return false;
   }
-  const apiHost = new URL(serverConfig.oneForAllApiBaseUrl).hostname;
-  if (parsed.hostname === apiHost) return true;
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  const apiOrigin = new URL(serverConfig.oneForAllApiBaseUrl).origin;
+  if (parsed.origin === apiOrigin) return true;
+  if (parsed.protocol !== 'https:' || parsed.port !== '') return false;
   const buckets = Array.isArray(serverConfig.oneForAllS3Buckets) ? serverConfig.oneForAllS3Buckets : [];
   return isS3BucketUrl(parsed, buckets, { allowExactHost: true, allowDashRegion: true });
 }
@@ -90,7 +108,7 @@ export function isOneForAllOwnedUrl(rawUrl) {
 export function resolveOneForAllImageSource(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const unwrapped = unwrapAssetProxyUrl(rawUrl.trim());
-  if (/^https?:\/\//i.test(unwrapped) || unwrapped.startsWith('data:')) return unwrapped;
+  if (/^https?:\/\//i.test(unwrapped) || /^data:/i.test(unwrapped)) return unwrapped;
   const base = serverConfig.assetBaseUrl.replace(/\/$/, '');
   return `${base}/${unwrapped.replace(/^\//, '')}`;
 }
@@ -160,7 +178,7 @@ async function readBoundedUploadBytes(response, maxBytes) {
  * @returns {Promise<Blob>}
  */
 export async function downloadImageForUpload(rawUrl, { signal } = {}) {
-  if (rawUrl.startsWith('data:')) {
+  if (/^data:/i.test(rawUrl)) {
     const blob = decodeDataUrl(rawUrl);
     if (!blob) throw new HttpError(400, 'unsupported data URI for image upload', 'INVALID_IMAGE_URL');
     return blob;
@@ -232,7 +250,8 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
       .split(';')[0]
       .trim()
       .toLowerCase();
-    if (!contentType.startsWith('image/')) {
+    const needsMagicSniff = contentType === 'application/octet-stream';
+    if (!contentType.startsWith('image/') && !needsMagicSniff) {
       await response.body?.cancel?.().catch(() => {});
       throw new HttpError(
         415,
@@ -246,7 +265,19 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
       throw new HttpError(413, 'source image exceeds the 20MB upload limit', 'IMAGE_TOO_LARGE');
     }
     const payload = await readBoundedUploadBytes(response, MAX_UPLOAD_BYTES);
-    return new Blob([payload], { type: contentType });
+    let resolvedMimeType = contentType;
+    if (needsMagicSniff) {
+      const sniffed = sniffImageMimeType(payload);
+      if (!sniffed) {
+        throw new HttpError(
+          415,
+          `source image has unsupported content type: ${contentType}`,
+          'INVALID_IMAGE_TYPE',
+        );
+      }
+      resolvedMimeType = sniffed;
+    }
+    return new Blob([payload], { type: resolvedMimeType });
   } catch (err) {
     if (err instanceof HttpError) throw err;
     if (signal?.aborted) {
@@ -345,7 +376,11 @@ export function pickOneForAllSize(entry, { size, aspectRatio } = {}) {
   const codes = enabled.map((item) => item.code);
 
   if (size && codes.includes(String(size))) return String(size);
-  if (aspectRatio && codes.includes(String(aspectRatio))) return String(aspectRatio);
+  if (aspectRatio) {
+    if (codes.includes(String(aspectRatio))) return String(aspectRatio);
+    const ratioMatch = enabled.find((item) => item.ratio === String(aspectRatio));
+    if (ratioMatch) return ratioMatch.code;
+  }
 
   if (size && /^\d+x\d+$/.test(String(size)) && codes.length > 0) {
     // Match a pixel size to the ratio the catalog advertises for it.
@@ -481,8 +516,10 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
           typeof item === 'string' ? unwrapAssetProxyUrl(item) : item,
         );
       } else if (typeof nested[descriptor.key] === 'string') {
-        nested[descriptor.key] = nested[descriptor.key]
-          .split(/[\n,]/)
+        const rawText = nested[descriptor.key].trim();
+        const splitter = /^data:/i.test(rawText) ? /\r?\n/ : /[\n,]/;
+        nested[descriptor.key] = rawText
+          .split(splitter)
           .map((item) => unwrapAssetProxyUrl(item.trim()))
           .filter(Boolean);
       }

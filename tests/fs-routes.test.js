@@ -584,5 +584,17 @@ describe('FS Routes', () => {
         serverConfig.fsMaxListEntries = prevMax;
       }
     });
+
+    test('rejects oversized dir/path parameters over 4096 chars on list, select, and read', async () => {
+      const longPath = 'a/'.repeat(2100);
+      const listRes = await request(app).get('/api/fs/list').query({ dir: longPath });
+      expect(listRes.status).toBe(400);
+
+      const selectRes = await request(app).post('/api/fs/workspace/select').send({ dir: longPath });
+      expect(selectRes.status).toBe(400);
+
+      const readRes = await request(app).get('/api/fs/read').query({ path: longPath });
+      expect(readRes.status).toBe(400);
+    });
   });
 });

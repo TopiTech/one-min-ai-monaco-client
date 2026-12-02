@@ -386,9 +386,29 @@ async function loadPendingCommands() {
   return _pendingLoadReady;
 }
 
+function serializeRedactedRecord(rawRecord) {
+  const secrets = getActiveSecretValues().filter((s) => s.length >= 6);
+  return JSON.stringify(
+    rawRecord,
+    (_key, value) => {
+      if (typeof value === 'string') {
+        let maskedValue = value;
+        for (const secret of secrets) {
+          if (maskedValue.includes(secret)) {
+            maskedValue = maskedValue.split(secret).join('***MASKED***');
+          }
+        }
+        return maskedValue;
+      }
+      return value;
+    },
+    2,
+  );
+}
+
 const pendingWriter = createDebouncedFileWriter(
   PENDING_COMMANDS_FILE,
-  () => JSON.stringify(Object.fromEntries(pendingCommands), null, 2),
+  () => serializeRedactedRecord(Object.fromEntries(pendingCommands)),
   { label: 'pending commands' },
 );
 
@@ -447,30 +467,7 @@ async function loadSessions() {
 
 const sessionWriter = createDebouncedFileWriter(
   SESSIONS_FILE,
-  () => {
-    const rawSessions = Object.fromEntries(sessions);
-    const secrets = getActiveSecretValues().filter((s) => s.length >= 8);
-    // SEC-4: Mask sensitive keys if present in the data.
-    // Note: API keys should not normally appear in session data (they are
-    // only sent via HTTP headers in callOneMin), but this is a defense-in-depth
-    // measure to prevent accidental leakage.
-    return JSON.stringify(
-      rawSessions,
-      (key, value) => {
-        if (typeof value === 'string') {
-          let maskedValue = value;
-          for (const secret of secrets) {
-            if (maskedValue.includes(secret)) {
-              maskedValue = maskedValue.split(secret).join('***MASKED***');
-            }
-          }
-          return maskedValue;
-        }
-        return value;
-      },
-      2,
-    );
-  },
+  () => serializeRedactedRecord(Object.fromEntries(sessions)),
   { label: 'sessions' },
 );
 
@@ -571,23 +568,30 @@ function cleanupExpiredSessions() {
       if (now - runningSince > maxRunningMs) {
         logger.warn('Zombie running session detected, scheduling idle reset', { sessionId: id });
         const zombieToken = session.runningToken || null;
-        void sessionLock.acquire(getSessionLockKey(id), async () => {
-          const current = sessions.get(id);
-          if (!current || current !== session || current.status !== 'running') return;
-          if (zombieToken && current.runningToken !== zombieToken) return;
-          const elapsed = Date.now() - (current.runningSince || current.lastAccessedAt);
-          if (elapsed <= maxRunningMs) return;
-          current.status = 'idle';
-          delete current.runningSince;
-          delete current.runningToken;
-          if (Date.now() - current.lastAccessedAt > serverConfig.sessionTtlMs) {
-            sessions.delete(id);
-            if (purgePendingCommandsForSession(id)) {
-              savePendingCommands();
+        void sessionLock
+          .acquire(getSessionLockKey(id), async () => {
+            const current = sessions.get(id);
+            if (!current || current !== session || current.status !== 'running') return;
+            if (zombieToken && current.runningToken !== zombieToken) return;
+            const elapsed = Date.now() - (current.runningSince || current.lastAccessedAt);
+            if (elapsed <= maxRunningMs) return;
+            current.status = 'idle';
+            delete current.runningSince;
+            delete current.runningToken;
+            if (Date.now() - current.lastAccessedAt > serverConfig.sessionTtlMs) {
+              sessions.delete(id);
+              if (purgePendingCommandsForSession(id)) {
+                savePendingCommands();
+              }
             }
-          }
-          saveSessions();
-        });
+            await saveSessions();
+          })
+          .catch((err) => {
+            logger.error('Zombie session cleanup failed', {
+              sessionId: id,
+              error: err?.message || String(err),
+            });
+          });
       }
       continue;
     }
@@ -654,7 +658,7 @@ cleanupTimer.unref();
  */
 router.post('/sessions', async (req, res, next) => {
   try {
-    const result = sessionCreateSchema.safeParse(req.body);
+    const result = sessionCreateSchema.safeParse(req.body === undefined ? {} : req.body);
     if (!result.success)
       return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
     const { id, cwd, task } = result.data;
@@ -802,10 +806,42 @@ router.get('/sessions', (_req, res) => {
   res.json({ sessions: list });
 });
 
+function initAgentSseStream(res) {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  const heartbeatInterval = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) {
+      try {
+        res.write(':\n\n');
+      } catch {
+        clearInterval(heartbeatInterval);
+      }
+    }
+  }, 15_000);
+  heartbeatInterval.unref?.();
+  return {
+    onOutput: (type, text) => {
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.write(`event: ${type}\n`);
+          res.write(`data: ${JSON.stringify({ text })}\n\n`);
+        } catch {
+          // Ignore write failure on tearing-down stream
+        }
+      }
+    },
+    stopHeartbeat: () => clearInterval(heartbeatInterval),
+  };
+}
+
 /**
  * Execute a command within a session.
  */
 router.post('/sessions/:id/commands', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req, res);
     if (!session) return;
@@ -911,22 +947,14 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       command: command.split(/\s+/)[0],
     });
 
-    const requestAbort = bindRequestAbortSignal(res);
     let result;
+    let stopHeartbeat = () => {};
     try {
       let onOutput = null;
       if (isStream) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
-        res.flushHeaders();
-
-        onOutput = (type, text) => {
-          if (!res.writableEnded && !res.destroyed) {
-            res.write(`event: ${type}\n`);
-            res.write(`data: ${JSON.stringify({ text })}\n\n`);
-          }
-        };
+        const sseStream = initAgentSseStream(res);
+        onOutput = sseStream.onOutput;
+        stopHeartbeat = sseStream.stopHeartbeat;
       }
 
       result = await executeCommand(command, {
@@ -941,15 +969,19 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
           const safeError = shouldExposeErrorText(err?.status || 500, req)
             ? redactSecrets(String(err?.message || 'Command execution error'))
             : 'Command execution failed';
-          res.write(`event: error\n`);
-          res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
-          res.end();
+          try {
+            res.write(`event: error\n`);
+            res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
+            res.end();
+          } catch {
+            // Ignore write failure on tearing-down stream
+          }
         }
         return;
       }
       throw err;
     } finally {
-      requestAbort.cleanup();
+      stopHeartbeat();
       if (!result && session.status === 'running' && session.runningToken === runningToken) {
         await sessionLock.acquire(getSessionLockKey(session.id), async () => {
           if (session.status === 'running' && session.runningToken === runningToken) {
@@ -999,6 +1031,8 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       return;
     }
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -1006,6 +1040,7 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
  * Approve and execute a pending command.
  */
 router.post('/sessions/:id/approve', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req, res);
     if (!session) return;
@@ -1093,22 +1128,14 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       command: pending.command.split(/\s+/)[0],
     });
 
-    const requestAbort = bindRequestAbortSignal(res);
     let result;
+    let stopHeartbeat = () => {};
     try {
       let onOutput = null;
       if (isStream) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
-        res.flushHeaders();
-
-        onOutput = (type, text) => {
-          if (!res.writableEnded && !res.destroyed) {
-            res.write(`event: ${type}\n`);
-            res.write(`data: ${JSON.stringify({ text })}\n\n`);
-          }
-        };
+        const sseStream = initAgentSseStream(res);
+        onOutput = sseStream.onOutput;
+        stopHeartbeat = sseStream.stopHeartbeat;
       }
 
       result = await executeCommand(pending.command, {
@@ -1123,15 +1150,19 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
           const safeError = shouldExposeErrorText(err?.status || 500, req)
             ? redactSecrets(String(err?.message || 'Command execution error'))
             : 'Command execution failed';
-          res.write(`event: error\n`);
-          res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
-          res.end();
+          try {
+            res.write(`event: error\n`);
+            res.write(`data: ${JSON.stringify({ error: safeError })}\n\n`);
+            res.end();
+          } catch {
+            // Ignore write failure on tearing-down stream
+          }
         }
         return;
       }
       throw err;
     } finally {
-      requestAbort.cleanup();
+      stopHeartbeat();
       if (!result && session.status === 'running' && session.runningToken === runningToken) {
         await sessionLock.acquire(getSessionLockKey(session.id), async () => {
           if (session.status === 'running' && session.runningToken === runningToken) {
@@ -1184,6 +1215,8 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       return;
     }
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -1206,8 +1239,8 @@ router.get('/sessions/:id/files', async (req, res, next) => {
     assertNotProtectedPath(realPath);
 
     const stat = await fs.stat(realPath);
-    if (stat.isDirectory()) {
-      return res.status(400).json({ error: 'Specified path is a directory' });
+    if (!stat.isFile()) {
+      return res.status(400).json({ error: 'Specified path is not a regular file' });
     }
     if (stat.size > serverConfig.agentMaxReadSize) {
       return res.status(413).json({
@@ -1292,23 +1325,45 @@ router.post('/sessions/:id/files', async (req, res, next) => {
  * Search files within session context.
  */
 let _isRgAvailable = null;
+let _rgAvailabilityProbe = null;
+
 async function checkRgAvailable() {
   if (_isRgAvailable !== null) return _isRgAvailable;
-  return new Promise((resolve) => {
+  if (_rgAvailabilityProbe) return _rgAvailabilityProbe;
+  _rgAvailabilityProbe = new Promise((resolve) => {
+    let settled = false;
     const child = spawn('rg', ['--version'], {
       stdio: 'ignore',
       env: getSafeEnv(),
       windowsHide: true,
     });
-    child.on('close', (code) => {
-      _isRgAvailable = code === 0;
-      resolve(_isRgAvailable);
-    });
-    child.on('error', () => {
-      _isRgAvailable = false;
-      resolve(false);
-    });
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Best-effort cleanup for hung probe
+      }
+      if (!settled) {
+        settled = true;
+        _isRgAvailable = false;
+        resolve(false);
+      }
+    }, 3000);
+    timer.unref?.();
+    const finishProbe = (available) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        _isRgAvailable = available;
+        resolve(available);
+      }
+    };
+    child.once('close', (code) => finishProbe(code === 0));
+    child.once('error', () => finishProbe(false));
+  }).finally(() => {
+    _rgAvailabilityProbe = null;
   });
+  return _rgAvailabilityProbe;
 }
 
 async function searchWithRg(dir, query, maxResults, signal) {
@@ -1353,10 +1408,25 @@ async function searchWithRg(dir, query, maxResults, signal) {
     let stopped = false;
     let aborted = false;
     let sawError = false;
+    const scheduleTermination = () => {
+      killProcessTree(child, false);
+      if (!forceKillTimeoutId) {
+        forceKillTimeoutId = setTimeout(() => {
+          if (child.exitCode === null) {
+            killProcessTree(child, true);
+          }
+        }, 5000);
+        forceKillTimeoutId.unref?.();
+      }
+    };
+    const cleanupProcessTracking = () => {
+      clearTimeout(forceKillTimeoutId);
+      activeSearchProcesses.delete(child);
+    };
     const onAbort = () => {
       aborted = true;
       stopped = true;
-      killProcessTree(child, false);
+      scheduleTermination();
       child.stdout?.destroy?.();
       finish(null);
     };
@@ -1364,21 +1434,13 @@ async function searchWithRg(dir, query, maxResults, signal) {
       if (settled) return;
       settled = true;
       clearTimeout(searchTimeoutId);
-      clearTimeout(forceKillTimeoutId);
       signal?.removeEventListener?.('abort', onAbort);
-      activeSearchProcesses.delete(child);
       resolve(value);
     };
     signal?.addEventListener?.('abort', onAbort, { once: true });
     const searchTimeoutId = setTimeout(() => {
       timedOut = true;
-      killProcessTree(child, false);
-      forceKillTimeoutId = setTimeout(() => {
-        if (child.exitCode === null) {
-          killProcessTree(child, true);
-        }
-      }, 5000);
-      forceKillTimeoutId.unref?.();
+      scheduleTermination();
     }, serverConfig.commandTimeoutMs || 30_000);
     searchTimeoutId.unref?.();
     // M-5: Parse lines as they arrive so we can stop early without
@@ -1419,7 +1481,7 @@ async function searchWithRg(dir, query, maxResults, signal) {
         const keepGoing = processLine(line);
         if (!keepGoing) {
           stopped = true;
-          killProcessTree(child, false);
+          scheduleTermination();
           child.stdout?.destroy?.();
           return;
         }
@@ -1433,6 +1495,7 @@ async function searchWithRg(dir, query, maxResults, signal) {
     });
 
     child.on('close', (code) => {
+      cleanupProcessTracking();
       // code 1 means "no matches" in ripgrep, which is a successful result unless timed out.
       if ((!stopped && timedOut) || aborted || (code !== 0 && code !== 1 && !stopped)) {
         sawError = true;
@@ -1445,6 +1508,7 @@ async function searchWithRg(dir, query, maxResults, signal) {
     });
 
     child.on('error', () => {
+      cleanupProcessTracking();
       finish(null);
     });
   });
@@ -1503,6 +1567,9 @@ router.get('/sessions/:id/search', async (req, res, next) => {
       const fallbackSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(15_000)]);
       await searchInDirectory(realSearchDir, query, results, limit, 0, fallbackSignal);
       if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
+      if (fallbackSignal.aborted) {
+        return res.status(503).json({ error: 'Search process failed or timed out.' });
+      }
     }
 
     res.json({
@@ -1748,6 +1815,8 @@ function compileGlobMatcher(glob) {
 /**
  * Recursively find files matching a glob pattern up to maxResults.
  */
+const MAX_FIND_FILES_VISITED = 50_000;
+
 async function findFilesRecursively(
   dir,
   pattern,
@@ -1756,16 +1825,24 @@ async function findFilesRecursively(
   depth = 0,
   compiledMatcher = null,
   visited = new Set(),
+  signal = undefined,
+  state = { count: 0 },
 ) {
-  if (depth > 10 || maxResults <= 0) return [];
+  if (signal?.aborted || depth > 10 || maxResults <= 0 || state.count >= MAX_FIND_FILES_VISITED) {
+    return [];
+  }
   const results = [];
+  const patternHasSlash = Boolean(pattern && pattern.includes('/'));
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     const matcher = compiledMatcher || compileGlobMatcher(pattern);
 
     for (const entry of entries) {
-      if (results.length >= maxResults) break;
+      if (signal?.aborted || results.length >= maxResults || state.count >= MAX_FIND_FILES_VISITED) {
+        break;
+      }
       if (SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      state.count++;
 
       const fullPath = path.join(dir, entry.name);
       const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
@@ -1784,6 +1861,8 @@ async function findFilesRecursively(
             depth + 1,
             matcher,
             visited,
+            signal,
+            state,
           );
           results.push(...sub);
         } catch {
@@ -1796,7 +1875,7 @@ async function findFilesRecursively(
           pattern === '*' ||
           pattern === '**/*' ||
           matcher.test(relPath) ||
-          matcher.test(entry.name)
+          (!patternHasSlash && matcher.test(entry.name))
         ) {
           results.push({
             name: entry.name,
@@ -1816,6 +1895,7 @@ async function findFilesRecursively(
  * Find files matching a glob pattern within session context.
  */
 router.get('/sessions/:id/find-files', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req, res);
     if (!session) return;
@@ -1829,8 +1909,23 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
     const resolvedDir = validatePath(resolveAgentPath(searchDir, session.cwd));
     const realDir = await resolveValidatedAgentDirectory(resolvedDir);
 
+    const timeoutSignal = AbortSignal.timeout(15_000);
+    const findSignal = AbortSignal.any([requestAbort.signal, timeoutSignal]);
     const matcher = compileGlobMatcher(pattern);
-    const files = await findFilesRecursively(realDir, pattern, maxResults, realDir, 0, matcher);
+    const files = await findFilesRecursively(
+      realDir,
+      pattern,
+      maxResults,
+      realDir,
+      0,
+      matcher,
+      new Set(),
+      findSignal,
+    );
+    if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
+    if (timeoutSignal.aborted) {
+      return res.status(503).json({ error: 'File search timed out.' });
+    }
     res.json({
       dir: realDir,
       pattern,
@@ -1839,6 +1934,8 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
     });
   } catch (err) {
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -1964,14 +2061,15 @@ export function parseSearchReplaceBlocks(diff) {
       }
     } else if (state === 'REPLACE') {
       if (/^>{7}\s*REPLACE\b/.test(trimmed)) {
-        if (currentSearch.length > 0) {
-          blocks.push({
-            search: currentSearch.join('\n'),
-            replace: currentReplace.join('\n'),
-            searchLines: [...currentSearch],
-            replaceLines: [...currentReplace],
-          });
+        if (currentSearch.length === 0) {
+          return [];
         }
+        blocks.push({
+          search: currentSearch.join('\n'),
+          replace: currentReplace.join('\n'),
+          searchLines: [...currentSearch],
+          replaceLines: [...currentReplace],
+        });
         state = 'IDLE';
       } else {
         currentReplace.push(line);
