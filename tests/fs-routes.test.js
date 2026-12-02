@@ -88,7 +88,9 @@ describe('FS Routes', () => {
     test('lists directory contents', async () => {
       const res = await request(app).get('/api/fs/list').query({ dir: tmpDir });
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('dir', tmpDir);
+      // The route returns the canonical (real) path, which differs from the
+      // requested path when os.tmpdir() uses a Windows 8.3 short name.
+      expect(res.body).toHaveProperty('dir', await fs.realpath(tmpDir));
       expect(Array.isArray(res.body.items)).toBe(true);
     });
 

@@ -309,7 +309,9 @@ describe('Security fixes regression', () => {
       const file = path.join(tmpDir, 'ok.txt');
       await fs.writeFile(file, 'hi');
       const real = revalidateRealPath(file);
-      expect(real).toBe(file);
+      // Compare against the canonical path: on Windows os.tmpdir() can use an
+      // 8.3 short name (RUNNER~1) while realpath returns the long name.
+      expect(real).toBe(await fs.realpath(file));
     });
 
     test('rejects paths outside allowed roots', async () => {

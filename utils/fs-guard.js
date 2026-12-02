@@ -162,7 +162,15 @@ function resolveRootsRealpaths(roots) {
     try {
       return realpathNativeSync(root);
     } catch {
-      return root;
+      // The root itself may be missing (e.g. a deleted workspace). Resolve the
+      // deepest existing ancestor and rebuild the path from it so Windows
+      // short/long names (RUNNER~1 vs runneradmin) still line up with paths
+      // that were canonicalised earlier.
+      try {
+        return resolvePathWithAncestors(root).realPath;
+      } catch {
+        return root;
+      }
     }
   });
 }
@@ -579,19 +587,42 @@ function isProtectedByPatterns(relativePath, patterns) {
   return patterns.some((re) => re.test(normalized));
 }
 
+function canonicalizeForMatching(targetPath) {
+  try {
+    const { realPath } = resolvePathWithAncestors(targetPath);
+    return realPath;
+  } catch {
+    return null;
+  }
+}
+
 function isPathProtectedByRoot(resolvedPath, root, realRoot, patterns) {
+  const lexicalRoot = path.resolve(root);
+  let candidatePath = resolvedPath;
   let matchedRoot = isSubPath(resolvedPath, realRoot) ? realRoot : null;
+  if (!matchedRoot && isSubPath(resolvedPath, lexicalRoot)) {
+    matchedRoot = lexicalRoot;
+  }
   if (!matchedRoot) {
-    const lexicalRoot = path.resolve(root);
-    if (isSubPath(resolvedPath, lexicalRoot)) {
-      matchedRoot = lexicalRoot;
+    // The path may be expressed with the lexical (possibly symlinked or
+    // short-named) form of the root. Resolve its real path and retry so
+    // protection checks cannot be bypassed with RUNNER~1-style aliases.
+    const canonicalPath = canonicalizeForMatching(resolvedPath);
+    if (canonicalPath && canonicalPath !== resolvedPath) {
+      if (isSubPath(canonicalPath, realRoot)) {
+        matchedRoot = realRoot;
+        candidatePath = canonicalPath;
+      } else if (isSubPath(canonicalPath, lexicalRoot)) {
+        matchedRoot = lexicalRoot;
+        candidatePath = canonicalPath;
+      }
     }
   }
   if (!matchedRoot) {
     return false;
   }
 
-  const relativePath = path.relative(matchedRoot, resolvedPath);
+  const relativePath = path.relative(matchedRoot, candidatePath);
   if (!relativePath) {
     return false;
   }
