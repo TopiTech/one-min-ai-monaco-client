@@ -8,6 +8,7 @@ import { jest } from '@jest/globals';
 import request from 'supertest';
 
 const { createApp } = await import('../server.js');
+const { serverConfig } = await import('../config/server.js');
 const { resolveCodeRunTmpDir } = await import('../config/paths.js');
 const { sanitizePayload, registerSecretProvider } = await import('../utils/sanitize.js');
 const { normalizeOneMinRawResponse, normalizeOneMinResponse } = await import('../utils/api-client.js');
@@ -390,14 +391,21 @@ describe('Deep Review Fixes Regression Suite', () => {
 
   describe('Batch 3: Route security, AbortError handling, large diffs, session sweep, and SSE redaction', () => {
     test('POST /api/code/run keeps cwd inside PROJECT_ROOT when filePath is "." and code is provided', async () => {
-      const app = createApp({ requireLocalAuth: false, enableRateLimit: false });
-      const res = await request(app).post('/api/code/run').send({
-        filePath: '.',
-        language: 'javascript',
-        code: 'console.log(process.cwd())',
-      });
-      expect(res.status).toBe(200);
-      expect(res.body.stdout.trim()).toBe(path.resolve(process.cwd()));
+      // `/api/code/run` is opt-in via ENABLE_CODE_RUN, which CI does not set.
+      const prevEnableCodeRun = serverConfig.enableCodeRun;
+      serverConfig.enableCodeRun = true;
+      try {
+        const app = createApp({ requireLocalAuth: false, enableRateLimit: false });
+        const res = await request(app).post('/api/code/run').send({
+          filePath: '.',
+          language: 'javascript',
+          code: 'console.log(process.cwd())',
+        });
+        expect(res.status).toBe(200);
+        expect(res.body.stdout.trim()).toBe(path.resolve(process.cwd()));
+      } finally {
+        serverConfig.enableCodeRun = prevEnableCodeRun;
+      }
     });
 
     test('POST /api/settings/keys returns 502 instead of hanging when upstream verification throws AbortError', async () => {
