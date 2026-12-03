@@ -1,5 +1,6 @@
 package com.topitech.oneminai;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -122,6 +123,7 @@ public class MainActivity extends BridgeActivity {
     private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
     private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService downloadExecutor = Executors.newFixedThreadPool(2);
     private final AtomicLong incomingIntentSeq = new AtomicLong(0L);
 
     private volatile String pendingStartupError = null;
@@ -168,6 +170,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         shareExecutor.shutdownNow();
+        downloadExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -332,10 +335,7 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             final String cookies = CookieManager.getInstance().getCookie(url);
-            new Thread(
-                () -> downloadLoopbackFile(url, cookies, contentDisposition, mimeType),
-                "android-download"
-            ).start();
+            downloadExecutor.execute(() -> downloadLoopbackFile(url, cookies, contentDisposition, mimeType));
         });
     }
 
@@ -373,22 +373,28 @@ public class MainActivity extends BridgeActivity {
             String fileName = URLUtil.guessFileName(urlStr, contentDisposition, resolvedMime);
             byte[] bytes = readStreamBounded(conn.getInputStream(), 50L * 1024L * 1024L);
             SaveResult saved = saveBytesToDeviceStorage(bytes, resolvedMime, fileName);
-            runOnUiThread(() ->
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    return;
+                }
                 Toast.makeText(
                     MainActivity.this,
                     "保存しました: " + saved.fileName,
                     Toast.LENGTH_SHORT
-                ).show()
-            );
+                ).show();
+            });
         } catch (Exception e) {
             Log.e(TAG, "Download failed", e);
-            runOnUiThread(() ->
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    return;
+                }
                 Toast.makeText(
                     MainActivity.this,
                     "保存に失敗しました: " + e.getMessage(),
                     Toast.LENGTH_LONG
-                ).show()
-            );
+                ).show();
+            });
         } finally {
             if (conn != null) {
                 conn.disconnect();
@@ -750,9 +756,24 @@ public class MainActivity extends BridgeActivity {
         return uris;
     }
 
+    private static boolean isAllowedShareUriScheme(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        return (
+            ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(scheme) ||
+            ContentResolver.SCHEME_ANDROID_RESOURCE.equalsIgnoreCase(scheme)
+        );
+    }
+
     private StagedShareFile stageIncomingShareUri(Uri uri) {
         ContentResolver resolver = getContentResolver();
         if (uri == null || resolver == null) {
+            return null;
+        }
+        if (!isAllowedShareUriScheme(uri)) {
+            Log.w(TAG, "Rejected incoming share URI with disallowed scheme: " + uri.getScheme());
             return null;
         }
         String mimeType = resolver.getType(uri);
@@ -1176,20 +1197,40 @@ public class MainActivity extends BridgeActivity {
             return ok.get();
         }
 
+        private void launchShareChooser(Intent shareIntent, String chooserTitle) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    return;
+                }
+                Intent chooser = Intent.createChooser(shareIntent, chooserTitle);
+                if ((shareIntent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+                try {
+                    startActivity(chooser);
+                } catch (ActivityNotFoundException e) {
+                    Log.w(TAG, "No activity found to handle share chooser", e);
+                    Toast.makeText(
+                        MainActivity.this,
+                        "共有可能なアプリが見つかりませんでした",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
+            });
+        }
+
         @JavascriptInterface
         public boolean shareText(String title, String text) {
             if (!isCallerTrustedBff() || text == null || text.isEmpty()) {
                 return false;
             }
-            runOnUiThread(() -> {
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType("text/plain");
-                if (title != null && !title.isEmpty()) {
-                    shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
-                }
-                shareIntent.putExtra(Intent.EXTRA_TEXT, text);
-                startActivity(Intent.createChooser(shareIntent, title != null && !title.isEmpty() ? title : "共有"));
-            });
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType("text/plain");
+            if (title != null && !title.isEmpty()) {
+                shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+            }
+            shareIntent.putExtra(Intent.EXTRA_TEXT, text);
+            launchShareChooser(shareIntent, title != null && !title.isEmpty() ? title : "共有");
             return true;
         }
 
@@ -1262,16 +1303,12 @@ public class MainActivity extends BridgeActivity {
                     getPackageName() + ".fileprovider",
                     outFile
                 );
-                runOnUiThread(() -> {
-                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                    shareIntent.setType(resolvedMime);
-                    shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-                    shareIntent.setClipData(ClipData.newRawUri("", contentUri));
-                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    Intent chooser = Intent.createChooser(shareIntent, safeName);
-                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(chooser);
-                });
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType(resolvedMime);
+                shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                shareIntent.setClipData(ClipData.newRawUri("", contentUri));
+                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                launchShareChooser(shareIntent, safeName);
                 res.put("ok", true);
             } catch (Exception e) {
                 Log.e(TAG, "shareMediaBase64 failed", e);

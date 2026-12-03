@@ -28,6 +28,23 @@ const files = [
   },
 ];
 
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function renameWithRetry(from, to, maxAttempts = 5, delayMs = 100) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if (attempt === maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        throw err;
+      }
+      Atomics.wait(sleepBuffer, 0, 0, delayMs);
+    }
+  }
+}
+
 let copied = 0;
 for (const f of files) {
   if (!existsSync(f.src)) {
@@ -39,7 +56,7 @@ for (const f of files) {
   const tmpDest = `${f.dest}.tmp-${process.pid}`;
   try {
     cpSync(f.src, tmpDest, { recursive: false });
-    renameSync(tmpDest, f.dest);
+    renameWithRetry(tmpDest, f.dest);
     copied++;
   } catch (err) {
     try {

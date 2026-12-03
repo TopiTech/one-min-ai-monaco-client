@@ -401,4 +401,21 @@ describe('public api wrapper', () => {
     await reader.read();
     expect(listeners.size).toBe(0);
   });
+
+  test('assetUrl passes safe data/blob URIs through directly while proxying unsafe schemes', async () => {
+    const { assetUrl } = await loadApiModule();
+
+    expect(assetUrl('blob:https://example.com/1234-abcd')).toBe('blob:https://example.com/1234-abcd');
+    expect(assetUrl('data:image/avif;base64,AAAA')).toBe('data:image/avif;base64,AAAA');
+    expect(assetUrl('data:video/mp4;base64,AAAA')).toBe('data:video/mp4;base64,AAAA');
+    expect(assetUrl('data:image/png;base64,iVBOR\nw0KG')).toBe('data:image/png;base64,iVBOR\nw0KG');
+
+    expect(assetUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(
+      '/api/assets/proxy?key=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2Zz4%3D',
+    );
+    expect(assetUrl('data:text/html;base64,PGgxPg==')).toBe(
+      '/api/assets/proxy?key=data%3Atext%2Fhtml%3Bbase64%2CPGgxPg%3D%3D',
+    );
+    expect(assetUrl('blob:null/1234')).toBe('/api/assets/proxy?key=blob%3Anull%2F1234');
+  });
 });

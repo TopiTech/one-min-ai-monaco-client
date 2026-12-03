@@ -85,7 +85,7 @@ const ASPECT_RATIO_SIZES = Object.freeze({
 });
 
 export function aspectRatioToSize(aspectRatio) {
-  return ASPECT_RATIO_SIZES[aspectRatio] || '1024x1024';
+  return Object.hasOwn(ASPECT_RATIO_SIZES, aspectRatio) ? ASPECT_RATIO_SIZES[aspectRatio] : '1024x1024';
 }
 
 function supportedParamList(descriptors) {
@@ -142,7 +142,9 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
       Object.assign(values, mapped.values);
       continue;
     }
-    const targets = CANONICAL_TARGETS[canonicalKey];
+    const targets = Object.hasOwn(CANONICAL_TARGETS, canonicalKey)
+      ? CANONICAL_TARGETS[canonicalKey]
+      : undefined;
     if (!targets) continue;
     const targetKey = targets.find((key) => byKey.has(key));
     if (targetKey) {
@@ -185,7 +187,10 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
   }
 
   const normalizedFeature = String(feature || '').toUpperCase();
-  const modelDefaults = MODEL_REQUIRED_PARAM_DEFAULTS[`${normalizedFeature}:${model}`] || {};
+  const modelDefaultsKey = `${normalizedFeature}:${model}`;
+  const modelDefaults = Object.hasOwn(MODEL_REQUIRED_PARAM_DEFAULTS, modelDefaultsKey)
+    ? MODEL_REQUIRED_PARAM_DEFAULTS[modelDefaultsKey]
+    : {};
   for (const descriptor of descriptors) {
     if (!descriptor.required) continue;
     if (isProvided(values[descriptor.key])) continue;
@@ -193,11 +198,11 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
       values[descriptor.key] = descriptor.default;
       continue;
     }
-    if (descriptor.key in modelDefaults) {
+    if (Object.hasOwn(modelDefaults, descriptor.key)) {
       values[descriptor.key] = modelDefaults[descriptor.key];
       continue;
     }
-    if (descriptor.key in REQUIRED_PARAM_DEFAULTS) {
+    if (Object.hasOwn(REQUIRED_PARAM_DEFAULTS, descriptor.key)) {
       values[descriptor.key] = REQUIRED_PARAM_DEFAULTS[descriptor.key];
     }
   }
@@ -210,7 +215,7 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
   // (including dynamic model fields such as swapImageUrl, targetImageUrl, maskUrl,
   // referenceImage1, and image-array parameters).
   for (const descriptor of descriptors) {
-    if (!(descriptor.key in values)) continue;
+    if (!Object.hasOwn(values, descriptor.key)) continue;
     if (descriptor.type === 'image' && typeof values[descriptor.key] === 'string') {
       values[descriptor.key] = extractAssetKey(values[descriptor.key].trim());
     } else if (descriptor.type === 'array' && IMAGE_ARRAY_KEYS.has(descriptor.key)) {

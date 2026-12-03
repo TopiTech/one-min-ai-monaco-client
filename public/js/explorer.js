@@ -1,6 +1,30 @@
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { t } from './i18n.js';
+import { SVG_NS } from './utils.js';
+
+function createToggleChevronSvg() {
+  const createSvgEl = (tag) =>
+    typeof document.createElementNS === 'function'
+      ? document.createElementNS(SVG_NS, tag)
+      : document.createElement(tag);
+  const svg = createSvgEl('svg');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'toggle');
+  svg.setAttribute('xmlns', SVG_NS);
+  svg.setAttribute('width', '10');
+  svg.setAttribute('height', '10');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '3');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  const polyline = createSvgEl('polyline');
+  polyline.setAttribute('points', '9 18 15 12 9 6');
+  svg.appendChild(polyline);
+  return svg;
+}
 
 export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks = {}) {
   let _currentDir = null;
@@ -301,7 +325,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       pdf: '📑',
       zip: '📦',
     };
-    return map[ext] || '📄';
+    return Object.hasOwn(map, ext) ? map[ext] : '📄';
   }
 
   async function renderTreeNodes(items, container, depth = 0) {
@@ -317,7 +341,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       const toggle = document.createElement('span');
       toggle.className = 'node-toggle';
       if (item.isDirectory) {
-        toggle.innerHTML = `<svg role="img" aria-label="toggle" xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>`;
+        toggle.appendChild(createToggleChevronSvg());
       }
       node.appendChild(toggle);
 

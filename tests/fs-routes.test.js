@@ -599,4 +599,51 @@ describe('FS Routes', () => {
       expect(readRes.status).toBe(400);
     });
   });
+
+  describe('POST /api/fs/rename case-only and collision regressions', () => {
+    test('preserves target casing for case-only renames and blocks colliding existing destinations', async () => {
+      const upperPath = path.join(tmpDir, 'CaseFile.txt');
+      const lowerPath = path.join(tmpDir, 'casefile.txt');
+      await fs.writeFile(upperPath, 'case rename content');
+
+      const res = await request(app).post('/api/fs/rename').send({
+        oldPath: upperPath,
+        newPath: lowerPath,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.ok).toBe(true);
+      expect(path.basename(res.body.newPath)).toBe('casefile.txt');
+
+      const entries = await fs.readdir(tmpDir);
+      expect(entries).toContain('casefile.txt');
+      expect(await fs.readFile(lowerPath, 'utf-8')).toBe('case rename content');
+
+      const existingOther = path.join(tmpDir, 'existing-other.txt');
+      await fs.writeFile(existingOther, 'keep me intact');
+      const collisionRes = await request(app).post('/api/fs/rename').send({
+        oldPath: lowerPath,
+        newPath: existingOther,
+      });
+      expect(collisionRes.status).toBe(400);
+      expect(await fs.readFile(lowerPath, 'utf-8')).toBe('case rename content');
+      expect(await fs.readFile(existingOther, 'utf-8')).toBe('keep me intact');
+
+      const hardLinkPath = path.join(tmpDir, 'hardlink-other.txt');
+      let linked = false;
+      try {
+        await fs.link(lowerPath, hardLinkPath);
+        linked = true;
+      } catch {
+        // Hard links may not be permitted in all environments
+      }
+      if (linked) {
+        const hardLinkRes = await request(app).post('/api/fs/rename').send({
+          oldPath: lowerPath,
+          newPath: hardLinkPath,
+        });
+        expect(hardLinkRes.status).toBe(400);
+        expect(await fs.readFile(hardLinkPath, 'utf-8')).toBe('case rename content');
+      }
+    });
+  });
 });

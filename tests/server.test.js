@@ -538,4 +538,26 @@ describe('Server Factory', () => {
       expect(res.body.error).toBe('Specific upstream validation failure');
     });
   });
+
+  describe('Zero-byte asset upload MIME validation', () => {
+    test('rejects zero-byte upload with disallowed MIME type and accepts zero-byte text/plain', async () => {
+      callOneMin.mockResolvedValue({ asset: { key: 'assets/empty.txt' } });
+
+      const badRes = await request(app).post('/api/assets/upload').attach('asset', Buffer.alloc(0), {
+        filename: 'empty.bin',
+        contentType: 'application/octet-stream',
+      });
+      expect(badRes.status).toBe(415);
+
+      const { validateBufferMimeType } = await import('../utils/mime-guard.js');
+      expect(validateBufferMimeType(Buffer.alloc(0), '   ')).toBe(false);
+      expect(validateBufferMimeType(Buffer.alloc(0), '; charset=utf-8')).toBe(false);
+
+      const okRes = await request(app).post('/api/assets/upload').attach('asset', Buffer.alloc(0), {
+        filename: 'empty.txt',
+        contentType: 'text/plain',
+      });
+      expect(okRes.status).toBe(200);
+    });
+  });
 });

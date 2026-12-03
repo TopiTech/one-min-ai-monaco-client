@@ -741,8 +741,7 @@ function setAgentStatus(statusText, statusClass) {
   if (!badge) return;
   const matchedKey =
     AGENT_STATUS_I18N_KEYS.find((key) => t(key) === statusText) ||
-    AGENT_STATUS_DEFAULT_KEYS[statusClass] ||
-    null;
+    (Object.hasOwn(AGENT_STATUS_DEFAULT_KEYS, statusClass) ? AGENT_STATUS_DEFAULT_KEYS[statusClass] : null);
   if (matchedKey) {
     badge.setAttribute?.('data-i18n', matchedKey);
   } else {
@@ -846,6 +845,7 @@ dom.resetAgentBtn.onclick = async () => {
     // user clicks approve after reset).
     document.querySelectorAll('.agent-step.approval').forEach((el) => el.__finalizeApproval?.());
     state.agent.sessionId = null;
+    state.agent.sessionWorkspaceRoot = undefined;
     state.agent.history = [];
     if (previousSessionId) {
       api(`/api/agent/sessions/${encodeURIComponent(previousSessionId)}`, { method: 'DELETE' }).catch(

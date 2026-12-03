@@ -94,6 +94,9 @@ function renameWithRetry(from, to, maxAttempts = 5, delayMs = 100) {
   }
 }
 
+const backup = join(projectRoot, 'public', `.vs-old-${process.pid}`);
+let movedExistingToBackup = false;
+
 try {
   discard(staging);
   cpSync(src, staging, { recursive: true });
@@ -103,10 +106,26 @@ try {
     console.log(`Monaco Editor ${monacoVersion} assets were installed concurrently, skipping copy.`);
     process.exit(0);
   }
-  discard(dest);
+  if (dirExists(dest)) {
+    discard(backup);
+    renameWithRetry(dest, backup);
+    movedExistingToBackup = true;
+  }
   renameWithRetry(staging, dest);
+  if (movedExistingToBackup) {
+    safeDiscard(backup);
+  }
 } catch (err) {
   safeDiscard(staging);
+  if (movedExistingToBackup && !dirExists(dest) && dirExists(backup)) {
+    try {
+      renameWithRetry(backup, dest);
+    } catch {
+      safeDiscard(backup);
+    }
+  } else {
+    safeDiscard(backup);
+  }
   if (hasCurrentCopy()) {
     // Another process finished a valid copy while this one was staging.
     console.log(`Monaco Editor ${monacoVersion} assets were installed concurrently, skipping copy.`);

@@ -207,12 +207,14 @@ const FALLBACK_MODELS_BY_PROVIDER = Object.freeze({
 });
 
 function getFallbackCatalog(providerId = getActiveProvider()) {
-  return FALLBACK_MODELS_BY_PROVIDER[providerId] || FALLBACK_MODELS_BY_PROVIDER['1min'];
+  return Object.hasOwn(FALLBACK_MODELS_BY_PROVIDER, providerId)
+    ? FALLBACK_MODELS_BY_PROVIDER[providerId]
+    : FALLBACK_MODELS_BY_PROVIDER['1min'];
 }
 
 function applyActiveProviderCatalog(providerId = getActiveProvider(), { notifyImage = false } = {}) {
   const fallback = getFallbackCatalog(providerId);
-  const cat = _providerCatalogs[providerId];
+  const cat = Object.hasOwn(_providerCatalogs, providerId) ? _providerCatalogs[providerId] : null;
   _allChatModels =
     Array.isArray(cat?.chatModels) && cat.chatModels.length > 0 ? cat.chatModels : fallback.chatModels;
   _allCodeModels =
@@ -329,7 +331,9 @@ export async function loadModels() {
       syncPickerSelectionsToCatalog(activeProvider, { notifyImage: true });
     }
 
-    const activeSync = _providerCatalogs[activeProvider]?.sync;
+    const activeSync = Object.hasOwn(_providerCatalogs, activeProvider)
+      ? _providerCatalogs[activeProvider]?.sync
+      : null;
     if (activeSync?.source === 'fallback') {
       console.info(activeSync.error || t('model_fetch_warning'));
     }
@@ -365,7 +369,7 @@ export async function refreshModels({ provider, silent = false } = {}) {
   });
   await loadModels();
 
-  const sync = _providerCatalogs[providerId]?.sync;
+  const sync = Object.hasOwn(_providerCatalogs, providerId) ? _providerCatalogs[providerId]?.sync : null;
   if (silent) return sync;
 
   if (sync?.ok === false) {

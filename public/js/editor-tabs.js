@@ -89,6 +89,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
   }
 
   function resetEditorToBlank() {
+    ++_openFileSeq;
     editorState.activeFilePath = null;
     if (editorManager.instance) {
       editorManager.instance.updateOptions({ readOnly: false });
@@ -131,20 +132,28 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     }
   }
 
+  const _closingTabs = new Set();
+
   async function closeTab(filePath) {
+    if (_closingTabs.has(filePath)) return;
     const tabIndex = editorState.openTabs.indexOf(filePath);
     if (tabIndex === -1) return;
 
-    if (editorManager.isDirty(filePath)) {
-      const accepted = await toast.confirm(t('tab_close_confirm'), {
-        confirmText: t('btn_close'),
-        cancelText: t('btn_cancel'),
-        type: 'warning',
-      });
-      if (!accepted) return;
-    }
+    _closingTabs.add(filePath);
+    try {
+      if (editorManager.isDirty(filePath)) {
+        const accepted = await toast.confirm(t('tab_close_confirm'), {
+          confirmText: t('btn_close'),
+          cancelText: t('btn_cancel'),
+          type: 'warning',
+        });
+        if (!accepted) return;
+      }
 
-    closeTabInternal(filePath);
+      closeTabInternal(filePath);
+    } finally {
+      _closingTabs.delete(filePath);
+    }
   }
 
   function releaseClosedTabState(filePath) {
@@ -291,6 +300,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
         if (_saveChains.get(targetPath) === write) _saveChains.delete(targetPath);
       }
       if (wasOpen && !editorState.openTabs?.includes?.(targetPath)) {
+        if (setStatus) setStatus(t('status_ready'));
         return;
       }
       editorManager.markClean(targetPath, savedVersionId);

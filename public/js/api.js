@@ -204,7 +204,10 @@ async function parseJsonOrTextResponse(res) {
 function assetUrl(path) {
   if (!path) return '';
   if (
-    /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(path) ||
+    /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp)|video\/(?:mp4|webm|quicktime|ogg));base64,[A-Za-z0-9+/=\s]+$/i.test(
+      path,
+    ) ||
+    /^blob:https?:\/\/[^\s"'<>]+$/i.test(path) ||
     path.startsWith('/api/assets/proxy?')
   ) {
     return path;

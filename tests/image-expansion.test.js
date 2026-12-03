@@ -848,4 +848,77 @@ describe('Image generation expansion', () => {
       ]);
     });
   });
+
+  describe('Batch 3 schema and prototype hardening regressions', () => {
+    test('gemini-3.1-flash-image-preview exposes aspectRatio as select with 21:9 option', async () => {
+      const res = await request(app).get(
+        '/api/images/capabilities?provider=1min&feature=IMAGE_GENERATOR&model=gemini-3.1-flash-image-preview',
+      );
+      expect(res.status).toBe(200);
+      const byKey = Object.fromEntries(res.body.params.map((p) => [p.key, p]));
+      expect(byKey.aspectRatio).toBeDefined();
+      expect(byKey.aspectRatio.type).toBe('select');
+      expect(byKey.aspectRatio.allowOther).toBe(true);
+      expect(byKey.aspectRatio.options).toContain('21:9');
+    });
+
+    test('POST /api/images/generate rejects __proto__, constructor, prototype, and >64 keys in params', async () => {
+      const sendRaw = (rawJson) =>
+        request(app).post('/api/images/generate').set('Content-Type', 'application/json').send(rawJson);
+
+      const protoRes = await sendRaw(
+        '{"provider":"1min","model":"gpt-image-2","prompt":"a cat","params":{"__proto__":{"polluted":true}}}',
+      );
+      expect(protoRes.status).toBe(400);
+
+      const ctorRes = await sendRaw(
+        '{"provider":"1min","model":"gpt-image-2","prompt":"a cat","params":{"constructor":"bad"}}',
+      );
+      expect(ctorRes.status).toBe(400);
+
+      const prototypeRes = await sendRaw(
+        '{"provider":"1min","model":"gpt-image-2","prompt":"a cat","params":{"prototype":"bad"}}',
+      );
+      expect(prototypeRes.status).toBe(400);
+
+      const oversizedParams = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`k${i}`, 'v']));
+      const tooManyRes = await request(app).post('/api/images/generate').send({
+        provider: '1min',
+        model: 'gpt-image-2',
+        prompt: 'a cat',
+        params: oversizedParams,
+      });
+      expect(tooManyRes.status).toBe(400);
+      expect({}.polluted).toBeUndefined();
+    });
+
+    test('aspectRatioToSize, toOpenAiPixelSize, and buildOneForAllAdditionalFields ignore Object.prototype keys', async () => {
+      const { aspectRatioToSize } = await import('../providers/one-min/images.js');
+      const { toOpenAiPixelSize, buildOneForAllAdditionalFields } =
+        await import('../providers/one-for-all/images.js');
+
+      expect(aspectRatioToSize('constructor')).toBe('1024x1024');
+      expect(aspectRatioToSize('toString')).toBe('1024x1024');
+      expect(toOpenAiPixelSize('constructor')).toBe('1024x1024');
+      expect(toOpenAiPixelSize('toString')).toBe('1024x1024');
+
+      const fields = buildOneForAllAdditionalFields(
+        {
+          additional_fields: [{ code: 'output_format', type: 'STRING', description: 'Output format' }],
+        },
+        'test/model',
+        { constructor: 'bad', toString: 'bad', output_format: 'png' },
+      );
+      expect(fields).toEqual({ output_format: 'png' });
+
+      expect(() =>
+        buildOneForAllAdditionalFields(
+          { additional_fields: [{ code: 'style', type: 'STRING', description: 'Style' }] },
+          'test/model',
+          {},
+          { constructor: 'bad' },
+        ),
+      ).toThrow();
+    });
+  });
 });

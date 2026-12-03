@@ -491,3 +491,42 @@ describe('Batch 1 utility regressions', () => {
     expect(extractTextFromOneMinResponse({ aiRecord: { resultObject: ['ok'] } })).toBe('ok');
   });
 });
+
+describe('Prototype pollution and dispatcher hardening regressions', () => {
+  test('parseXMLTags strips __proto__, constructor, and prototype keys in XML and JSON parameters', () => {
+    const xml =
+      '<call_tool name="read_file">' +
+      '<parameter name="__proto__">{"polluted":true}</parameter>' +
+      '<parameter name="constructor">bad</parameter>' +
+      '<parameter name="prototype">bad</parameter>' +
+      '<parameter name="path">safe.txt</parameter>' +
+      '</call_tool>';
+    const parsedXml = parseXMLTags(xml);
+    expect(parsedXml.toolCall.name).toBe('read_file');
+    expect(parsedXml.toolCall.params).toEqual({ path: 'safe.txt' });
+    expect(Object.hasOwn(parsedXml.toolCall.params, '__proto__')).toBe(false);
+    expect(Object.hasOwn(parsedXml.toolCall.params, 'constructor')).toBe(false);
+    expect(Object.hasOwn(parsedXml.toolCall.params, 'prototype')).toBe(false);
+    expect({}.polluted).toBeUndefined();
+
+    const jsonText =
+      '{"tool":"read_file","params":{"__proto__":{"polluted2":true},"constructor":"bad","prototype":"bad","path":"json.txt"}}';
+    const parsedJson = parseXMLTags(jsonText);
+    expect(parsedJson.toolCall.name).toBe('read_file');
+    expect(parsedJson.toolCall.params).toEqual({ path: 'json.txt' });
+    expect(Object.hasOwn(parsedJson.toolCall.params, '__proto__')).toBe(false);
+    expect(Object.hasOwn(parsedJson.toolCall.params, 'constructor')).toBe(false);
+    expect(Object.hasOwn(parsedJson.toolCall.params, 'prototype')).toBe(false);
+    expect({}.polluted2).toBeUndefined();
+  });
+
+  test('appendStepIcon ignores Object.prototype keys like constructor and toString', () => {
+    for (const badType of ['constructor', 'toString', '__proto__']) {
+      const container = { appendChild: jest.fn() };
+      appendStepIcon(container, badType);
+      expect(container.appendChild).toHaveBeenCalledTimes(2);
+      expect(container.appendChild.mock.calls[0][0].tagName).toBe('svg');
+      expect(container.appendChild.mock.calls[1][0].data.endsWith(': ')).toBe(true);
+    }
+  });
+});

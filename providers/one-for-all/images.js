@@ -439,7 +439,7 @@ export function toOpenAiPixelSize(sizeOrRatio) {
   const value = String(sizeOrRatio || '').trim();
   if (/^\d+x\d+$/.test(value)) return value;
   if (value === 'auto') return 'auto';
-  return RATIO_TO_PIXELS[value] || '1024x1024';
+  return Object.hasOwn(RATIO_TO_PIXELS, value) ? RATIO_TO_PIXELS[value] : '1024x1024';
 }
 
 /**
@@ -476,7 +476,9 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
       Object.assign(nested, mapped.values);
       continue;
     }
-    const targets = CANONICAL_TARGETS[effectiveCanonicalKey];
+    const targets = Object.hasOwn(CANONICAL_TARGETS, effectiveCanonicalKey)
+      ? CANONICAL_TARGETS[effectiveCanonicalKey]
+      : undefined;
     if (!targets) continue;
     const targetKey = targets.find((key) => byKey.has(key));
     if (targetKey) {
@@ -510,7 +512,7 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
   }
 
   for (const descriptor of descriptors) {
-    if (!(descriptor.key in nested)) continue;
+    if (!Object.hasOwn(nested, descriptor.key)) continue;
     if (descriptor.type === 'image' && typeof nested[descriptor.key] === 'string') {
       nested[descriptor.key] = unwrapAssetProxyUrl(nested[descriptor.key]);
     } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {

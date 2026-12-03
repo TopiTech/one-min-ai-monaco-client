@@ -920,24 +920,43 @@ export function createAgentRuntime({
     const loopSignal = loopAbortController.signal;
     let loopExitReason = null;
 
+    const workspaceRoot = dom.explorerPath?.value || '';
+    const createSession = async () => {
+      const sessionData = await api('/api/agent/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: loopSignal,
+        body: JSON.stringify({
+          cwd: workspaceRoot,
+          task: initialInstruction,
+        }),
+      });
+      if (!state.agent.active || loopSignal.aborted) return null;
+      state.agent.sessionId = sessionData.session.id;
+      state.agent.sessionWorkspaceRoot = workspaceRoot;
+      return sessionData.session.id;
+    };
+
     try {
-      const workspaceRoot = dom.explorerPath.value || '';
       setAgentStatus(t('agent_status_initializing', '初期化中...'), 'thinking');
       addTimelineStepAndPrune('user', '指示', initialInstruction);
 
+      if (
+        state.agent.sessionId &&
+        state.agent.sessionWorkspaceRoot !== undefined &&
+        state.agent.sessionWorkspaceRoot !== workspaceRoot
+      ) {
+        const previousId = state.agent.sessionId;
+        state.agent.sessionId = null;
+        state.agent.sessionWorkspaceRoot = undefined;
+        state.agent.history = [];
+        api(`/api/agent/sessions/${encodeURIComponent(previousId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+
       if (!state.agent.sessionId) {
         try {
-          const sessionData = await api('/api/agent/sessions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: loopSignal,
-            body: JSON.stringify({
-              cwd: workspaceRoot,
-              task: initialInstruction,
-            }),
-          });
-          if (!state.agent.active || loopSignal.aborted) return;
-          state.agent.sessionId = sessionData.session.id;
+          const createdId = await createSession();
+          if (!createdId) return;
           addTimelineStepAndPrune(
             'thought',
             'セッション開始',
@@ -957,7 +976,7 @@ export function createAgentRuntime({
         addTimelineStepAndPrune('thought', 'セッション再開', '既存のセッションで追加指示を実行します。');
       }
 
-      const sessionId = state.agent.sessionId;
+      let sessionId = state.agent.sessionId;
       if (state.agent.history.length === 0) {
         // System prompt is now injected fresh on each loop iteration,
         // so we only store the user instruction in history.
@@ -988,14 +1007,36 @@ export function createAgentRuntime({
 
       // Retrieve workspace project metadata once per loop session
       let projectInfoText = '';
+      const formatProjectInfo = (projRes) => {
+        if (!projRes?.project?.hasPackageJson) return '';
+        const p = projRes.project;
+        return `Project: ${p.projectName || 'unnamed'} (${p.projectType}) | Test Command: ${p.testCommand || 'none'} | Configs: ${p.configFiles?.join(', ') || 'none'}`;
+      };
       try {
         const projRes = await api(`/api/agent/sessions/${sessionId}/project-info`, { signal: loopSignal });
-        if (projRes?.project?.hasPackageJson) {
-          const p = projRes.project;
-          projectInfoText = `Project: ${p.projectName || 'unnamed'} (${p.projectType}) | Test Command: ${p.testCommand || 'none'} | Configs: ${p.configFiles?.join(', ') || 'none'}`;
+        projectInfoText = formatProjectInfo(projRes);
+      } catch (projErr) {
+        if (Number(projErr?.status) === 404 && state.agent.active && !loopSignal.aborted) {
+          try {
+            const recoveredId = await createSession();
+            if (!recoveredId) return;
+            sessionId = recoveredId;
+            const projRes = await api(`/api/agent/sessions/${sessionId}/project-info`, {
+              signal: loopSignal,
+            });
+            projectInfoText = formatProjectInfo(projRes);
+          } catch (recoverErr) {
+            if (recoverErr?.name === 'AbortError' || loopSignal.aborted) return;
+            addTimelineStepAndPrune(
+              'error',
+              'セッション作成失敗',
+              `セッションの初期化に失敗しました: ${recoverErr.message}`,
+            );
+            setAgentStatus(t('status_error', 'エラー'), 'error');
+            return;
+          }
         }
-      } catch {
-        // project info is optional enhancement
+        // Other errors: project info is optional enhancement
       }
 
       while (state.agent.active && !loopSignal.aborted && loopCount < maxLoops) {
@@ -1149,7 +1190,7 @@ export function createAgentRuntime({
           let toolSuccess;
 
           try {
-            const handler = agentToolHandlers[toolName];
+            const handler = Object.hasOwn(agentToolHandlers, toolName) ? agentToolHandlers[toolName] : null;
             if (!handler) throw new Error(`未知のツール: ${toolName}`);
 
             const result = await handler({

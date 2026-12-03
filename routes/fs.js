@@ -570,6 +570,27 @@ async function assertDestinationDoesNotExist(srcPath, destPath, srcLstat) {
   }
 }
 
+async function resolveRenameDestinationPath(resolvedNew, safeOldPath, oldLstat) {
+  const isCaseInsensitiveFs = process.platform === 'win32' || process.platform === 'darwin';
+  if (isCaseInsensitiveFs && safeOldPath && oldLstat) {
+    let destLstat = null;
+    try {
+      destLstat = await fs.lstat(resolvedNew);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (destLstat && destLstat.dev === oldLstat.dev && destLstat.ino === oldLstat.ino) {
+      const realNewParent = revalidateRealPath(path.dirname(resolvedNew));
+      const candidateNew = path.join(realNewParent, path.basename(resolvedNew));
+      if (safeOldPath.toLowerCase() === candidateNew.toLowerCase() && safeOldPath !== candidateNew) {
+        assertNotWriteProtectedPath(candidateNew);
+        return candidateNew;
+      }
+    }
+  }
+  return getSafeRealPath(resolvedNew);
+}
+
 router.post('/rename', async (req, res, next) => {
   try {
     const result = renameSchema.safeParse(req.body);
@@ -589,7 +610,7 @@ router.post('/rename', async (req, res, next) => {
       const realOldParent = revalidateRealPath(path.dirname(resolvedOld));
       const safeOldPath = path.join(realOldParent, path.basename(resolvedOld));
       assertNotWriteProtectedPath(safeOldPath);
-      const realNew = await getSafeRealPath(resolvedNew);
+      const realNew = await resolveRenameDestinationPath(resolvedNew, safeOldPath, lstatOld);
       await assertDestinationDoesNotExist(safeOldPath, realNew, lstatOld);
       await renameWithErrorMapping(safeOldPath, realNew);
       return res.json({ ok: true, oldPath: safeOldPath, newPath: realNew });
@@ -607,7 +628,7 @@ router.post('/rename', async (req, res, next) => {
     }
 
     // New path may or may not exist (TOCTOU mitigation)
-    const realNew = await getSafeRealPath(resolvedNew);
+    const realNew = await resolveRenameDestinationPath(resolvedNew, realOld, oldStat);
 
     if (oldStat.isDirectory()) {
       const relativeTarget = path.relative(realOld, realNew);

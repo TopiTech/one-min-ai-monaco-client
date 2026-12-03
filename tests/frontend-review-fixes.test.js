@@ -2563,3 +2563,378 @@ describe('Batch C frontend regressions', () => {
     }
   });
 });
+
+describe('Objective code review batch 3 and 4 regressions', () => {
+  test('agent-core rejects prototype tool names, resets session on workspace change, and recovers from 404 project-info', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevStorage = global.localStorage;
+    installDom();
+
+    try {
+      const { createAgentRuntime } = await import('../public/js/agent-core.js');
+      const dom = {
+        explorerPath: { value: '/ws-alpha' },
+        codeModel: { value: 'qwen3-coder-plus' },
+        startAgentBtn: makeElement('button'),
+        sendAgentFeedbackBtn: makeElement('button'),
+        stopAgentBtn: makeElement('button'),
+        resetAgentBtn: makeElement('button'),
+        agentInstruction: makeElement('textarea'),
+        agentStatus: makeElement('span'),
+      };
+      const agentState = {
+        agent: {
+          active: true,
+          sessionId: null,
+          sessionWorkspaceRoot: undefined,
+          history: [],
+          abortController: null,
+        },
+        editor: { activeFilePath: null },
+      };
+
+      const apiCalls = [];
+      let sessionCounter = 0;
+      let projectInfoAttempts = 0;
+      let chatStep = 0;
+      const runtime = createAgentRuntime({
+        dom,
+        state: agentState,
+        api: (url, opts = {}) => {
+          apiCalls.push({
+            url,
+            method: opts.method || 'GET',
+            body: opts.body ? JSON.parse(opts.body) : null,
+          });
+          if (url === '/api/agent/sessions' && opts.method === 'POST') {
+            sessionCounter++;
+            return Promise.resolve({ session: { id: `sess-${sessionCounter}` } });
+          }
+          if (url.startsWith('/api/agent/sessions/') && opts.method === 'DELETE') {
+            return Promise.resolve({ ok: true });
+          }
+          if (url === '/api/agent/config') return Promise.resolve({ maxLoops: 5, maxParseFailures: 2 });
+          if (url.endsWith('/project-info')) {
+            projectInfoAttempts++;
+            if (projectInfoAttempts === 1) {
+              const err = new Error('Not found');
+              err.status = 404;
+              return Promise.reject(err);
+            }
+            return Promise.resolve({ project: null });
+          }
+          if (url.startsWith('/api/fs/list'))
+            return Promise.resolve({ dir: dom.explorerPath.value, items: [] });
+          if (url === '/api/agent/tokenize') return Promise.resolve({ counts: [], total: 0 });
+          if (url === '/api/agent/chat') {
+            chatStep++;
+            if (chatStep === 1)
+              return Promise.resolve({ text: '<call_tool name="constructor"></call_tool>' });
+            return Promise.resolve({ text: '<finish>done</finish>' });
+          }
+          return Promise.resolve({});
+        },
+        t: (key) => key,
+        parseXMLTags: (text) => {
+          if (text.includes('constructor')) return { toolCall: { name: 'constructor', params: {} } };
+          return { finish: 'done' };
+        },
+        setAgentStatus: () => {},
+        addAgentTimelineStep: () => {},
+        addAgentApprovalStep: () => {},
+      });
+
+      // Run 1: initial /project-info 404 recovers by recreating session (sess-1 -> sess-2),
+      // and <call_tool name="constructor"> produces error response instead of invoking Object constructor.
+      await runtime.runAgentLoop('first run');
+      expect(sessionCounter).toBe(2);
+      expect(agentState.agent.sessionId).toBe('sess-2');
+      expect(agentState.agent.sessionWorkspaceRoot).toBe('/ws-alpha');
+      expect(
+        agentState.agent.history.some(
+          (m) =>
+            m.role === 'user' &&
+            typeof m.content === 'string' &&
+            m.content.includes('未知のツール: constructor'),
+        ),
+      ).toBe(true);
+
+      // Run 2: switch workspace -> deletes old session, clears previous history, creates fresh sess-3
+      dom.explorerPath.value = '/ws-beta';
+      agentState.agent.active = true;
+      await runtime.runAgentLoop('second run');
+
+      expect(apiCalls.some((c) => c.method === 'DELETE' && c.url === '/api/agent/sessions/sess-2')).toBe(
+        true,
+      );
+      expect(agentState.agent.sessionId).toBe('sess-3');
+      expect(agentState.agent.sessionWorkspaceRoot).toBe('/ws-beta');
+      expect(agentState.agent.history[0]).toEqual({ role: 'user', content: 'second run' });
+      expect(
+        agentState.agent.history.some(
+          (m) => typeof m.content === 'string' && m.content.includes('未知のツール: constructor'),
+        ),
+      ).toBe(false);
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.localStorage = prevStorage;
+    }
+  });
+
+  test('explorer renders folder toggle SVG without innerHTML and ignores prototype extensions', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    installDom();
+
+    try {
+      const fileTree = makeElement('div', 'fileTree');
+      const explorerPath = makeElement('input', 'explorerPath');
+      global.fetch = jest.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            dir: '/ws',
+            items: [
+              { name: 'src', isDirectory: true, path: '/ws/src' },
+              { name: 'file.constructor', isDirectory: false, path: '/ws/file.constructor' },
+            ],
+          }),
+        ),
+      );
+      const { createExplorerManager } = await import('../public/js/explorer.js');
+      const explorer = createExplorerManager({ fileTree, explorerPath }, () => {});
+      await explorer.loadWorkspace('/ws');
+
+      const toggleSvg = fileTree.querySelector('.node-toggle')?.querySelector('svg');
+      expect(toggleSvg).not.toBeNull();
+      expect(toggleSvg.getAttribute('aria-label')).toBe('toggle');
+      expect(toggleSvg.querySelector('polyline')).not.toBeNull();
+
+      const icons = fileTree.querySelectorAll('.node-icon');
+      expect(icons[0].textContent).toBe('📁');
+      expect(icons[1].textContent).toBe('📄');
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+    }
+  });
+
+  test('image.js hides aspectRatio in quick-generate mode, protects paramStore keys, and uses copyTextSmart', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    const prevNavigator = global.navigator;
+    const doc = installDom();
+
+    try {
+      const storage = new Map([
+        ['monaco_client_active_provider', '1min'],
+        [
+          'monaco_image_model_params',
+          '{"__proto__":{"bad":"val"},"1min|IMAGE_GENERATOR|gemini-3.1-flash-image-preview":{"temperature":"0.7"}}',
+        ],
+      ]);
+      global.localStorage = {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, v),
+        removeItem: (k) => storage.delete(k),
+      };
+      const featureEl = makeElement('select', 'imageFeature');
+      featureEl.value = 'IMAGE_GENERATOR';
+      const section = makeElement('div', 'modelParamsSection');
+      const grid = makeElement('div', 'modelParamsGrid');
+      const aspectRatioEl = makeElement('select', 'aspectRatio');
+      aspectRatioEl.value = '16:9';
+      const byId = new Map([
+        ['imageFeature', featureEl],
+        ['modelParamsSection', section],
+        ['modelParamsGrid', grid],
+        ['aspectRatio', aspectRatioEl],
+        ['csp-dynamic-styles', styleEl],
+      ]);
+      doc.getElementById = (id) => byId.get(id) || null;
+
+      const copyToClipboard = jest.fn(() => true);
+      global.window = {
+        dispatchEvent: () => {},
+        matchMedia: () => ({ matches: false }),
+        OneMinAndroid: { copyToClipboard },
+      };
+      global.navigator = {};
+
+      global.fetch = jest.fn((url) => {
+        if (url.startsWith('/api/images/capabilities')) {
+          return Promise.resolve(
+            jsonResponse({
+              provider: '1min',
+              feature: 'IMAGE_GENERATOR',
+              model: 'gemini-3.1-flash-image-preview',
+              params: [
+                { key: 'aspectRatio', type: 'select', options: ['1:1', '16:9'], default: '1:1' },
+                { key: 'temperature', type: 'number', min: 0, max: 2, default: 1.0 },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(jsonResponse({ aiRecord: { resultObject: ['Analyzed text result'] } }));
+      });
+
+      const { toast } = await import('../public/js/toast.js');
+      const errorSpy = jest.spyOn(toast, 'error').mockImplementation(() => {});
+      const successSpy = jest.spyOn(toast, 'success').mockImplementation(() => {});
+      try {
+        const { createImageManager } = await import('../public/js/image.js');
+        const dom = createImageDom();
+        dom.imageModel.value = 'gemini-3.1-flash-image-preview';
+        const mgr = createImageManager(dom);
+        await mgr.refreshCapabilities({ force: true });
+
+        // aspectRatio must be suppressed from #modelParamsGrid when quick-generate is active
+        const renderedParamInputs = grid.querySelectorAll('input');
+        expect(renderedParamInputs.some((n) => n.dataset?.paramKey === 'aspectRatio')).toBe(false);
+        const tempInput = renderedParamInputs.find((n) => n.dataset?.paramKey === 'temperature');
+        expect(tempInput).toBeDefined();
+        expect(tempInput.value).toBe('0.7');
+
+        // Switching to IMAGE_TO_PROMPT generates a text card using copyTextSmart
+        featureEl.value = 'IMAGE_TO_PROMPT';
+        dom.editorImageUrl.value = 'images/src.png';
+        await mgr.generateImage();
+        const copyBtn = dom.imageGallery.querySelector('.textResultCard')?.querySelector('button');
+        expect(copyBtn).not.toBeNull();
+
+        await copyBtn.onclick();
+        expect(copyToClipboard).toHaveBeenCalledWith('Analyzed text result');
+        expect(successSpy).toHaveBeenCalled();
+
+        // Failure path when Android bridge returns false and clipboard API unavailable
+        global.window.OneMinAndroid = null;
+        await copyBtn.onclick();
+        expect(errorSpy).toHaveBeenCalled();
+      } finally {
+        errorSpy.mockRestore();
+        successSpy.mockRestore();
+      }
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+      global.navigator = prevNavigator;
+    }
+  });
+
+  test('editor-tabs ignores stale openFile after resetEditorToBlank and restores status when closed mid-save', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevMonaco = global.monaco;
+    const doc = installDom();
+    const models = new Map();
+    global.monaco = {
+      Uri: {
+        from: ({ scheme, path: p }) => ({ toString: () => `${scheme}://${p}` }),
+        file: (p) => ({ toString: () => `file://${p}` }),
+      },
+      editor: {
+        getModel: (uri) => models.get(uri.toString()) || null,
+        createModel: (val, _lang, uri) => {
+          const m = {
+            _v: val,
+            getAlternativeVersionId: () => 1,
+            getValue: () => m._v,
+            setValue: (v) => {
+              m._v = v;
+            },
+            dispose: () => models.delete(uri.toString()),
+          };
+          models.set(uri.toString(), m);
+          return m;
+        },
+      },
+    };
+
+    try {
+      let resolveSlowRead;
+      const slowReadPromise = new Promise((resolve) => {
+        resolveSlowRead = () => resolve(jsonResponse({ content: 'stale content', writable: true }));
+      });
+      let resolveSlowWrite;
+      const slowWritePromise = new Promise((resolve) => {
+        resolveSlowWrite = () => resolve(jsonResponse({ ok: true }));
+      });
+      global.fetch = jest.fn((url) => {
+        if (url.startsWith('/api/fs/read')) {
+          return slowReadPromise;
+        }
+        if (url === '/api/fs/write') {
+          return slowWritePromise;
+        }
+        return Promise.resolve(jsonResponse({ content: 'ok', writable: true }));
+      });
+
+      const { createEditorTabManager } = await import('../public/js/editor-tabs.js');
+      const statuses = [];
+      const markCleanSpy = jest.fn();
+      const editorState = { activeFilePath: null, openTabs: [], readOnlyFiles: {} };
+      const activeModel = global.monaco.editor.createModel(
+        'initial',
+        'javascript',
+        global.monaco.Uri.file('/ws/live.js'),
+      );
+      const editorManager = {
+        instance: {
+          updateOptions: () => {},
+          setModel: () => {},
+          getValue: () => activeModel.getValue(),
+          getModel: () => activeModel,
+        },
+        getOrCreateModel: (fp, c) =>
+          global.monaco.editor.getModel(global.monaco.Uri.file(fp)) ||
+          global.monaco.editor.createModel(c, 'javascript', global.monaco.Uri.file(fp)),
+        markClean: markCleanSpy,
+        disposeUnusedModels: () => {},
+        isDirty: () => false,
+      };
+      const dom = {
+        editorTabsBar: doc.createElement('div'),
+        currentFileName: doc.createElement('span'),
+        saveFileBtn: doc.createElement('button'),
+      };
+      const tabs = createEditorTabManager(editorState, editorManager, dom, {
+        setStatus: (text, level) => statuses.push({ text, level }),
+      });
+
+      // 1. Slow openFile superseded by closeTab -> resetEditorToBlank
+      editorState.openTabs = ['/ws/keep.js'];
+      editorState.activeFilePath = '/ws/keep.js';
+      const slowOpen = tabs.openFile('/ws/slow.js');
+      await tabs.closeTab('/ws/keep.js');
+      resolveSlowRead();
+      await slowOpen;
+      expect(editorState.activeFilePath).toBeNull();
+      expect(editorState.openTabs).toEqual([]);
+
+      // 2. Save in-flight when tab closes -> status resets to status_ready, not stuck on 'saving'
+      editorState.openTabs = ['/ws/live.js'];
+      editorState.activeFilePath = '/ws/live.js';
+      const savePromise = tabs.saveFile();
+      expect(statuses.at(-1)).toEqual({ text: 'saving', level: 'warn' });
+      tabs.closeTabInternal('/ws/live.js');
+      resolveSlowWrite();
+      await savePromise;
+
+      expect(markCleanSpy).not.toHaveBeenCalled();
+      expect(statuses.at(-1)?.text).toBe('status_ready');
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.monaco = prevMonaco;
+    }
+  });
+});

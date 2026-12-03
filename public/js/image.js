@@ -9,7 +9,7 @@ import { findTextCandidate } from './one-min-response.js';
 import { getActiveProvider } from './settings.js';
 import { t } from './i18n.js';
 import { toast } from './toast.js';
-import { saveMediaSmart, shareMediaSmart, triggerHaptic } from './android-bridge.js';
+import { copyTextSmart, saveMediaSmart, shareMediaSmart, triggerHaptic } from './android-bridge.js';
 
 const MAX_CARDS = 50;
 const MAX_REFERENCE_IMAGES = 4;
@@ -74,7 +74,7 @@ function formatArrayParamValue(value) {
  * Request fields the fixed quick controls already cover. They are hidden from
  * the dynamic model-parameter grid so a model parameter never has two inputs.
  */
-const QUICK_GENERATE_KEYS = new Set(['aspect_ratio', 'num_outputs', 'n', 'num_images']);
+const QUICK_GENERATE_KEYS = new Set(['aspect_ratio', 'aspectRatio', 'num_outputs', 'n', 'num_images']);
 const QUICK_EDIT_KEYS = new Set([
   'size',
   'quality',
@@ -96,15 +96,25 @@ const QUICK_EDIT_FIELD_IDS = Object.freeze({
 });
 const ALWAYS_HIDDEN_PARAM_KEYS = new Set(['prompt', 'imageUrl']);
 const PARAM_STORE_KEY = 'monaco_image_model_params';
+const FORBIDDEN_PARAM_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Reads the per-model parameter values remembered from earlier sessions. */
 function readParamStore(storeKey) {
   try {
-    if (typeof localStorage === 'undefined') return {};
+    if (typeof localStorage === 'undefined' || !storeKey || FORBIDDEN_PARAM_STORE_KEYS.has(storeKey)) {
+      return {};
+    }
     const raw = localStorage.getItem(PARAM_STORE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return (parsed && parsed[storeKey]) || {};
+    return parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Object.hasOwn(parsed, storeKey) &&
+      parsed[storeKey] &&
+      typeof parsed[storeKey] === 'object'
+      ? parsed[storeKey]
+      : {};
   } catch {
     return {};
   }
@@ -112,10 +122,12 @@ function readParamStore(storeKey) {
 
 function writeParamStore(storeKey, values) {
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined' || !storeKey || FORBIDDEN_PARAM_STORE_KEYS.has(storeKey)) {
+      return;
+    }
     const raw = localStorage.getItem(PARAM_STORE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const store = parsed && typeof parsed === 'object' ? parsed : {};
+    const store = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     store[storeKey] = values;
     // Keep the store bounded: only the most recent 40 model/feature entries.
     const keys = Object.keys(store);
@@ -1067,8 +1079,12 @@ export function createImageManager(dom, options = {}) {
     copyBtn.textContent = t('btn_copy', 'Copy');
     copyBtn.onclick = async () => {
       try {
-        await navigator.clipboard?.writeText?.(text);
-        toast.success(t('copied_to_clipboard', 'Copied!'));
+        const copied = await copyTextSmart(text);
+        if (copied) {
+          toast.success(t('copied_to_clipboard', 'Copied!'));
+        } else {
+          toast.error(t('status_error', 'Error'));
+        }
       } catch {
         toast.error(t('status_error', 'Error'));
       }

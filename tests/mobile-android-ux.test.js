@@ -252,5 +252,34 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(filePathsXml).not.toContain('<external-path');
       expect(filePathsXml).not.toContain('path="."');
     });
+
+    test('Android MainActivity share URI scheme validation, downloadExecutor lifecycle, Activity guard, and build script safety', async () => {
+      const [mainActivity, copyMonacoSrc, copyVendorSrc] = await Promise.all([
+        fs.readFile(
+          new URL('../android/app/src/main/java/com/topitech/oneminai/MainActivity.java', import.meta.url),
+          'utf8',
+        ),
+        fs.readFile(new URL('../scripts/copy-monaco.js', import.meta.url), 'utf8'),
+        fs.readFile(new URL('../scripts/copy-vendor.js', import.meta.url), 'utf8'),
+      ]);
+
+      expect(mainActivity).toContain('isAllowedShareUriScheme(Uri uri)');
+      expect(mainActivity).toContain('ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(scheme)');
+      expect(mainActivity).toContain('ContentResolver.SCHEME_ANDROID_RESOURCE.equalsIgnoreCase(scheme)');
+      expect(mainActivity).toContain('ExecutorService downloadExecutor = Executors.newFixedThreadPool(');
+      expect(mainActivity).toContain('downloadExecutor.shutdownNow()');
+      expect(mainActivity).toContain(
+        'private void launchShareChooser(Intent shareIntent, String chooserTitle)',
+      );
+      expect(mainActivity).toContain('catch (ActivityNotFoundException');
+      expect(mainActivity).toContain('if (isDestroyed() || isFinishing())');
+
+      expect(copyMonacoSrc).toContain('.vs-old-${process.pid}');
+      expect(copyMonacoSrc).toContain('renameWithRetry(dest, backup)');
+      expect(copyMonacoSrc).toContain('renameWithRetry(backup, dest)');
+      expect(copyVendorSrc).toContain('function renameWithRetry(');
+      expect(copyVendorSrc).toContain("'EPERM'");
+      expect(copyVendorSrc).toContain("'EBUSY'");
+    });
   });
 });

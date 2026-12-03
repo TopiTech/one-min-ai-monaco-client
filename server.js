@@ -154,22 +154,21 @@ async function handleAssetUpload(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ error: 'asset file is required' });
 
-    if (req.file.size > 0) {
-      // S-1: with disk storage, validate the on-disk buffer to avoid
-      // loading the whole file into memory again. The first 8KB are enough
-      // to cover every magic-byte check.
-      const headBytes = await readHeadBytes(tmpFilePath, 8192);
-      const head = req.file.size > headBytes.length ? trimIncompleteTrailingUtf8(headBytes) : headBytes;
-      if (!validateBufferMimeType(head, req.file.mimetype)) {
-        logger.warn('Asset upload rejected: MIME type signature mismatch', {
-          filename: req.file.originalname,
-          mimetype: req.file.mimetype,
-        });
-        await cleanupTmpFile();
-        return res.status(415).json({
-          error: `Unsupported file type or signature mismatch: ${req.file.mimetype}`,
-        });
-      }
+    // S-1: with disk storage, validate the on-disk buffer to avoid
+    // loading the whole file into memory again. The first 8KB are enough
+    // to cover every magic-byte check. Always invoke validateBufferMimeType,
+    // including for 0-byte files, so empty/blank declared MIME types fail 415.
+    const headBytes = await readHeadBytes(tmpFilePath, 8192);
+    const head = req.file.size > headBytes.length ? trimIncompleteTrailingUtf8(headBytes) : headBytes;
+    if (!validateBufferMimeType(head, req.file.mimetype)) {
+      logger.warn('Asset upload rejected: MIME type signature mismatch', {
+        filename: req.file.originalname,
+        mimetype: req.file.mimetype,
+      });
+      await cleanupTmpFile();
+      return res.status(415).json({
+        error: `Unsupported file type or signature mismatch: ${req.file.mimetype}`,
+      });
     }
 
     logger.info('Processing asset upload', {

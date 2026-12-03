@@ -95,6 +95,38 @@ const outputFormatSchema = z
 
 const finiteNumberInput = optionalNumberInput(z.number().finite().optional());
 
+const FORBIDDEN_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const imageParamsSchema = z
+  .unknown()
+  .superRefine((raw, ctx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'params must be an object',
+      });
+      return;
+    }
+    const ownKeys = Object.getOwnPropertyNames(raw);
+    if (ownKeys.length > 64) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'params exceeds 64 entries',
+      });
+      return;
+    }
+    for (const key of ownKeys) {
+      if (FORBIDDEN_PARAM_KEYS.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Invalid params key: ${key}`,
+        });
+        return;
+      }
+    }
+  })
+  .pipe(z.record(z.string().min(1).max(100, 'params key exceeds 100 characters'), z.unknown()));
+
 /**
  * Fields shared by every image request. Model-specific options are accepted
  * through `params` and validated against the model's documented shape.
@@ -119,7 +151,7 @@ const imageEnvelope = {
   steps: finiteNumberInput,
   guidance: finiteNumberInput,
   speed: finiteNumberInput,
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: imageParamsSchema.optional(),
 };
 
 const imageGenerateSchema = z.object({

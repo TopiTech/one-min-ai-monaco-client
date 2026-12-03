@@ -191,8 +191,10 @@ export function createSvgIcon(viewBox, paths) {
  * callers can add their own title.
  */
 export function appendStepIcon(container, type) {
-  const cfg = STEP_ICON_MAP[type] || STEP_ICON_MAP.thought;
-  const labelKey = STEP_ICON_LABEL_KEYS[type] || STEP_ICON_LABEL_KEYS.thought;
+  const cfg = Object.hasOwn(STEP_ICON_MAP, type) ? STEP_ICON_MAP[type] : STEP_ICON_MAP.thought;
+  const labelKey = Object.hasOwn(STEP_ICON_LABEL_KEYS, type)
+    ? STEP_ICON_LABEL_KEYS[type]
+    : STEP_ICON_LABEL_KEYS.thought;
   container.appendChild(createSvgIcon(cfg.viewBox, cfg.paths));
   container.appendChild(document.createTextNode(t(labelKey) + ': '));
 }
@@ -656,6 +658,19 @@ function unwrapCdataOrUnescape(val) {
  * Hard caps on input length and JSON-fallback candidate count prevent
  * denial-of-service via oversized or pathological payloads.
  */
+const FORBIDDEN_TOOL_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeToolParams(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (!FORBIDDEN_TOOL_PARAM_KEYS.has(key)) {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
 export function parseXMLTags(text) {
   const empty = { thought: null, finish: null, toolCall: null };
   if (!text || typeof text !== 'string') return empty;
@@ -901,7 +916,9 @@ export function parseXMLTags(text) {
             ? next.startIndex
             : innerText.length;
       const rawVal = innerText.substring(current.contentStart, endBound);
-      params[current.name] = unwrapCdataOrUnescape(rawVal);
+      if (!FORBIDDEN_TOOL_PARAM_KEYS.has(current.name)) {
+        params[current.name] = unwrapCdataOrUnescape(rawVal);
+      }
     }
     if (toolName) {
       toolCall = { name: toolName, params };
@@ -960,7 +977,7 @@ export function parseXMLTags(text) {
     if (typeof jsonTool === 'string' && jsonTool.trim().length > 0) {
       toolCall = {
         name: jsonTool.trim(),
-        params: isPlainObject(jsonParams) ? jsonParams : {},
+        params: isPlainObject(jsonParams) ? sanitizeToolParams(jsonParams) : {},
       };
     }
     const jsonThought = data.thought || data.thinking || data.think;
