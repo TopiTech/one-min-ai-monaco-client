@@ -183,7 +183,7 @@ export const oneMinProvider = {
             compatRes,
           );
         }
-        const text = compatRes?.choices?.[0]?.message?.content ?? extractText(compatRes);
+        const text = compatRes?.choices?.[0]?.message?.content ?? extractText(compatRes) ?? '';
         return {
           result: text,
           text,

@@ -244,6 +244,15 @@ export function createImageManager(dom, options = {}) {
     if (!quickEditMap) {
       const model = dom.imageModel?.value || '';
       const showLegacy = getActiveProvider() === '1min' && String(model).startsWith('gpt-image');
+      if (showLegacy) {
+        for (const elementId of Object.values(QUICK_EDIT_FIELD_IDS)) {
+          const control = document.getElementById(elementId);
+          if (!control) continue;
+          const fieldWrap = control.closest?.('.u-flex-1, .u-flex-2') || control.parentElement;
+          fieldWrap?.classList?.remove('u-hidden');
+          fieldWrap?.parentElement?.classList?.remove('u-hidden');
+        }
+      }
       imgToImgParams.classList.toggle('is-shown', showLegacy);
       return;
     }
@@ -553,6 +562,7 @@ export function createImageManager(dom, options = {}) {
     };
     addBtn?.addEventListener('click', addFromUrlInput);
     urlInput?.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== 'Enter') return;
       event.preventDefault();
       addFromUrlInput();

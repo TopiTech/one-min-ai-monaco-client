@@ -72,6 +72,25 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   // can detect that the UI state it captured no longer exists.
   let widgetSession = 0;
 
+  function refreshLocalizedLabels() {
+    if (!widgetDom) return;
+    widgetDom.setAttribute('aria-label', t('inline_chat_label'));
+    const promptInput = widgetDom.querySelector('#inlineChatPrompt');
+    if (promptInput) {
+      promptInput.placeholder = t('inline_chat_placeholder');
+      promptInput.setAttribute('aria-label', t('inline_chat_prompt_label'));
+    }
+    const submitBtn = widgetDom.querySelector('#inlineChatSubmit');
+    if (submitBtn) {
+      submitBtn.textContent = t('btn_send');
+      submitBtn.setAttribute('aria-label', t('btn_send'));
+    }
+    const statusDiv = widgetDom.querySelector('#inlineChatStatus');
+    if (statusDiv && !statusDiv.classList.contains('error')) {
+      statusDiv.textContent = t('inline_chat_generating');
+    }
+  }
+
   function getOrCreateDomNode() {
     if (widgetDom) return widgetDom;
 
@@ -176,6 +195,9 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     let failed = false;
     try {
       const activeProvider = getActiveProvider();
+      const useWebSearch = activeProvider === '1min' && Boolean(dom.codeWebSearch?.checked);
+      const numOfSiteVal = dom.codeNumOfSite?.value ? parseInt(dom.codeNumOfSite.value, 10) : NaN;
+      const maxWordVal = dom.codeMaxWord?.value ? parseInt(dom.codeMaxWord.value, 10) : NaN;
       const data = await api('/api/code/inline-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -189,9 +211,9 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           fileName,
           language,
           model: dom.codeModel.value,
-          webSearch: activeProvider === '1min' && (dom.codeWebSearch?.checked || false),
-          numOfSite: dom.codeNumOfSite?.value ? parseInt(dom.codeNumOfSite.value, 10) : undefined,
-          maxWord: dom.codeMaxWord?.value ? parseInt(dom.codeMaxWord.value, 10) : undefined,
+          webSearch: useWebSearch,
+          ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
+          ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
         }),
       });
 
@@ -333,6 +355,9 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   }
 
   editorState.inlineChatDom = getOrCreateDomNode();
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('language-changed', refreshLocalizedLabels);
+  }
 
   return { widget, submitInlineChat, toggleInlineChat, closeInlineChat };
 }

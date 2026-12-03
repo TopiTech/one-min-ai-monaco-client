@@ -78,9 +78,12 @@ export function sanitizePayload(payload) {
   try {
     const sensitiveKeys = new Set([
       'api_key',
+      'api-key',
       'apikey',
       'x-api-key',
       'x-local-bff-token',
+      'csrf-token',
+      'x-csrf-token',
       'key',
       'token',
       'access_token',
@@ -116,34 +119,45 @@ export function sanitizePayload(payload) {
       if (!obj || typeof obj !== 'object') {
         return typeof obj === 'string' ? redactSecrets(obj) : obj;
       }
+      if (obj instanceof Date) {
+        return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
+      }
       if (seen.has(obj)) return '[Circular]';
       seen.add(obj);
-      if (Array.isArray(obj)) {
-        return obj.map((item) => walk(item));
-      }
-      const result = {};
-      // Use own enumerable keys only. Apart from avoiding inherited data in
-      // logs, defining the property explicitly prevents a JSON field named
-      // `__proto__` from changing the prototype of the sanitized object.
-      for (const key of Object.keys(obj)) {
-        const lowerKey = key.toLowerCase();
-        const assign = (value) => {
-          Object.defineProperty(result, key, {
-            value,
-            enumerable: true,
-            configurable: true,
-            writable: true,
-          });
-        };
-        if (sensitiveKeys.has(lowerKey)) {
-          assign('[MASKED]');
-        } else if (sensitiveValueKeys.has(lowerKey)) {
-          assign('[REDACTED]');
-        } else {
-          assign(walk(obj[key]));
+      try {
+        if (Array.isArray(obj)) {
+          return obj.map((item) => walk(item));
         }
+        const result = {};
+        if (obj instanceof Error) {
+          result.name = typeof obj.name === 'string' ? obj.name : 'Error';
+          result.message = redactSecrets(String(obj.message || ''));
+        }
+        // Use own enumerable keys only. Apart from avoiding inherited data in
+        // logs, defining the property explicitly prevents a JSON field named
+        // `__proto__` from changing the prototype of the sanitized object.
+        for (const key of Object.keys(obj)) {
+          const lowerKey = key.toLowerCase();
+          const assign = (value) => {
+            Object.defineProperty(result, key, {
+              value,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          };
+          if (sensitiveKeys.has(lowerKey)) {
+            assign('[MASKED]');
+          } else if (sensitiveValueKeys.has(lowerKey)) {
+            assign('[REDACTED]');
+          } else {
+            assign(walk(obj[key]));
+          }
+        }
+        return result;
+      } finally {
+        seen.delete(obj);
       }
-      return result;
     };
     return walk(payload);
   } catch {

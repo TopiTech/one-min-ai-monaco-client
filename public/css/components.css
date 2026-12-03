@@ -557,6 +557,12 @@ button.small {
   margin: 0;
 }
 
+.image-comparison-slider:focus-within .slider-handle {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(79, 140, 255, 0.28);
+}
+
 .image-comparison-slider .slider-divider {
   position: absolute;
   top: 0;

@@ -69,6 +69,7 @@ export function createChatManager(dom, state) {
   let _sessions = [];
   let _activeSessionId = null;
   let _sessionSwitchEpoch = 0;
+  let _lastSetStatus = null;
 
   function readStoredSessions() {
     try {
@@ -575,7 +576,10 @@ export function createChatManager(dom, state) {
             signal,
           });
           const key = data?.key || data?.asset?.key || data?.fileContent?.path || data?.asset?.location || '';
-          const url = data?.url || (key ? assetUrl(key) : '');
+          if (!key) {
+            throw new Error(t('chat_upload_missing_key') || 'Upload succeeded without an asset key');
+          }
+          const url = data?.url || assetUrl(key);
           att.assetKey = key;
           att.assetUrl = url;
           att.uploading = false;
@@ -622,6 +626,9 @@ export function createChatManager(dom, state) {
   }
 
   async function sendChat(setStatus) {
+    if (typeof setStatus === 'function') {
+      _lastSetStatus = setStatus;
+    }
     if (state.chat.abortController) return;
     const prompt = dom.chatPrompt.value.trim();
     const attachments = state.chat.attachments;
@@ -743,14 +750,17 @@ export function createChatManager(dom, state) {
         if (imageKeys.length > 0) apiAttachments.images = imageKeys;
         if (fileKeys.length > 0) apiAttachments.files = fileKeys;
 
+        const useWebSearch = Boolean(dom.webSearch?.checked);
+        const numOfSiteVal = dom.chatNumOfSite?.value ? parseInt(dom.chatNumOfSite.value, 10) : NaN;
+        const maxWordVal = dom.chatMaxWord?.value ? parseInt(dom.chatMaxWord.value, 10) : NaN;
         requestPayload = {
           provider: '1min',
           prompt,
           model: dom.chatModel.value,
           conversationId: dom.conversationId.value || undefined,
-          webSearch: dom.webSearch.checked,
-          numOfSite: dom.chatNumOfSite?.value ? parseInt(dom.chatNumOfSite.value, 10) : undefined,
-          maxWord: dom.chatMaxWord?.value ? parseInt(dom.chatMaxWord.value, 10) : undefined,
+          webSearch: useWebSearch,
+          ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
+          ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
           withMemories: dom.withMemories?.checked || false,
           isMixed: dom.isMixed?.checked || false,
           brandVoiceId: dom.brandVoiceId?.value?.trim() || undefined,
@@ -781,6 +791,7 @@ export function createChatManager(dom, state) {
             body: requestBody,
             signal: abortController.signal,
             raw: true,
+            timeout: MAX_STREAM_MS,
           });
 
           if (!response.ok) {
@@ -812,6 +823,7 @@ export function createChatManager(dom, state) {
               streamDone = true;
               streamError = new Error(t('chat_stream_timeout'));
               streamError.status = 408;
+              streamError.nonRetryable = true;
               reader?.cancel().catch(() => {});
             }
           }, MAX_STREAM_MS);
@@ -1104,8 +1116,9 @@ export function createChatManager(dom, state) {
         sendBtn.disabled = false;
         sendBtn.classList.remove('u-hidden');
         abortBtn.classList.remove('is-shown');
+        if (dom.attachImageBtn) dom.attachImageBtn.disabled = false;
       }
-      if (!exitedWithError && !sessionChanged) {
+      if ((!exitedWithError && !sessionChanged) || (sessionChanged && ownsActiveRequest)) {
         setStatus(t('status_ready'));
       }
 
@@ -1154,11 +1167,30 @@ export function createChatManager(dom, state) {
     syncScrollBottomBtn();
   }
 
+  function resetComposerAfterSessionSwitch() {
+    if (!state.chat.abortController) return;
+    abortChat();
+    state.chat.abortController = null;
+    if (dom.sendChatBtn) {
+      dom.sendChatBtn.disabled = false;
+      dom.sendChatBtn.classList.remove('u-hidden');
+    }
+    if (dom.abortChatBtn) dom.abortChatBtn.classList.remove('is-shown');
+    if (dom.attachImageBtn) dom.attachImageBtn.disabled = false;
+    if (dom.chatLog) dom.chatLog.setAttribute('aria-busy', 'false');
+    state.chat.attachments.forEach((att) => {
+      att.uploading = false;
+    });
+    updateAttachmentPreview();
+    updateSendButton();
+    if (typeof _lastSetStatus === 'function') {
+      _lastSetStatus(t('status_ready'));
+    }
+  }
+
   function startNewChat() {
     _sessionSwitchEpoch++;
-    if (state.chat.abortController) {
-      abortChat();
-    }
+    resetComposerAfterSessionSwitch();
     clearLogDom();
     state.chat.history = [];
     if (dom.conversationId) dom.conversationId.value = '';
@@ -1176,9 +1208,7 @@ export function createChatManager(dom, state) {
     const session = _sessions.find((s) => s.id === sessionId);
     if (!session) return;
     _sessionSwitchEpoch++;
-    if (state.chat.abortController) {
-      abortChat();
-    }
+    resetComposerAfterSessionSwitch();
     _activeSessionId = session.id;
     state.chat.currentSessionId = session.id;
     clearLogDom();

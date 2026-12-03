@@ -93,7 +93,7 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
   }
 
   return {
-    ...payload,
+    ...(payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}),
     result: text,
     text,
   };
@@ -107,8 +107,8 @@ function parseSseResponseText(text, options = {}) {
   let currentEvent = 'content';
 
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trimEnd();
-    if (!line) {
+    const line = rawLine;
+    if (!line.trim()) {
       currentEvent = 'content';
       continue;
     }
@@ -119,7 +119,8 @@ function parseSseResponseText(text, options = {}) {
     }
     if (!line.startsWith('data:')) continue;
 
-    const dataStr = line.replace(/^data:\s*/, '').trim();
+    const rawData = line.replace(/^data: ?/, '');
+    const dataStr = rawData.trim();
     if (!dataStr || dataStr === '[DONE]') continue;
 
     let data;
@@ -135,7 +136,7 @@ function parseSseResponseText(text, options = {}) {
           error: err.message,
         });
       }
-      chunks.push(dataStr);
+      chunks.push(rawData);
       continue;
     }
 
@@ -158,7 +159,7 @@ function parseSseResponseText(text, options = {}) {
       data?.message?.content ||
       data?.delta?.content ||
       data?.text;
-    if (content) chunks.push(content);
+    if (typeof content === 'string' && content.length > 0) chunks.push(content);
   }
 
   const resultPayload = resultPayloads.at(-1);
@@ -272,7 +273,7 @@ export function normalizeOneMinResponse(data) {
     data?.aiRecord?.aiRecordDetail?.resultObject ?? data?.aiRecord?.resultObject ?? data?.resultObject;
 
   return {
-    text: extractTextFromOneMinResponse(data),
+    text: extractTextFromOneMinResponse(data) ?? '',
     resultObject,
     conversationId:
       data?.aiRecord?.conversationId ??

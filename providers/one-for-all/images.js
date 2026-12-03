@@ -460,8 +460,10 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
   for (const [canonicalKey, rawValue] of Object.entries(params)) {
     if (rawValue === undefined || rawValue === null || rawValue === '') continue;
     if (passthrough.has(canonicalKey)) continue;
-    if (['prompt', 'imageUrl', 'size', 'aspect_ratio', 'async', 'n'].includes(canonicalKey)) continue;
-    if (canonicalKey === 'referenceImages' || canonicalKey === 'reference_images') {
+    if (['prompt', 'imageUrl', 'size', 'aspect_ratio', 'async'].includes(canonicalKey)) continue;
+    if (canonicalKey === 'n' && params.num_outputs !== undefined) continue;
+    const effectiveCanonicalKey = canonicalKey === 'n' ? 'num_outputs' : canonicalKey;
+    if (effectiveCanonicalKey === 'referenceImages' || effectiveCanonicalKey === 'reference_images') {
       const mapped = mapReferenceImages(descriptors, rawValue);
       if (mapped.issue) {
         throw invalidRequestError(`1forall.ai model "${model}" ${mapped.issue}`, 'INVALID_IMAGE_PARAMS', {
@@ -473,20 +475,20 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
       Object.assign(nested, mapped.values);
       continue;
     }
-    const targets = CANONICAL_TARGETS[canonicalKey];
+    const targets = CANONICAL_TARGETS[effectiveCanonicalKey];
     if (!targets) continue;
     const targetKey = targets.find((key) => byKey.has(key));
     if (targetKey) {
       nested[targetKey] = rawValue;
       continue;
     }
-    if (canonicalKey === 'num_outputs') {
+    if (effectiveCanonicalKey === 'num_outputs') {
       continue;
     }
     throw invalidRequestError(
-      `${canonicalKey} is not supported by 1forall.ai model "${model}"`,
+      `${effectiveCanonicalKey} is not supported by 1forall.ai model "${model}"`,
       'INVALID_IMAGE_PARAMS',
-      { model, parameter: canonicalKey, supported: descriptors.map((d) => d.key).join(', ') },
+      { model, parameter: effectiveCanonicalKey, supported: descriptors.map((d) => d.key).join(', ') },
     );
   }
 

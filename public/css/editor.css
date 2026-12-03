@@ -143,11 +143,13 @@
 }
 
 .editor-tab:hover .close-tab-btn,
-.editor-tab.active .close-tab-btn {
+.editor-tab.active .close-tab-btn,
+.editor-tab:focus-within .close-tab-btn {
   opacity: 0.72;
 }
 
-.close-tab-btn:hover {
+.close-tab-btn:hover,
+.close-tab-btn:focus-visible {
   opacity: 1 !important;
   background: var(--surface-active);
   color: var(--text);

@@ -429,7 +429,19 @@ router.post('/run', async (req, res, next) => {
       return res.status(400).json({ error: 'No file path or code provided.' });
     }
 
-    const cwd = resolvedFilePath ? pathPkg.dirname(resolvedFilePath) : PROJECT_ROOT;
+    let cwd = PROJECT_ROOT;
+    if (resolvedFilePath) {
+      let targetIsDir = false;
+      if (code !== undefined) {
+        try {
+          targetIsDir = (await fsPkg.stat(resolvedFilePath)).isDirectory();
+        } catch (statErr) {
+          if (statErr?.code !== 'ENOENT') throw statErr;
+        }
+      }
+      cwd = validatePath(targetIsDir ? resolvedFilePath : pathPkg.dirname(resolvedFilePath));
+      assertNotProtectedPath(cwd);
+    }
     try {
       const cwdStat = await fsPkg.stat(cwd);
       if (!cwdStat.isDirectory()) {

@@ -2416,12 +2416,25 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         }
       }
 
-      // Apply replacements bottom-up
+      // Apply replacements in a linear pass without spreading pb.lines into splice()
+      // to avoid V8 call-stack limits on large diffs.
+      processedBlocks.sort((a, b) => a.matchedIndex - b.matchedIndex);
+      const newFileLines = [];
+      let cursor = 0;
       for (const pb of processedBlocks) {
-        fileLines.splice(pb.matchedIndex, pb.length, ...pb.lines);
+        for (let idx = cursor; idx < pb.matchedIndex; idx++) {
+          newFileLines.push(fileLines[idx]);
+        }
+        for (const repLine of pb.lines) {
+          newFileLines.push(repLine);
+        }
+        cursor = pb.matchedIndex + pb.length;
+      }
+      for (let idx = cursor; idx < fileLines.length; idx++) {
+        newFileLines.push(fileLines[idx]);
       }
 
-      const newContent = fileLines.join(eol);
+      const newContent = newFileLines.join(eol);
 
       if (!dryRun) {
         await atomicWriteTextFile(realPath, newContent);
@@ -2472,15 +2485,15 @@ router.delete('/sessions/all', async (req, res, next) => {
           skippedRunning++;
         } else {
           sessions.delete(id);
+          purgePendingCommandsForSession(id);
           clearedCount++;
         }
       });
     }
-    // Clear pending commands, but preserve those belonging to running sessions
-    // so their approval tokens remain valid after the session is re-accessed.
+    // Clear any orphaned pending commands whose session no longer exists,
+    // without disturbing pending commands queued on concurrently created sessions.
     for (const [token, pending] of pendingCommands) {
-      const relatedSession = sessions.get(pending.sessionId);
-      if (!relatedSession || relatedSession.status !== 'running') {
+      if (!sessions.has(pending.sessionId)) {
         pendingCommands.delete(token);
       }
     }

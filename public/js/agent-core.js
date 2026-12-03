@@ -793,6 +793,7 @@ export function createAgentRuntime({
         body: JSON.stringify({ command, cwd: workspaceRoot }),
         signal,
         raw: true,
+        manageStatus: true,
       });
 
       // api(raw: true) does not reject on HTTP errors, so a 403/500 JSON
@@ -860,6 +861,7 @@ export function createAgentRuntime({
                 body: JSON.stringify({ approvalToken: runRes.approvalToken }),
                 signal,
                 raw: true,
+                manageStatus: true,
               });
               if (!resRaw.ok) {
                 throw new Error(await readHttpErrorMessage(resRaw));
@@ -1180,8 +1182,17 @@ export function createAgentRuntime({
             toolResultText = result.text;
             toolSuccess = result.success;
           } catch (err) {
+            if (err?.name === 'AbortError' || loopSignal.aborted || !state.agent.active) {
+              loopExitReason = 'aborted';
+              break;
+            }
             toolResultText = `エラー: ${err.message}`;
             toolSuccess = false;
+          }
+
+          if (loopSignal.aborted || !state.agent.active) {
+            loopExitReason = 'aborted';
+            break;
           }
 
           addTimelineStepAndPrune(
@@ -1266,6 +1277,11 @@ export function createAgentRuntime({
         );
         setAgentStatus(t('status_error'), 'error');
       }
+    } catch (err) {
+      if ((err?.name === 'AbortError' || loopSignal.aborted) && (loopSignal.aborted || !state.agent.active)) {
+        return;
+      }
+      throw err;
     } finally {
       if (runId === _activeRunId) {
         if (state.agent.abortController === loopAbortController) {

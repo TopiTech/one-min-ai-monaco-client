@@ -362,6 +362,17 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
         node.onclick = async (e) => {
           e.stopPropagation();
           if (isLoadingDir) return;
+          if (
+            !node.classList.contains('expanded') &&
+            childrenContainer.classList.contains('is-filter-revealed')
+          ) {
+            childrenContainer.classList.remove('is-filter-revealed');
+            childrenContainer.classList.remove('is-expanded');
+            toggle.classList.remove('expanded');
+            node.setAttribute('aria-expanded', 'false');
+            invalidateVisibleNodesCache();
+            return;
+          }
           const isExpanded = node.classList.toggle('expanded');
           node.setAttribute('aria-expanded', String(isExpanded));
           if (isExpanded) {

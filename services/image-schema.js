@@ -338,17 +338,20 @@ export function normalizeReferenceImages(raw) {
     return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^data:/i.test(trimmed)) {
-      return trimmed
-        .split(/\n/)
-        .map((item) => item.trim())
-        .filter(Boolean);
+    const items = [];
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^data:/i.test(line)) {
+        items.push(line);
+      } else {
+        for (const part of line.split(',')) {
+          const trimmed = part.trim();
+          if (trimmed) items.push(trimmed);
+        }
+      }
     }
-    return raw
-      .split(/[\n,]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
+    return items;
   }
   return [];
 }
@@ -359,9 +362,10 @@ export function normalizeReferenceImages(raw) {
  *
  * @param {Array<{key: string}>} descriptors
  * @param {unknown} raw
+ * @param {{ allowDataUris?: boolean }} [options]
  * @returns {{ values?: Record<string, unknown>, issue?: string, targets: ReturnType<typeof describeReferenceTargets> }}
  */
-export function mapReferenceImages(descriptors, raw) {
+export function mapReferenceImages(descriptors, raw, { allowDataUris = false } = {}) {
   const list = normalizeReferenceImages(raw);
   const targets = describeReferenceTargets(descriptors);
   if (list.length === 0) return { targets };
@@ -371,7 +375,7 @@ export function mapReferenceImages(descriptors, raw) {
   if (list.length > targets.max) {
     return { issue: `supports at most ${targets.max} reference images`, targets };
   }
-  if (list.some((item) => item.length > DEFAULT_REF_MAX_LENGTH)) {
+  if (list.some((item) => !(allowDataUris && /^data:/i.test(item)) && item.length > DEFAULT_REF_MAX_LENGTH)) {
     return {
       issue: `reference images exceed ${DEFAULT_REF_MAX_LENGTH} characters`,
       targets,
@@ -625,12 +629,11 @@ function coerceSingleValue(descriptor, raw) {
   if (type === 'array') {
     const rawItems = Array.isArray(raw)
       ? raw
-      : typeof raw === 'string' || typeof raw === 'number'
-        ? String(raw)
-            .split(/[\n,]/)
-            .map((item) => item.trim())
-            .filter(Boolean)
-        : null;
+      : typeof raw === 'string'
+        ? normalizeReferenceImages(raw)
+        : typeof raw === 'number'
+          ? [String(raw)]
+          : null;
     if (!rawItems) {
       return { issue: `${key} entries must be primitive strings or numbers` };
     }

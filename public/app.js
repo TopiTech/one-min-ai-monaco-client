@@ -326,6 +326,7 @@ dom.sendChatBtn.onclick = () => chatManager.sendChat(setStatus);
 
 // Ctrl+Enter to send chat, Escape to abort
 dom.chatPrompt.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
     chatManager.sendChat(setStatus);
@@ -552,9 +553,10 @@ $('createConversation').onclick = async () => {
     window.__saveConvState?.();
     toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {
+    if (getActiveProvider() !== requestProvider) return;
     toast.error(t('conversation_create_failed', { error: e.message }));
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn && getActiveProvider() === requestProvider) btn.disabled = false;
   }
 };
 
@@ -567,28 +569,37 @@ if (typeof imageManager.refreshCapabilities === 'function') {
   Promise.resolve().then(() => imageManager.refreshCapabilities());
 }
 
-dom.uploadAsset.onclick = async () => {
-  const file = $('assetInput').files[0];
+let _assetUploadInFlight = false;
+async function handleAssetUpload(file) {
   if (!file) {
     toast.warning(t('select_image_file'));
     return;
   }
+  if (_assetUploadInFlight) return;
+  _assetUploadInFlight = true;
   const btn = dom.uploadAsset;
-  const originalText = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = t('uploading');
+  const originalText = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t('uploading');
+  }
   try {
     await imageManager.performAssetUpload(file, setStatus);
   } finally {
-    btn.disabled = false;
-    btn.textContent = originalText;
+    _assetUploadInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
   }
-};
+}
 
-$('assetInput').onchange = async (e) => {
+dom.uploadAsset.onclick = () => handleAssetUpload($('assetInput').files[0]);
+
+$('assetInput').onchange = (e) => {
   const file = e.target.files[0];
   if (file) {
-    await imageManager.performAssetUpload(file, setStatus);
+    handleAssetUpload(file);
   }
 };
 
@@ -690,6 +701,7 @@ $('explorerRefresh').onclick = () => {
 };
 
 dom.explorerPath.onkeydown = (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter') {
     const pathVal = dom.explorerPath.value.trim();
     loadWorkspace(pathVal || null);
@@ -781,7 +793,7 @@ dom.startAgentBtn.onclick = async () => {
   try {
     await agentRuntime.runAgentLoop(instruction);
   } catch (err) {
-    if (uiRunId === _agentUiRunId) {
+    if (uiRunId === _agentUiRunId && !(err?.name === 'AbortError' && !state.agent.active)) {
       console.error('Agent loop crashed:', err);
       setAgentStatus(t('status_error'), 'error');
       agentTimeline.addStep('error', t('agent_crash_title'), t('agent_crash_desc', { error: err.message }));
@@ -1220,6 +1232,7 @@ function initFolderPicker() {
   };
 
   openButton.onclick = async () => {
+    if (openButton.disabled) return;
     const path = pathInput.value.trim();
     if (!path) {
       errorBox.textContent = 'フォルダの絶対パスを入力してください。';
@@ -1227,12 +1240,15 @@ function initFolderPicker() {
       return;
     }
 
+    const reqSeq = ++folderPickerReqSeq;
+    openButton.disabled = true;
     try {
       const res = await api('/api/fs/workspace/select', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dir: path }),
       });
+      if (reqSeq !== folderPickerReqSeq) return;
 
       const rootSelector = $('rootSelector');
       if (rootSelector) {
@@ -1257,16 +1273,21 @@ function initFolderPicker() {
 
       $('explorerPath').value = res.dir;
       await loadWorkspace(res.dir);
+      if (reqSeq !== folderPickerReqSeq) return;
       closeFolderPicker();
     } catch (err) {
+      if (reqSeq !== folderPickerReqSeq) return;
       errorBox.textContent = `フォルダ選択失敗: ${err.message}`;
       errorBox.classList.add('is-shown');
+    } finally {
+      openButton.disabled = false;
     }
   };
 
   cancelButton.onclick = closeFolderPicker;
 
   pathInput.onkeydown = (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') {
       renderFolderPickerList(pathInput.value.trim());
     } else if (event.key === 'Escape') {
@@ -1275,6 +1296,7 @@ function initFolderPicker() {
   };
 
   body.onkeydown = (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') {
       const selected = body.querySelector('.folder-picker-item.selected');
       if (selected) {

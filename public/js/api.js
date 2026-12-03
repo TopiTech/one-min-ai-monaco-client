@@ -120,8 +120,20 @@ function createRequestSignal({ timeout, callerSignal }) {
     didTimeout: () => didTimeout,
     timeoutMs,
     attachRawBodyCleanup(res) {
-      if (!canListenToCaller || !res?.body || typeof res.body.getReader !== 'function') return;
-      const cleanupListener = () => callerSignal.removeEventListener('abort', abortFromCaller);
+      if (!canListenToCaller || !res) return;
+      let cleaned = false;
+      const cleanupListener = () => {
+        if (cleaned) return;
+        cleaned = true;
+        callerSignal.removeEventListener('abort', abortFromCaller);
+      };
+      for (const methodName of ['json', 'text', 'arrayBuffer', 'blob']) {
+        if (typeof res[methodName] === 'function') {
+          const origMethod = res[methodName].bind(res);
+          res[methodName] = (...args) => Promise.resolve(origMethod(...args)).finally(cleanupListener);
+        }
+      }
+      if (!res.body || typeof res.body.getReader !== 'function') return;
       const origGetReader = res.body.getReader.bind(res.body);
       res.body.getReader = (...readerArgs) => {
         const reader = origGetReader(...readerArgs);

@@ -173,7 +173,7 @@ async function resolveOneForAllReferenceImages(entry, rawRefs, options) {
   const { prompt, model, signal } = options || {};
   const list = normalizeReferenceImages(rawRefs);
   if (list.length === 0) return null;
-  const mapped = mapReferenceImages(describeOneForAllParams(entry), list);
+  const mapped = mapReferenceImages(describeOneForAllParams(entry), list, { allowDataUris: true });
   if (mapped.issue) {
     throw invalidRequestError(`1forall.ai model "${model}" ${mapped.issue}`, 'INVALID_IMAGE_PARAMS', {
       model,
@@ -627,7 +627,7 @@ export const oneForAllProvider = {
       (k) =>
         NON_SYNC_CANONICAL_KEYS.has(k) &&
         effectiveParams[k] !== undefined &&
-        hasOneForAllCanonicalParamSupport(entry, k),
+        (k === 'speed' || hasOneForAllCanonicalParamSupport(entry, k)),
     );
     // The OpenAI-compatible endpoint only accepts model/prompt/n/size, so requests
     // carrying references, extra fields, or non-sync canonical params use the native

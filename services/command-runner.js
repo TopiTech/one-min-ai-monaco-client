@@ -365,6 +365,7 @@ function createOutputCollector(limit, streamName, onOutput) {
       }
     } else if (!truncated) {
       truncated = true;
+      streamBuffer = Buffer.alloc(0);
       text += '\n...[output truncated]';
     }
     if (onOutput && streamDecoder) {
@@ -595,12 +596,12 @@ function hasDangerousInterpreterInvocation(tokens) {
 
   if (exeBase === 'node') {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:[cm]?js|ts)$/i, /^-[Cr]$/)) {
-      const head = flag.toLowerCase().split('=')[0];
+      const head = flag.split('=')[0];
       if (
         /^--(?:eval|print|require|import|input-type|experimental.*|inspect.*|loader|conditions|env-file.*)$/.test(
-          head,
+          head.toLowerCase(),
         ) ||
-        (/^-[a-z]+$/i.test(head) && /[epr]/i.test(head.slice(1)))
+        /^-[^C\W_\d]*[epr]/.test(head)
       ) {
         return `node execution flag: ${flag}`;
       }
@@ -610,12 +611,9 @@ function hasDangerousInterpreterInvocation(tokens) {
 
   if (/^python(?:\d+(?:\.\d+)*)?$/.test(exeBase)) {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:py|pyw)$/i, /^-[XWQ]$/)) {
-      const head = flag.toLowerCase().split('=')[0];
-      if (
-        head === '--command' ||
-        head === '--module' ||
-        (/^-[a-z]+$/i.test(head) && /[cm]/i.test(head.slice(1)))
-      ) {
+      const head = flag.split('=')[0];
+      const lowerHead = head.toLowerCase();
+      if (lowerHead === '--command' || lowerHead === '--module' || /^-[^XWQ\W_\d]*[cm]/.test(head)) {
         return `python execution flag: ${flag}`;
       }
     }
@@ -625,7 +623,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   if (exeBase === 'perl') {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:pl|pm)$/i, /^-[If]$/)) {
       const head = flag.split('=')[0];
-      if (head === '--eval' || (/^-[a-zA-Z]+$/.test(head) && /[eEM]/.test(head.slice(1)))) {
+      if (head.toLowerCase() === '--eval' || /^-[^IfFxi\W_\d]*[eEM]/.test(head)) {
         return `perl execution flag: ${flag}`;
       }
     }
@@ -634,11 +632,11 @@ function hasDangerousInterpreterInvocation(tokens) {
 
   if (exeBase === 'ruby') {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.rb$/i, /^-[IC]$/)) {
-      const head = flag.toLowerCase().split('=')[0];
+      const head = flag.split('=')[0];
       if (
-        head === '--eval' ||
-        head === '--require' ||
-        (/^-[a-z]+$/i.test(head) && /[er]/i.test(head.slice(1)))
+        head.toLowerCase() === '--eval' ||
+        head.toLowerCase() === '--require' ||
+        /^-[^ICEFiKT\W_\d]*[er]/.test(head)
       ) {
         return `ruby execution flag: ${flag}`;
       }
@@ -648,8 +646,8 @@ function hasDangerousInterpreterInvocation(tokens) {
 
   if (exeBase === 'php') {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.php$/i, /^-[cdz]$/)) {
-      const head = flag.toLowerCase().split('=')[0];
-      if (head === '--run' || (/^-[a-z]+$/i.test(head) && /[rf]/i.test(head.slice(1)))) {
+      const head = flag.split('=')[0];
+      if (head.toLowerCase() === '--run' || /^-[^cdz\W_\d]*(?:[rf]|[BRFE])/.test(head)) {
         return `php execution flag: ${flag}`;
       }
     }
@@ -659,7 +657,7 @@ function hasDangerousInterpreterInvocation(tokens) {
   if (exeBase === 'bash' || exeBase === 'sh' || exeBase === 'dash' || exeBase === 'zsh') {
     for (const flag of collectFlagsBeforeScript(tokens.slice(1), /\.(?:sh|bash|zsh)$/i)) {
       const head = flag.toLowerCase().split('=')[0];
-      if (head === '--command' || (/^-[a-z]+$/i.test(head) && /[cl]/i.test(head.slice(1)))) {
+      if (head === '--command' || /^-[^o\W_\d]*[cl]/.test(head)) {
         return `shell execution flag: ${flag}`;
       }
     }

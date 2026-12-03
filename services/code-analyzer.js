@@ -285,7 +285,7 @@ export async function validateCodeSyntaxAsync(code, language = 'javascript') {
  */
 function checkBracketsBalance(code, options = {}) {
   const { isCss = false, allowSlashComments = !isCss, isJsx = false } = options;
-  /** @type {Array<{ ch: string, line: number, col: number, prevState?: string, prevJsxText?: boolean, prevJsxTag?: boolean }>} */
+  /** @type {Array<{ ch: string, line: number, col: number, prevState?: string, prevJsxText?: boolean, prevJsxTag?: boolean, prevJsxTextDepth?: number }>} */
   const stack = [];
   const pairs = { '}': '{', ']': '[', ')': '(' };
   let state = 'code'; // 'code' | 'line_comment' | 'block_comment' | 'single_quote' | 'double_quote' | 'template' | 'regex'
@@ -358,7 +358,8 @@ function checkBracketsBalance(code, options = {}) {
     if (state === 'code') {
       if (isJsx && inJsxText) {
         if (ch === '{') {
-          stack.push({ ch, line, col, prevJsxText: true });
+          stack.push({ ch, line, col, prevJsxText: true, prevJsxTextDepth: jsxTextDepth });
+          jsxTextDepth = 0;
           inJsxText = false;
           canPrecedeRegex = true;
           currentWord = '';
@@ -448,7 +449,8 @@ function checkBracketsBalance(code, options = {}) {
 
       if (ch === '{' || ch === '[' || ch === '(') {
         if (isJsx && ch === '{' && inJsxTag) {
-          stack.push({ ch, line, col, prevJsxTag: true });
+          stack.push({ ch, line, col, prevJsxTag: true, prevJsxTextDepth: jsxTextDepth });
+          jsxTextDepth = 0;
           inJsxTag = false;
         } else {
           stack.push({ ch, line, col });
@@ -470,8 +472,10 @@ function checkBracketsBalance(code, options = {}) {
           return `Unmatched closing '${ch}' at line ${line}, column ${col}`;
         }
         if (last.prevJsxText) {
+          jsxTextDepth = last.prevJsxTextDepth ?? jsxTextDepth;
           inJsxText = true;
         } else if (last.prevJsxTag) {
+          jsxTextDepth = last.prevJsxTextDepth ?? jsxTextDepth;
           inJsxTag = true;
         }
         canPrecedeRegex = ch === '}' && !last.prevJsxText && !last.prevJsxTag;

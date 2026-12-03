@@ -106,8 +106,8 @@ router.post('/keys', async (req, res, next) => {
         const result = await verifyProviderApiKey(provider, normalizedKey, controller.signal);
         verification = { verified: result.verified, skipped: false };
       } catch (err) {
-        if (controller.signal.aborted || err?.status === 499 || err?.name === 'AbortError') {
-          return;
+        if (controller.signal.aborted || err?.status === 499) {
+          throw err;
         }
         if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
           throw err;

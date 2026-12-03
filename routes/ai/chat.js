@@ -6,10 +6,9 @@ import {
   extractFailureMessage,
   parseResponsePayload,
 } from '../../utils/api-client.js';
-import { HttpError } from '../../utils/errors.js';
+import { HttpError, shouldExposeErrorText } from '../../utils/errors.js';
 import logger from '../../utils/logger.js';
 import { serverConfig } from '../../config/server.js';
-import { shouldExposeErrorText } from '../../server.js';
 import { redactSecrets, sanitizeLogText } from '../../utils/sanitize.js';
 import { assertCapability, getProvider, resolveProviderId } from '../../providers/index.js';
 import {
@@ -375,7 +374,10 @@ async function handleOneForAllChatStream(req, res, data, controller) {
 
     if (streamErrorMsg) {
       if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: streamErrorMsg })}\n\n`);
+        const safeError = shouldExposeErrorText(502, req)
+          ? sanitizeLogText(redactSecrets(String(streamErrorMsg)), 1000)
+          : 'Upstream stream error';
+        res.write(`event: error\ndata: ${JSON.stringify({ error: safeError })}\n\n`);
         flushRes(res);
       }
       return;

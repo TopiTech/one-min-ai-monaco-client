@@ -183,7 +183,8 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
     values[key] = rawValue;
   }
 
-  const modelDefaults = MODEL_REQUIRED_PARAM_DEFAULTS[`${feature}:${model}`] || {};
+  const normalizedFeature = String(feature || '').toUpperCase();
+  const modelDefaults = MODEL_REQUIRED_PARAM_DEFAULTS[`${normalizedFeature}:${model}`] || {};
   for (const descriptor of descriptors) {
     if (!descriptor.required) continue;
     if (isProvided(values[descriptor.key])) continue;

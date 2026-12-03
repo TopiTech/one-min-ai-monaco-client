@@ -519,18 +519,6 @@ select:focus-visible {
     outline: 3px solid currentColor;
     outline-offset: 2px;
   }
-
-  .nav.active {
-    border: 2px solid var(--accent);
-  }
-
-  .msg.user {
-    border: 2px solid var(--accent);
-  }
-
-  .msg.ai {
-    border: 2px solid var(--glass-border-strong);
-  }
 }
 
 /* Utility Classes */

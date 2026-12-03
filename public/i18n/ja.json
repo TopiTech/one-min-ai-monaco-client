@@ -425,5 +425,14 @@
   "android_api_key_hint": "API キーは端末内のアプリ専用保護領域に保存されます。",
   "android_shared_received": "他のアプリから共有データを受け取りました",
   "android_shared_files_attached": "{count} 件の共有ファイルをチャットに添付しました",
-  "theme_toggle_label": "テーマを切り替え"
+  "theme_toggle_label": "テーマを切り替え",
+  "chat_upload_missing_key": "アップロード結果にアセットキーが含まれていません",
+  "conversation_id_placeholder": "uuid (任意)",
+  "brand_voice_placeholder": "ブランドボイスID",
+  "toolbar_wrap_title": "折り返し",
+  "toolbar_minimap_title": "ミニマップ",
+  "toolbar_goto_line_title": "行へ移動",
+  "toolbar_font_dec": "フォント小",
+  "toolbar_font_inc": "フォント大",
+  "toolbar_output_panel": "出力パネル"
 }

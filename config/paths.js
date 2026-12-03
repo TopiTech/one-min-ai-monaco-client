@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -64,11 +65,21 @@ export function migrateLegacyDataSync({ legacyDir = LEGACY_DATA_DIR, dataDir = D
   }
 }
 
+let cachedCodeRunTmpDir = null;
+let cachedFallbackCodeRunTmpDir = null;
+
 function isDirWritable(dir) {
-  const probe = path.join(dir, `.write-probe-${process.pid}-${Date.now()}`);
+  const probe = path.join(
+    dir,
+    `.write-probe-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
+  );
   try {
-    fs.writeFileSync(probe, '');
-    fs.unlinkSync(probe);
+    const fd = fs.openSync(probe, 'wx', 0o600);
+    try {
+      fs.closeSync(fd);
+    } finally {
+      fs.unlinkSync(probe);
+    }
     return true;
   } catch (err) {
     if (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EROFS') {
@@ -82,12 +93,18 @@ function isDirWritable(dir) {
  * Returns a writable directory for temporary `POST /api/code/run` snippets,
  * falling back to the OS temp directory when `TMP_DIR` is read-only.
  *
+ * @param {object} [options]
+ * @param {boolean} [options.forceReprobe=false]
  * @returns {string}
  */
-export function resolveCodeRunTmpDir() {
+export function resolveCodeRunTmpDir({ forceReprobe = false } = {}) {
+  if (!forceReprobe && cachedCodeRunTmpDir && fs.existsSync(cachedCodeRunTmpDir)) {
+    return cachedCodeRunTmpDir;
+  }
   try {
     fs.mkdirSync(TMP_DIR, { recursive: true, mode: 0o700 });
     if (isDirWritable(TMP_DIR)) {
+      cachedCodeRunTmpDir = TMP_DIR;
       return TMP_DIR;
     }
   } catch (err) {
@@ -95,7 +112,9 @@ export function resolveCodeRunTmpDir() {
       throw err;
     }
   }
-  const fallback = path.join(os.tmpdir(), 'one-min-ai-code-run');
-  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
-  return fallback;
+  if (!cachedFallbackCodeRunTmpDir || !fs.existsSync(cachedFallbackCodeRunTmpDir)) {
+    cachedFallbackCodeRunTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-min-ai-code-run-'));
+  }
+  cachedCodeRunTmpDir = cachedFallbackCodeRunTmpDir;
+  return cachedFallbackCodeRunTmpDir;
 }

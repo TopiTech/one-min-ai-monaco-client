@@ -593,7 +593,7 @@ async function _runFetchOneForAllModels() {
     logger.info('Models dynamically fetched and updated from 1forall.ai API.');
   } else if (failures.length > 0) {
     lastOneForAllFetchStatus = {
-      ok: updated > 0,
+      ok: false,
       lastSync: updated > 0 ? now : lastOneForAllFetchStatus.lastSync,
       error: failures.map((e) => e?.message || String(e)).join('; '),
       source: updated > 0 ? 'remote' : 'fallback',

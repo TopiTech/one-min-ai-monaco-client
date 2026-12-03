@@ -425,5 +425,14 @@
   "android_api_key_hint": "API keys are stored in app-private storage on this device.",
   "android_shared_received": "Received shared content from another app",
   "android_shared_files_attached": "Attached {count} shared file(s) to chat",
-  "theme_toggle_label": "Toggle theme"
+  "theme_toggle_label": "Toggle theme",
+  "chat_upload_missing_key": "Upload succeeded without an asset key",
+  "conversation_id_placeholder": "uuid (optional)",
+  "brand_voice_placeholder": "Brand Voice ID",
+  "toolbar_wrap_title": "Word Wrap",
+  "toolbar_minimap_title": "Minimap",
+  "toolbar_goto_line_title": "Go to Line",
+  "toolbar_font_dec": "Decrease font size",
+  "toolbar_font_inc": "Increase font size",
+  "toolbar_output_panel": "Output Panel"
 }

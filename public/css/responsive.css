@@ -1,0 +1,521 @@
+/* Responsive adjustments & high-contrast component overrides (imported last to win cascade) */
+@media (max-width: 1200px) {
+  :root {
+    --sidebar-width: 0px;
+  }
+
+  #app {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar-resize-handle {
+    display: none;
+  }
+
+  .topbar {
+    height: calc(var(--topbar-height) + var(--safe-area-inset-top, 0px));
+    padding-top: var(--safe-area-inset-top, 0px);
+    padding-left: calc(14px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(14px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar-theme-btn {
+    display: inline-flex;
+  }
+
+  .sidebar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: calc(var(--bottom-nav-height) + var(--safe-area-inset-bottom, 0px));
+    flex-direction: row;
+    padding: 6px calc(8px + var(--safe-area-inset-right, 0px)) calc(6px + var(--safe-area-inset-bottom, 0px))
+      calc(8px + var(--safe-area-inset-left, 0px));
+    border-right: 0;
+    border-top: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 var(--glass-specular);
+    z-index: 99;
+    align-items: stretch;
+    justify-content: space-around;
+    gap: 4px;
+  }
+
+  html.ime-open .sidebar {
+    display: none;
+  }
+
+  .brand,
+  .sidebar-footer {
+    display: none;
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    justify-content: space-around;
+    align-items: center;
+    overflow: visible;
+    gap: 4px;
+    padding: 0;
+  }
+
+  .nav {
+    flex: 1 1 0;
+    max-width: 132px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    margin: 0;
+    padding: 4px 6px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    border-radius: var(--radius-md);
+  }
+
+  .nav svg {
+    margin: 0;
+    width: 19px;
+    height: 19px;
+  }
+
+  .nav-label-full {
+    display: none;
+  }
+
+  .nav-label-short {
+    display: block;
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav.active::before {
+    left: 24%;
+    right: 24%;
+    bottom: auto;
+    top: -1px;
+    height: 3px;
+    width: auto;
+    border-radius: 0 0 3px 3px;
+  }
+
+  .main {
+    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-area-inset-bottom, 0px));
+  }
+
+  html.ime-open .main {
+    padding-bottom: 0;
+  }
+
+  .view {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 14px;
+    overflow-y: auto;
+  }
+
+  #chat.view {
+    overflow: hidden;
+  }
+
+  #chat .panel.two {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    grid-template-columns: 1fr;
+  }
+
+  #image .panel.two {
+    grid-template-columns: 1fr;
+    height: auto;
+    flex: 0 0 auto;
+    gap: 14px;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    overflow: visible;
+    min-height: auto;
+  }
+
+  .mobile-only-settings-box {
+    display: block;
+  }
+
+  .mobile-settings-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+  }
+}
+
+@media (max-width: 1024px) {
+  #chat .card.side {
+    position: fixed;
+    top: var(--safe-area-inset-top, 0px);
+    right: 0;
+    bottom: 0;
+    width: min(380px, 92vw);
+    z-index: 990;
+    border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+    padding-bottom: calc(20px + var(--safe-area-inset-bottom, 0px));
+    transform: translateX(104%);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow-y: auto;
+    box-shadow: var(--glass-shadow-float);
+  }
+
+  #chat .card.side.is-open {
+    transform: translateX(0);
+  }
+
+  #chat .card.side .drawer-header-row {
+    display: flex;
+  }
+
+  .ide {
+    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-rows: minmax(420px, 1fr) auto;
+    height: auto;
+    gap: 12px;
+  }
+
+  .assistant.agent-panel {
+    grid-column: 1 / -1;
+    max-height: 480px;
+  }
+
+  #editor {
+    height: 52vh;
+  }
+}
+
+@media (max-width: 768px) {
+  .topbar {
+    gap: 8px;
+    padding-left: calc(12px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(12px + var(--safe-area-inset-right, 0px));
+    padding-top: var(--safe-area-inset-top, 0px);
+  }
+
+  .topbar-title-group {
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  #viewTitle {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .provider-switcher {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .provider-select {
+    min-width: 0;
+    max-width: 108px;
+  }
+
+  #healthBtn {
+    display: none;
+  }
+
+  .view {
+    padding: 10px;
+    padding-left: calc(10px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(10px + var(--safe-area-inset-right, 0px));
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  #chat.view {
+    padding: 8px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
+  }
+
+  #chat .card.grow {
+    padding: 12px;
+  }
+
+  /* Prevent mobile WebView auto-zoom on input focus */
+  textarea,
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select {
+    font-size: 16px;
+  }
+
+  /* Component rules are more specific than the rule above, so re-state the
+     16px floor for the composer to keep Android/iOS from zooming on focus. */
+  .chat-input-wrap textarea,
+  .model-picker-search-row input {
+    font-size: 16px;
+  }
+
+  /* Media studio header and mode switch stack instead of squeezing. */
+  .media-header-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .media-mode-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .media-mode-tabs .picker-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 38px;
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  .studio-mobile-pane-tabs .picker-tab {
+    min-height: 40px;
+    font-size: 0.8rem;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    min-width: 0;
+    padding: 14px;
+  }
+
+  #imagePrompt {
+    min-height: 96px;
+  }
+
+  .studio-controls-card {
+    overscroll-behavior: contain;
+  }
+
+  .studio-mobile-pane-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 10px;
+    border-radius: var(--radius-md);
+    background: var(--surface-recessed);
+    border: 1px solid var(--glass-border);
+    flex-shrink: 0;
+  }
+
+  #image[data-mobile-studio-pane='controls'] #studioResultsCard {
+    display: none;
+  }
+
+  #image[data-mobile-studio-pane='results'] #studioControlsCard {
+    display: none;
+  }
+
+  #coding.view {
+    padding: 8px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
+    overflow-y: auto;
+  }
+
+  .ide {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  #coding[data-mobile-ide-pane='files'] .editorWrap.card,
+  #coding[data-mobile-ide-pane='files'] .assistant.card {
+    display: none;
+  }
+
+  #coding[data-mobile-ide-pane='editor'] .files.card,
+  #coding[data-mobile-ide-pane='editor'] .assistant.card {
+    display: none;
+  }
+
+  #coding[data-mobile-ide-pane='agent'] .files.card,
+  #coding[data-mobile-ide-pane='agent'] .editorWrap.card {
+    display: none;
+  }
+
+  .files.card,
+  .editorWrap.card,
+  .assistant.card {
+    grid-column: 1;
+    max-height: none;
+    min-height: 360px;
+  }
+
+  #editor {
+    height: 48vh;
+  }
+
+  .settings-setup-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .msg {
+    max-width: 94%;
+    padding: 11px 13px;
+  }
+
+  .gallery {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  #chat .card.side {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 85vh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    transform: translateY(104%);
+  }
+
+  @supports (max-height: 85dvh) {
+    #chat .card.side {
+      max-height: 85dvh;
+    }
+  }
+
+  #chat .card.side.is-open {
+    transform: translateY(0);
+  }
+
+  .image-input-source .row,
+  .reference-images-section .row,
+  #textToImageParams .row,
+  #imageToImageParams .row,
+  #videoParams .row,
+  .api-key-card .row {
+    flex-wrap: wrap;
+  }
+
+  .api-key-card .row input {
+    flex: 1 1 100% !important;
+  }
+
+  .api-key-card .row button {
+    flex: 1 1 0;
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    padding-left: calc(10px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(10px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar h2,
+  .topbar strong {
+    font-size: 0.88rem;
+  }
+
+  .topbar-theme-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  #status {
+    padding: 5px;
+    font-size: 0;
+    gap: 0;
+  }
+
+  .provider-switcher {
+    padding: 0 6px;
+  }
+
+  .provider-select {
+    min-width: 0;
+    max-width: 84px;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    padding: 12px;
+  }
+
+  #image .image-input-source,
+  #image .image-parameters-box {
+    padding: 10px 12px;
+  }
+
+  .image-result-grid {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .log {
+    padding: 10px;
+  }
+
+  .msg {
+    padding: 10px 12px;
+  }
+
+  .msg p {
+    font-size: 0.9rem;
+  }
+
+  .imageCard {
+    padding: 8px;
+  }
+
+  .gallery {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 10px;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  button:hover {
+    transform: none;
+  }
+
+  .nav:hover svg {
+    transform: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .nav.active {
+    border: 2px solid var(--accent);
+  }
+
+  .msg.user {
+    border: 2px solid var(--accent);
+  }
+
+  .msg.ai {
+    border: 2px solid var(--glass-border-strong);
+  }
+}
+
+/* Android mode: hide Coding (Monaco Editor & Agent) navigation tab and view */
+html[data-platform='android'] .nav[data-view='coding'],
+html[data-platform='android'] #coding {
+  display: none !important;
+}
