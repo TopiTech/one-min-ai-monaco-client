@@ -14,6 +14,7 @@ import {
   describeOneForAllParams,
   getCatalogImageFields,
   mapReferenceImages,
+  normalizeReferenceImages,
   validateParamValues,
 } from '../../services/image-schema.js';
 import { isS3BucketUrl, unwrapAssetProxyUrl } from '../../utils/asset-utils.js';
@@ -518,11 +519,8 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
           typeof item === 'string' ? unwrapAssetProxyUrl(item) : item,
         );
       } else if (typeof nested[descriptor.key] === 'string') {
-        const rawText = nested[descriptor.key].trim();
-        const splitter = /^data:/i.test(rawText) ? /\r?\n/ : /[\n,]/;
-        nested[descriptor.key] = rawText
-          .split(splitter)
-          .map((item) => unwrapAssetProxyUrl(item.trim()))
+        nested[descriptor.key] = normalizeReferenceImages(nested[descriptor.key])
+          .map((item) => unwrapAssetProxyUrl(item))
           .filter(Boolean);
       }
     }
@@ -648,19 +646,15 @@ export function normalizeOneForAllOutputs(data) {
   const pushUrls = (rawUrls) => {
     if (typeof rawUrls === 'string') {
       const trimmed = rawUrls.trim();
-      if (trimmed.startsWith('[')) {
-        try {
-          const parsed = JSON.parse(trimmed);
-          if (Array.isArray(parsed)) {
-            parsed.forEach(push);
-            return;
+      if (trimmed) {
+        for (const item of normalizeReferenceImages(trimmed)) {
+          if (!/^data:/i.test(item) && /\s/.test(item)) {
+            item.split(/\s+/).forEach(push);
+          } else {
+            push(item);
           }
-        } catch {
-          push(trimmed);
-          return;
         }
       }
-      if (trimmed) trimmed.split(/[\s,]+/).forEach(push);
     } else if (Array.isArray(rawUrls)) {
       rawUrls.forEach(push);
     }

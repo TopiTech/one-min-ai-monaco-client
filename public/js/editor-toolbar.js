@@ -25,6 +25,7 @@ let _editorManager = null;
 let _editorState = null;
 let _outputVisible = false;
 let _isRunning = false;
+let _languageChangedHandler = null;
 
 function safeStorageGet(key) {
   try {
@@ -137,10 +138,14 @@ function _bindToolbarButtons(fontSize, wordWrap, minimapOn, tabSize) {
   }
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('language-changed', () => {
+    if (_languageChangedHandler && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('language-changed', _languageChangedHandler);
+    }
+    _languageChangedHandler = () => {
       _syncWrapBtn();
       _syncMapBtn();
-    });
+    };
+    window.addEventListener('language-changed', _languageChangedHandler);
   }
 
   // Font size decrease

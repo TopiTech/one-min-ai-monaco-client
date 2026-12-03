@@ -33,7 +33,7 @@ import {
 import { countTokensMultiple } from '../utils/tokenizer.js';
 import { validateCodeSyntaxAsync, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
 import { BadRequestError, ForbiddenError, NotFoundError, shouldExposeErrorText } from '../utils/errors.js';
-import { redactSecrets } from '../utils/sanitize.js';
+import { redactSecrets, sanitizeLogText } from '../utils/sanitize.js';
 import { bindRequestAbortSignal, optionalNumberInput } from './ai/utils.js';
 
 const sessionCreateSchema = z.object({
@@ -1564,10 +1564,11 @@ router.get('/sessions/:id/search', async (req, res, next) => {
       }
     } else {
       results = [];
-      const fallbackSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(15_000)]);
+      const timeoutSignal = AbortSignal.timeout(15_000);
+      const fallbackSignal = AbortSignal.any([requestAbort.signal, timeoutSignal]);
       await searchInDirectory(realSearchDir, query, results, limit, 0, fallbackSignal);
       if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
-      if (fallbackSignal.aborted) {
+      if (timeoutSignal.aborted || fallbackSignal.aborted) {
         return res.status(503).json({ error: 'Search process failed or timed out.' });
       }
     }
@@ -2345,8 +2346,11 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         }
 
         if (matchCount > 1) {
+          const safeLogPath = sanitizeLogText(
+            path.relative(session.cwd, resolvedPath) || path.basename(resolvedPath),
+          );
           logger.warn(
-            `SEARCH block matched ${matchCount} times in ${resolvedPath}; requiring disambiguation`,
+            `SEARCH block matched ${matchCount} times in ${safeLogPath}; requiring disambiguation`,
             {
               searchLines: searchLines.length,
             },

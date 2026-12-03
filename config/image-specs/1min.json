@@ -3367,7 +3367,6 @@
               "name": "leonardo_elements",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Array of Elements to apply to generation"
             },
             {
@@ -6513,7 +6512,6 @@
               "name": "additional_images",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Up to 2 additional reference image paths (3 images in total)"
             }
           ]
@@ -6537,7 +6535,6 @@
               "name": "additional_images",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Up to 9 additional reference S3 object keys (ten images in total; max 10MB each)"
             },
             {
@@ -6604,7 +6601,6 @@
               "name": "additional_images",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Up to 9 additional reference S3 object keys (ten images in total; max 10MB each)"
             },
             {
@@ -6671,7 +6667,6 @@
               "name": "additional_images",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Up to 2 additional image paths for multi-image editing (max 10MB each)"
             },
             {
@@ -6742,7 +6737,6 @@
               "name": "additional_images",
               "type": "array",
               "required": false,
-              "default": "[]",
               "description": "Up to 2 additional image paths for multi-image editing (max 10MB each)"
             },
             {

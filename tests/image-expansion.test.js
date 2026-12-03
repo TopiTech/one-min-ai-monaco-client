@@ -781,5 +781,71 @@ describe('Image generation expansion', () => {
         '4K',
       ]);
     });
+
+    test('strips empty [] array defaults, parses JSON arrays, and preserves data URIs in reference image arrays', async () => {
+      const { describeOneMinFeature, normalizeReferenceImages, validateParamValues } =
+        await import('../services/image-schema.js');
+      const { normalizeOneForAllOutputs } = await import('../providers/one-for-all/images.js');
+
+      const leonardo = describeOneMinFeature('IMAGE_GENERATOR', 'leonardo-phoenix');
+      expect(leonardo.params.find((p) => p.key === 'leonardo_elements')?.default).toBeUndefined();
+
+      const qwenEdit = describeOneMinFeature('IMAGE_EDITOR', 'qwen-image-3.0');
+      expect(qwenEdit.params.find((p) => p.key === 'additional_images')?.default).toBeUndefined();
+
+      const optionalArr = [{ key: 'additional_images', type: 'array', required: false }];
+      const requiredArr = [{ key: 'additional_images', type: 'array', required: true }];
+      expect(validateParamValues(optionalArr, { additional_images: '[]' })).toEqual({
+        values: {},
+        issues: [],
+      });
+      expect(validateParamValues(requiredArr, { additional_images: '[]' }).issues).toEqual([
+        'additional_images requires at least one value',
+      ]);
+      expect(
+        validateParamValues(optionalArr, { additional_images: '["images/a.png", "images/b.png"]' }),
+      ).toEqual({
+        values: { additional_images: ['images/a.png', 'images/b.png'] },
+        issues: [],
+      });
+      expect(validateParamValues(optionalArr, { additional_images: '[{"bad":1}]' }).issues).toEqual([
+        'additional_images entries must be primitive strings or numbers',
+      ]);
+
+      expect(normalizeReferenceImages('data:image/png;base64,iVBORw0KGgo=')).toEqual([
+        'data:image/png;base64,iVBORw0KGgo=',
+      ]);
+      expect(
+        normalizeReferenceImages('https://example.com/a.png, data:image/png;base64,iVBORw0KGgo='),
+      ).toEqual(['https://example.com/a.png', 'data:image/png;base64,iVBORw0KGgo=']);
+      expect(
+        normalizeReferenceImages(
+          'data:image/png;base64,AAAA==, data:image/jpeg;base64,BBBB==\nhttps://example.com/c.png',
+        ),
+      ).toEqual([
+        'data:image/png;base64,AAAA==',
+        'data:image/jpeg;base64,BBBB==',
+        'https://example.com/c.png',
+      ]);
+      expect(normalizeReferenceImages('[]')).toEqual([]);
+
+      expect(normalizeOneForAllOutputs({ urls: 'data:image/png;base64,iVBORw0KGgo=' })).toEqual([
+        'data:image/png;base64,iVBORw0KGgo=',
+      ]);
+
+      const captured = [];
+      globalThis.fetch = mockOneMinFeature(captured);
+      const genRes = await request(app).post('/api/images/generate').send({
+        provider: '1min',
+        model: 'ideogram-3',
+        prompt: 'a cat',
+        referenceImages: 'images/a.png, data:image/png;base64,iVBORw0KGgo=',
+      });
+      expect(genRes.status).toBe(200);
+      expect(captured[0].promptObject.style_reference_images).toEqual([
+        'images/a.png',
+        'data:image/png;base64,iVBORw0KGgo=',
+      ]);
+    });
   });
 });

@@ -333,5 +333,22 @@ describe('command-runner', () => {
         secrets.length = 0;
       }
     });
+
+    test('executeCommand honors dynamic runtime updates to serverConfig.commandTimeoutMs', async () => {
+      const { serverConfig } = await import('../config/server.js');
+      const prevTimeout = serverConfig.commandTimeoutMs;
+      const tmpScript = path.join(os.tmpdir(), `cmd-timeout-${Date.now()}.mjs`);
+      await fs.writeFile(tmpScript, 'setTimeout(() => {}, 5000);', 'utf8');
+      serverConfig.commandTimeoutMs = 1100;
+      try {
+        const res = await executeCommand(`node "${tmpScript}"`, {
+          cwd: process.cwd(),
+        });
+        expect(res.timedOut).toBe(true);
+      } finally {
+        serverConfig.commandTimeoutMs = prevTimeout;
+        await fs.rm(tmpScript, { force: true });
+      }
+    });
   });
 });

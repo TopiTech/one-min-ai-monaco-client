@@ -13,6 +13,7 @@ import {
   describeOneMinParams,
   describeOneMinFeature,
   mapReferenceImages,
+  normalizeReferenceImages,
   validateGptImageSize,
   validateParamValues,
 } from '../../services/image-schema.js';
@@ -218,10 +219,9 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
           typeof item === 'string' ? extractAssetKey(item.trim()) : item,
         );
       } else if (typeof values[descriptor.key] === 'string') {
-        values[descriptor.key] = values[descriptor.key]
-          .split(/[\n,]/)
-          .map((item) => extractAssetKey(item.trim()))
-          .filter(Boolean);
+        values[descriptor.key] = normalizeReferenceImages(values[descriptor.key]).map((item) =>
+          extractAssetKey(item),
+        );
       }
     }
   }

@@ -197,11 +197,22 @@ function classifyBodyError(error, { callerSignal, timeoutSignal, timeoutMs } = {
  * @param {number} effectiveTimeoutMs
  * @param {AbortSignal | undefined} callerSignal
  * @param {AbortSignal} timeoutSignal
+ * @param {AbortSignal | null} [preCombinedSignal]
  */
-async function fetchWithSignals(url, fetchOpts, effectiveTimeoutMs, callerSignal, timeoutSignal) {
-  const { signal: combinedSignal, cleanup } = combineSignalsWithCleanup(callerSignal, timeoutSignal);
+async function fetchWithSignals(
+  url,
+  fetchOpts,
+  effectiveTimeoutMs,
+  callerSignal,
+  timeoutSignal,
+  preCombinedSignal = null,
+) {
+  const { isStreaming = false, ...requestInit } = fetchOpts;
+  const ownedCombined = preCombinedSignal ? null : combineSignalsWithCleanup(callerSignal, timeoutSignal);
+  const signalToUse = preCombinedSignal || ownedCombined.signal;
+  const cleanup = ownedCombined ? ownedCombined.cleanup : () => {};
   try {
-    return await fetch(url, { ...fetchOpts, signal: combinedSignal });
+    return await fetch(url, { ...requestInit, signal: signalToUse });
   } catch (error) {
     cleanup();
     throw classifyFetchError(error, {
@@ -210,7 +221,7 @@ async function fetchWithSignals(url, fetchOpts, effectiveTimeoutMs, callerSignal
       timeoutMs: effectiveTimeoutMs,
     });
   } finally {
-    if (!fetchOpts.isStreaming) {
+    if (!isStreaming) {
       cleanup();
     }
   }
@@ -444,7 +455,11 @@ export function createHttpClient({
           delete baseHeaders[existingKey];
         }
       }
-      baseHeaders[k] = headers[k];
+      if (headers[k] === undefined) {
+        delete baseHeaders[k];
+      } else {
+        baseHeaders[k] = headers[k];
+      }
     }
 
     const baseUrl = getBaseUrl().replace(/\/$/, '');
@@ -461,6 +476,7 @@ export function createHttpClient({
       let timeoutSignal;
       let attemptSignal;
       let attemptCleanup = () => {};
+      let keepStreamingSignalAlive = false;
       try {
         if (attempt > 0) {
           const waitTime = scheduledRetryDelay ?? exponentialRetryDelay(attempt - 1);
@@ -487,6 +503,7 @@ export function createHttpClient({
           effectiveTimeoutMs,
           signal,
           timeoutSignal,
+          attemptSignal,
         );
 
         if ((response.status === 429 || response.status >= 500) && attempt < effectiveRetries) {
@@ -537,7 +554,10 @@ export function createHttpClient({
           );
         }
 
-        if (raw) return response;
+        if (raw) {
+          keepStreamingSignalAlive = true;
+          return response;
+        }
         if (response.status === 204 || response.status === 205) {
           attemptCleanup();
           return {};
@@ -614,7 +634,7 @@ export function createHttpClient({
           );
         }
       } finally {
-        if (!raw) {
+        if (!keepStreamingSignalAlive) {
           attemptCleanup();
         }
       }

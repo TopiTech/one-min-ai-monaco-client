@@ -14,6 +14,7 @@ import {
   getCatalogImageFields,
   listOneMinImageFeatures,
   listOneMinImageModels,
+  normalizeReferenceImages,
 } from '../../services/image-schema.js';
 import { buildOneMinImagePayload, describeOneMinImage } from '../../providers/one-min/images.js';
 import {
@@ -70,12 +71,10 @@ const optionalReferenceSchema = z.preprocess((val) => {
  */
 const referenceImagesSchema = z.preprocess(
   (val) => {
-    if (val === undefined || val === null || val === '') return undefined;
+    if (val === undefined || val === null) return undefined;
     if (typeof val === 'string') {
-      return val
-        .split(/[\n,]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
+      const items = normalizeReferenceImages(val);
+      return items.length > 0 ? items : undefined;
     }
     return val;
   },

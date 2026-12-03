@@ -734,4 +734,45 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
     const videoBody = captured.find((c) => c.url.endsWith('/v1/external/video/convert-to-video/')).body;
     expect(videoBody.additional_fields).toEqual({ negative_prompt: 'blurry, lowres' });
   });
+
+  test('chat and openChatStream raise HttpError 502 when HTTP 200 JSON carries an upstream error payload without choices', async () => {
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: { message: 'Upstream engine failure: bad model config' } }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    });
+
+    await expect(
+      oneForAllProvider.chat({
+        prompt: 'hello',
+        model: 'openai/gpt-4o-mini',
+      }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'UPSTREAM_API_ERROR',
+      message: expect.stringContaining('Upstream engine failure'),
+    });
+
+    globalThis.fetch = jest.fn(async () => {
+      return new Response(JSON.stringify({ error: 'Temporary provider overload' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await expect(
+      oneForAllProvider.openChatStream({
+        prompt: 'hello',
+        model: 'openai/gpt-4o-mini',
+      }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'UPSTREAM_API_ERROR',
+      message: expect.stringContaining('Temporary provider overload'),
+    });
+  });
 });

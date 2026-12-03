@@ -930,6 +930,28 @@ replaced
         const bound = bindRequestAbortSignal(deadRes);
         expect(bound.signal.aborted).toBe(true);
         bound.cleanup();
+
+        // Ambiguous SEARCH block warning logs relative path only without leaking full host temp path
+        const { default: appLogger } = await import('../utils/logger.js');
+        const dupFile = path.join(localTmpDir, 'dup.js');
+        await fs.writeFile(dupFile, 'const x = 1;\nconst x = 1;\n', 'utf-8');
+        const warnSpy = jest.spyOn(appLogger, 'warn').mockImplementation(() => {});
+        try {
+          const dupDiffRes = await request(app)
+            .post(`/api/agent/sessions/${sid}/diff`)
+            .send({
+              path: 'dup.js',
+              diff: ['<<<<<<< SEARCH', 'const x = 1;', '=======', 'const x = 2;', '>>>>>>> REPLACE'].join(
+                '\n',
+              ),
+            });
+          expect(dupDiffRes.status).toBe(400);
+          const warnCalls = warnSpy.mock.calls.map((c) => String(c[0] || '')).join('\n');
+          expect(warnCalls).toContain('dup.js');
+          expect(warnCalls).not.toContain(localTmpDir);
+        } finally {
+          warnSpy.mockRestore();
+        }
       } finally {
         serverConfig.enableCommandExecution = prevExec;
         serverConfig.agentAutoApprove = prevAuto;

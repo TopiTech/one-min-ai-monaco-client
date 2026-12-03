@@ -97,6 +97,42 @@ function inferUiType(param, metaOverride) {
  * @property {*} [default]
  */
 
+function parseJsonArrayIfValid(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function splitArrayLinePreservingDataUris(line, out) {
+  const dataMatch = /(?:^|,\s*)(data:)/i.exec(line);
+  if (!dataMatch) {
+    for (const part of line.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) out.push(trimmed);
+    }
+    return;
+  }
+  const firstDataIndex = dataMatch.index + dataMatch[0].length - dataMatch[1].length;
+  if (firstDataIndex > 0) {
+    const prefix = line.slice(0, firstDataIndex);
+    for (const part of prefix.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  const dataSegment = line.slice(firstDataIndex);
+  // Split only between adjacent data: URIs on the same line, never inside a data: URI payload comma
+  for (const chunk of dataSegment.split(/,\s*(?=data:[a-z0-9.+-]+\/)/i)) {
+    const trimmed = chunk.trim();
+    if (trimmed) out.push(trimmed);
+  }
+}
+
 /**
  * @param {{ key: string, source: Record<string, any>, meta?: Record<string, any>, fallbackDescription?: string }} input
  * @returns {ImageParamDescriptor}
@@ -169,7 +205,18 @@ function buildDescriptor({ key, source, meta = {}, fallbackDescription = '' }) {
 
   const defaultValue = source.default ?? effectiveMeta.default;
   if (defaultValue !== undefined && defaultValue !== '' && defaultValue !== '-') {
-    if (
+    if (ui === 'array') {
+      if (Array.isArray(defaultValue)) {
+        if (defaultValue.length > 0) descriptor.default = [...defaultValue];
+      } else if (typeof defaultValue === 'string') {
+        const parsedDefault = parseJsonArrayIfValid(defaultValue);
+        if (parsedDefault) {
+          if (parsedDefault.length > 0) descriptor.default = parsedDefault;
+        } else {
+          descriptor.default = defaultValue;
+        }
+      }
+    } else if (
       ui !== 'boolean' ||
       typeof defaultValue === 'boolean' ||
       defaultValue === 'true' ||
@@ -338,18 +385,15 @@ export function normalizeReferenceImages(raw) {
     return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
   }
   if (typeof raw === 'string') {
+    const jsonArray = parseJsonArrayIfValid(raw);
+    if (jsonArray) {
+      return jsonArray.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+    }
     const items = [];
     for (const rawLine of raw.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (/^data:/i.test(line)) {
-        items.push(line);
-      } else {
-        for (const part of line.split(',')) {
-          const trimmed = part.trim();
-          if (trimmed) items.push(trimmed);
-        }
-      }
+      splitArrayLinePreservingDataUris(line, items);
     }
     return items;
   }
@@ -627,13 +671,16 @@ function coerceSingleValue(descriptor, raw) {
   }
 
   if (type === 'array') {
+    const parsedJsonArray = typeof raw === 'string' ? parseJsonArrayIfValid(raw) : null;
     const rawItems = Array.isArray(raw)
       ? raw
-      : typeof raw === 'string'
-        ? normalizeReferenceImages(raw)
-        : typeof raw === 'number'
-          ? [String(raw)]
-          : null;
+      : parsedJsonArray
+        ? parsedJsonArray
+        : typeof raw === 'string'
+          ? normalizeReferenceImages(raw)
+          : typeof raw === 'number'
+            ? [String(raw)]
+            : null;
     if (!rawItems) {
       return { issue: `${key} entries must be primitive strings or numbers` };
     }

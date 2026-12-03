@@ -51,6 +51,11 @@ export function killAllActiveProcesses() {
  */
 
 const DEFAULT_TIMEOUT_MS = serverConfig.commandTimeoutMs;
+
+function resolveDefaultCommandTimeoutMs() {
+  const configured = Number(serverConfig.commandTimeoutMs);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TIMEOUT_MS;
+}
 const MAX_COMMAND_LENGTH = 4096;
 const MAX_COMMAND_ARGS = 128;
 
@@ -282,7 +287,7 @@ function resolveSpawnInvocation(commandName, commandArgs, cwd) {
 function runProcess(commandParts, options = {}) {
   const {
     cwd = process.cwd(),
-    timeoutMs = DEFAULT_TIMEOUT_MS,
+    timeoutMs = resolveDefaultCommandTimeoutMs(),
     onOutput = null,
     maxOutputSize = serverConfig.maxCommandOutputSize,
     signal,
@@ -858,9 +863,10 @@ export function checkCommandSafety(command) {
  * @returns {Promise<{ exitCode: number, stdout: string, stderr: string, timedOut: boolean, aborted?: boolean, stdoutTruncated?: boolean, stderrTruncated?: boolean }>}
  */
 export async function executeCommand(command, options = {}) {
+  const effectiveDefaultTimeout = resolveDefaultCommandTimeoutMs();
   const {
     cwd = process.cwd(),
-    timeoutMs = DEFAULT_TIMEOUT_MS,
+    timeoutMs = effectiveDefaultTimeout,
     onOutput = null,
     maxOutputSize = serverConfig.maxCommandOutputSize,
     signal,
@@ -884,10 +890,10 @@ export async function executeCommand(command, options = {}) {
   const commandName = normalizeCommandName(tokens[0]);
   const isDiagnostic = DIAGNOSTIC_COMMANDS.has(commandName);
   const maxTimeout = isDiagnostic
-    ? Math.min(DIAGNOSTIC_COMMAND_TIMEOUT_MS, serverConfig.commandTimeoutMs || DEFAULT_TIMEOUT_MS)
-    : serverConfig.commandTimeoutMs || DEFAULT_TIMEOUT_MS;
-  const rawTimeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const clampedTimeout = Math.max(1000, Math.min(Number(rawTimeout) || DEFAULT_TIMEOUT_MS, maxTimeout));
+    ? Math.min(DIAGNOSTIC_COMMAND_TIMEOUT_MS, effectiveDefaultTimeout)
+    : effectiveDefaultTimeout;
+  const rawTimeout = timeoutMs ?? effectiveDefaultTimeout;
+  const clampedTimeout = Math.max(1000, Math.min(Number(rawTimeout) || effectiveDefaultTimeout, maxTimeout));
 
   return runProcess(tokens, {
     cwd,

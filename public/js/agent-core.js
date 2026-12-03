@@ -918,6 +918,7 @@ export function createAgentRuntime({
     const loopAbortController = new AbortController();
     state.agent.abortController = loopAbortController;
     const loopSignal = loopAbortController.signal;
+    let loopExitReason = null;
 
     try {
       const workspaceRoot = dom.explorerPath.value || '';
@@ -997,7 +998,6 @@ export function createAgentRuntime({
         // project info is optional enhancement
       }
 
-      let loopExitReason = null;
       while (state.agent.active && !loopSignal.aborted && loopCount < maxLoops) {
         loopCount++;
         setAgentStatus(t('agent_status_thinking', '思考中...'), 'thinking');
@@ -1046,7 +1046,9 @@ export function createAgentRuntime({
               body: JSON.stringify({
                 provider: getActiveProvider(),
                 messages: messagesForApi,
-                model: dom.codeModel?.value || 'qwen3-coder-plus',
+                model:
+                  dom.codeModel?.value ||
+                  (getActiveProvider() === '1forall' ? 'openai/gpt-4o' : 'qwen3-coder-plus'),
                 webSearch: useWebSearch,
                 ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
                 ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
@@ -1294,6 +1296,8 @@ export function createAgentRuntime({
         dom.resetAgentBtn.classList.remove('is-hidden');
         dom.agentInstruction.placeholder = t('agent_instruction_placeholder');
         if (
+          loopExitReason !== 'aborted' &&
+          !loopSignal.aborted &&
           !dom.agentStatus.classList.contains('completed') &&
           !dom.agentStatus.classList.contains('error')
         ) {

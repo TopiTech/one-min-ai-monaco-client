@@ -55,7 +55,7 @@ if (langSelector) {
 
 // Initialize Model Pickers with fallback catalogs immediately, then hydrate from backend
 initModelPickers();
-loadModels().then(() => {
+const initialModelsPromise = loadModels().then(() => {
   applyCreditSavingMode();
 });
 
@@ -564,9 +564,9 @@ $('createConversation').onclick = async () => {
 
 dom.generateImage.onclick = () => imageManager.generateImage();
 
-// Render the model-specific parameter controls for the initial model.
+// Render the model-specific parameter controls for the initial model after model selection syncs.
 if (typeof imageManager.refreshCapabilities === 'function') {
-  Promise.resolve().then(() => imageManager.refreshCapabilities());
+  initialModelsPromise.then(() => imageManager.refreshCapabilities());
 }
 
 let _assetUploadInFlight = false;
@@ -1407,6 +1407,7 @@ function applyCreditSavingMode() {
       }
     }
 
+    const activeProvider = getActiveProvider();
     const chatModels = getAllChatModels();
     if (chatModels.length > 0) {
       const currentChat = $('chatModel')?.value;
@@ -1415,8 +1416,9 @@ function applyCreditSavingMode() {
         currentChat &&
         (!currentModelObj || !currentModelObj.tags || !currentModelObj.tags.includes('fast'))
       ) {
+        const preferredChatId = activeProvider === '1forall' ? 'openai/gpt-4o-mini' : 'gpt-4o-mini';
         const fallback =
-          chatModels.find((m) => m.id === 'gpt-4o-mini') ||
+          chatModels.find((m) => m.id === preferredChatId) ||
           chatModels.find((m) => m.tags && m.tags.includes('fast'));
         if (fallback) selectModelForPicker('chatModel', fallback);
       }
@@ -1430,8 +1432,10 @@ function applyCreditSavingMode() {
         currentCode &&
         (!currentModelObj || !currentModelObj.tags || !currentModelObj.tags.includes('fast'))
       ) {
+        const preferredCodeId =
+          activeProvider === '1forall' ? 'ibm-granite/granite-8b-code-instruct-128k' : 'qwen3-coder-flash';
         const fallback =
-          codeModels.find((m) => m.id === 'qwen3-coder-flash') ||
+          codeModels.find((m) => m.id === preferredCodeId) ||
           codeModels.find((m) => m.tags && m.tags.includes('fast'));
         if (fallback) selectModelForPicker('codeModel', fallback);
       }
@@ -1445,8 +1449,10 @@ function applyCreditSavingMode() {
         currentImage &&
         (!currentModelObj || !currentModelObj.tags || !currentModelObj.tags.includes('fast'))
       ) {
+        const preferredImageId =
+          activeProvider === '1forall' ? 'black-forest-labs/flux-schnell' : 'gpt-image-1-mini';
         const fallback =
-          imgModels.find((m) => m.id === 'gpt-image-1-mini') ||
+          imgModels.find((m) => m.id === preferredImageId) ||
           imgModels.find((m) => m.tags && m.tags.includes('fast'));
         if (fallback) selectModelForPicker('imageModel', fallback);
       }

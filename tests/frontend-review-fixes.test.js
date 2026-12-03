@@ -2180,4 +2180,386 @@ describe('Batch C frontend regressions', () => {
       else global.DOMParser = prevDomParser;
     }
   });
+
+  test('image.js omits empty [] defaults and preserves comma-containing data URIs in array params', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    try {
+      const storage = new Map();
+      global.localStorage = {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      };
+      const section = makeElement('div', 'modelParamsSection');
+      const grid = makeElement('div', 'modelParamsGrid');
+      const origGridQuery = grid.querySelectorAll;
+      grid.querySelectorAll = (sel) => {
+        if (sel === '[data-param-key]') {
+          const controls = [];
+          const walk = (node) => {
+            for (const ch of node.children || []) {
+              if (ch.dataset?.paramKey) controls.push(ch);
+              walk(ch);
+            }
+          };
+          walk(grid);
+          return controls;
+        }
+        return origGridQuery(sel);
+      };
+      const byId = new Map([
+        ['modelParamsSection', section],
+        ['modelParamsGrid', grid],
+        ['imageFeature', Object.assign(makeElement('select', 'imageFeature'), { value: 'IMAGE_EDITOR' })],
+      ]);
+      const dataUri = 'data:image/png;base64,iVBORw0KGgo=';
+      storage.set(
+        'monaco_image_model_params',
+        JSON.stringify({
+          '1min|IMAGE_EDITOR|qwen-image-3.0': {
+            additional_images: ['https://example.com/a.png', dataUri],
+          },
+        }),
+      );
+      global.window = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => {},
+      };
+      global.document = {
+        cookie: '',
+        getElementById: (id) => byId.get(id) || null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeElement(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        body: makeElement('body'),
+        head: makeElement('head'),
+      };
+      global.fetch = jest.fn(async () => {
+        const body = JSON.stringify({
+          model: 'qwen-image-3.0',
+          params: [
+            { key: 'leonardo_elements', type: 'array', default: '[]', description: '' },
+            { key: 'additional_images', type: 'array', description: '' },
+          ],
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => body,
+          json: async () => JSON.parse(body),
+        };
+      });
+
+      jest.resetModules();
+      const { createImageManager } = await import('../public/js/image.js');
+      const imageModel = Object.assign(makeElement('select', 'imageModel'), { value: 'qwen-image-3.0' });
+      const imgMgr = createImageManager({
+        imageGallery: makeElement('div', 'imageGallery'),
+        editorImageUrl: makeElement('input', 'editorImageUrl'),
+        imagePrompt: makeElement('textarea', 'imagePrompt'),
+        imageModel,
+        imageModelLabel: makeElement('span', 'imageModelLabel'),
+        generateImage: makeElement('button', 'generateImage'),
+        uploadAsset: makeElement('button', 'uploadAsset'),
+        clearImageBtn: makeElement('button', 'clearImageBtn'),
+        assetResult: makeElement('pre', 'assetResult'),
+      });
+      await imgMgr.refreshCapabilities({ force: true });
+
+      const controls = grid.querySelectorAll('[data-param-key]');
+      const leoCtrl = controls.find((c) => c.dataset.paramKey === 'leonardo_elements');
+      const addCtrl = controls.find((c) => c.dataset.paramKey === 'additional_images');
+      expect(leoCtrl?.value).toBe('');
+      expect(addCtrl?.value).toBe(`https://example.com/a.png\n${dataUri}`);
+      expect(imgMgr.collectModelParams()).toEqual({
+        additional_images: ['https://example.com/a.png', dataUri],
+      });
+
+      addCtrl.value = `images/one.png, ${dataUri}`;
+      expect(imgMgr.collectModelParams()).toEqual({
+        additional_images: ['images/one.png', dataUri],
+      });
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+    }
+  });
+
+  test('Unit 3: model-picker uses per-provider fallback & syncs provider-changed, agent-core preserves stop status & 1forall coding fallback, editor-toolbar replaces language-changed listener', async () => {
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    const prevFetch = global.fetch;
+    const prevStorage = global.localStorage;
+    try {
+      // 1. model-picker: 1forall fallback + offline loadModels error + provider-changed sync
+      const storage = new Map([['monaco_client_active_provider', '1forall']]);
+      global.localStorage = {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      };
+      const chatModel = Object.assign(makeElement('input', 'chatModel'), { value: 'gpt-5.6-terra' });
+      const codeModel = Object.assign(makeElement('input', 'codeModel'), { value: 'qwen3-coder-plus' });
+      const imageModel = Object.assign(makeElement('input', 'imageModel'), { value: 'gpt-image-2' });
+      const videoModel = Object.assign(makeElement('input', 'videoModel'), { value: 'kling' });
+      const imageFeature = Object.assign(makeElement('select', 'imageFeature'), { value: 'IMAGE_EDITOR' });
+      const pickerById = new Map([
+        ['chatModel', chatModel],
+        ['codeModel', codeModel],
+        ['imageModel', imageModel],
+        ['videoModel', videoModel],
+        ['imageFeature', imageFeature],
+        ['chatModelLabel', makeElement('span', 'chatModelLabel')],
+        ['codeModelLabel', makeElement('span', 'codeModelLabel')],
+        ['imageModelLabel', makeElement('span', 'imageModelLabel')],
+        ['videoModelLabel', makeElement('span', 'videoModelLabel')],
+      ]);
+      const winListeners = new Map();
+      const dispatched = [];
+      global.window = {
+        addEventListener: (ev, cb) => {
+          if (!winListeners.has(ev)) winListeners.set(ev, []);
+          winListeners.get(ev).push(cb);
+        },
+        removeEventListener: (ev, cb) => {
+          const list = winListeners.get(ev);
+          if (list)
+            winListeners.set(
+              ev,
+              list.filter((fn) => fn !== cb),
+            );
+        },
+        dispatchEvent: (evt) => {
+          dispatched.push(evt);
+          for (const cb of winListeners.get(evt.type) || []) cb(evt);
+        },
+      };
+      global.document = {
+        cookie: '',
+        getElementById: (id) => pickerById.get(id) || null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeElement(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        body: makeElement('body'),
+        head: makeElement('head'),
+      };
+      global.fetch = jest.fn(async () => {
+        throw new Error('offline');
+      });
+
+      jest.resetModules();
+      const { toast } = await import('../public/js/toast.js');
+      const warnSpy = jest.spyOn(toast, 'warning').mockImplementation(() => {});
+      const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { initModelPickers, loadModels, getAllImageModels, getAllCodeModels } =
+          await import('../public/js/model-picker.js');
+
+        // Seed 1forall fallback immediately on initModelPickers before loadModels resolves,
+        // and ignore 1min-only IMAGE_EDITOR feature state when computing 1forall defaults.
+        initModelPickers();
+        expect(imageModel.value).toBe('black-forest-labs/flux-schnell');
+        expect(codeModel.value).toBe('openai/gpt-4o');
+        expect(chatModel.value).toBe('openai/gpt-4o-mini');
+        expect(videoModel.value).toBe('google/veo-3');
+
+        // Reset to stale 1min IDs to verify offline loadModels() restores 1forall fallback & emits model-selected.
+        imageModel.value = 'gpt-image-2';
+        await loadModels();
+        expect(imageModel.value).toBe('black-forest-labs/flux-schnell');
+        expect(getAllImageModels().some((m) => m.id === 'black-forest-labs/flux-schnell')).toBe(true);
+        expect(getAllCodeModels().some((m) => m.id === 'openai/gpt-4o')).toBe(true);
+        expect(
+          dispatched.some(
+            (e) =>
+              e.type === 'model-selected' &&
+              e.detail?.type === 'image' &&
+              e.detail?.id === 'black-forest-labs/flux-schnell',
+          ),
+        ).toBe(true);
+
+        // Switching provider-changed while _providerCatalogs is still null applies target fallback synchronously.
+        storage.set('monaco_client_active_provider', '1min');
+        global.window.dispatchEvent({ type: 'provider-changed', detail: { provider: '1min' } });
+        expect(imageModel.value).toBe('gpt-image-2');
+      } finally {
+        warnSpy.mockRestore();
+        consoleWarnSpy.mockRestore();
+      }
+
+      // 2. agent-core: preserves stopped status on user abort & uses 1forall coding fallback when codeModel is empty
+      storage.set('monaco_client_active_provider', '1forall');
+      const sentBodies = [];
+      const agentStatuses = [];
+      const dom = {
+        explorerPath: { value: '/workspace' },
+        codeModel: { value: '' },
+        startAgentBtn: makeElement('button'),
+        sendAgentFeedbackBtn: makeElement('button'),
+        stopAgentBtn: makeElement('button'),
+        resetAgentBtn: makeElement('button'),
+        agentInstruction: makeElement('textarea'),
+        agentStatus: makeElement('span'),
+      };
+      const setAgentStatus = (text, cls) => {
+        agentStatuses.push({ text, cls });
+        dom.agentStatus.textContent = text;
+        dom.agentStatus.className = cls || '';
+      };
+      const agentState = {
+        agent: { active: true, sessionId: null, history: [], abortController: null },
+        editor: { activeFilePath: null },
+      };
+
+      const { createAgentRuntime } = await import('../public/js/agent-core.js');
+      const runtime = createAgentRuntime({
+        dom,
+        state: agentState,
+        api: (url, opts) => {
+          if (url === '/api/agent/sessions') return Promise.resolve({ session: { id: 'sess-stop-1' } });
+          if (url === '/api/agent/config') return Promise.resolve({ maxLoops: 3, maxParseFailures: 2 });
+          if (url.endsWith('/project-info')) return Promise.resolve({ project: null });
+          if (url.startsWith('/api/fs/list')) return Promise.resolve({ dir: '/workspace', items: [] });
+          if (url === '/api/agent/tokenize') return Promise.resolve({ counts: [], total: 0 });
+          if (url === '/api/agent/chat') {
+            sentBodies.push(JSON.parse(opts.body));
+            // Simulate user clicking Stop mid-request as app.js stopAgentBtn.onclick does
+            agentState.agent.active = false;
+            agentState.agent.abortController?.abort();
+            setAgentStatus('agent_stopped', 'idle');
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            return Promise.reject(err);
+          }
+          return Promise.resolve({});
+        },
+        t: (key) => key,
+        parseXMLTags: () => ({}),
+        setAgentStatus,
+        addAgentTimelineStep: () => {},
+        addAgentApprovalStep: () => {},
+      });
+
+      await runtime.runAgentLoop('stop cleanly');
+      expect(sentBodies[0].model).toBe('openai/gpt-4o');
+      expect(agentStatuses.at(-1)?.text).toBe('agent_stopped');
+
+      // 3. editor-toolbar: removes prior language-changed handler on re-init
+      const wrapBtn = makeElement('button', 'toolbarWrap');
+      const mapBtn = makeElement('button', 'toolbarMinimap');
+      const tbById = new Map([
+        ['toolbarWrap', wrapBtn],
+        ['toolbarMinimap', mapBtn],
+      ]);
+      const tbDoc = {
+        cookie: '',
+        getElementById: (id) => tbById.get(id) || null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeElement(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        body: makeElement('body'),
+        head: makeElement('head'),
+      };
+      const tbListeners = new Set();
+      global.document = tbDoc;
+      global.window = {
+        addEventListener: (ev, cb) => {
+          if (ev === 'language-changed') tbListeners.add(cb);
+        },
+        removeEventListener: (ev, cb) => {
+          if (ev === 'language-changed') tbListeners.delete(cb);
+        },
+      };
+      const { initEditorToolbar } = await import('../public/js/editor-toolbar.js');
+      const mockEditorMgr = {
+        instance: {
+          updateOptions: () => {},
+          getModel: () => ({ getLanguageId: () => 'javascript' }),
+          onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+          onDidChangeModel: () => ({ dispose: () => {} }),
+        },
+        layout: () => {},
+      };
+      initEditorToolbar(mockEditorMgr, { activeFilePath: null });
+      initEditorToolbar(mockEditorMgr, { activeFilePath: null });
+      expect(tbListeners.size).toBe(1);
+
+      // 4. public/app.js startup waits on initialModelsPromise & uses provider-aware credit-saving fast IDs
+      const appSrc = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf-8');
+      expect(appSrc).toContain('initialModelsPromise.then(() => imageManager.refreshCapabilities())');
+      expect(appSrc).toContain("activeProvider === '1forall' ? 'ibm-granite/granite-8b-code-instruct-128k'");
+
+      // 5. image.js generateVideo uses 1forall fallback ('google/veo-3') when videoModel & catalog are empty
+      storage.set('monaco_client_active_provider', '1forall');
+      const videoBodies = [];
+      global.document = {
+        cookie: '',
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: (tag) => makeElement(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        body: makeElement('body'),
+        head: makeElement('head'),
+      };
+      global.window = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => {},
+      };
+      global.fetch = jest.fn(async (_url, opts) => {
+        if (opts?.body) videoBodies.push(JSON.parse(opts.body));
+        const body = JSON.stringify({ urls: ['https://example.com/out.mp4'], status: 'COMPLETED' });
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => body,
+          json: async () => JSON.parse(body),
+        };
+      });
+      jest.resetModules();
+      const { toast: videoToast } = await import('../public/js/toast.js');
+      const vSuccessSpy = jest.spyOn(videoToast, 'success').mockImplementation(() => {});
+      const vErrorSpy = jest.spyOn(videoToast, 'error').mockImplementation(() => {});
+      try {
+        const { createImageManager } = await import('../public/js/image.js');
+        const vMgr = createImageManager({
+          imageGallery: makeElement('div', 'imageGallery'),
+          editorImageUrl: makeElement('input', 'editorImageUrl'),
+          imagePrompt: Object.assign(makeElement('textarea', 'imagePrompt'), { value: 'ocean waves' }),
+          imageModel: makeElement('input', 'imageModel'),
+          imageModelLabel: makeElement('span', 'imageModelLabel'),
+          generateImage: makeElement('button', 'generateImage'),
+          uploadAsset: makeElement('button', 'uploadAsset'),
+          clearImageBtn: makeElement('button', 'clearImageBtn'),
+          assetResult: makeElement('pre', 'assetResult'),
+        });
+        await vMgr.generateVideo();
+        expect(vErrorSpy).not.toHaveBeenCalled();
+        expect(vSuccessSpy).toHaveBeenCalled();
+        expect(videoBodies[0]).toMatchObject({ provider: '1forall', model: 'google/veo-3' });
+      } finally {
+        vSuccessSpy.mockRestore();
+        vErrorSpy.mockRestore();
+      }
+    } finally {
+      global.document = prevDoc;
+      global.window = prevWin;
+      global.fetch = prevFetch;
+      global.localStorage = prevStorage;
+    }
+  });
 });

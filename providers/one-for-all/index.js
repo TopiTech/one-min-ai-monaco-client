@@ -146,6 +146,17 @@ function extractOpenAiErrorDetail(payload, fallbackStatus) {
   return translateErrorMessage(String(msg));
 }
 
+function assertOpenAiChatPayload(payload, fallbackStatus = 502) {
+  if (payload?.error && !payload?.choices?.[0]?.message?.content) {
+    throw new HttpError(
+      fallbackStatus,
+      extractOpenAiErrorDetail(payload, fallbackStatus),
+      'UPSTREAM_API_ERROR',
+      payload,
+    );
+  }
+}
+
 function isNonStreamingModelError(status, payload) {
   if (status !== 400) return false;
   const param = String(payload?.error?.param || '').toLowerCase();
@@ -230,13 +241,8 @@ async function resolveOneForAllExtraImageFields(entry, extra, options) {
       if (!updated) updated = { ...extra };
       updated[key] = resolved;
     } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {
-      const items = Array.isArray(rawValue)
-        ? rawValue.filter((item) => typeof item === 'string' && item.trim())
-        : typeof rawValue === 'string'
-          ? (/^data:/i.test(rawValue.trim()) ? rawValue.split(/\r?\n/) : rawValue.split(/[\n,]/))
-              .map((item) => item.trim())
-              .filter(Boolean)
-          : null;
+      const items =
+        Array.isArray(rawValue) || typeof rawValue === 'string' ? normalizeReferenceImages(rawValue) : null;
       if (items && items.length > 0) {
         const resolvedItems = await Promise.all(
           items.map((item) =>
@@ -402,6 +408,7 @@ export const oneForAllProvider = {
       timeout,
     });
 
+    assertOpenAiChatPayload(data);
     const text = data?.choices?.[0]?.message?.content ?? '';
     return {
       text,
@@ -517,6 +524,7 @@ export const oneForAllProvider = {
         throw new HttpError(502, '1forall.ai returned invalid JSON response', 'UPSTREAM_INVALID_JSON');
       }
       const json = parsedJson.data;
+      assertOpenAiChatPayload(json);
       const text = json?.choices?.[0]?.message?.content ?? '';
       const sseBody = buildSyntheticSseBody(text, { model: selectedModel, usage: json?.usage });
       return {

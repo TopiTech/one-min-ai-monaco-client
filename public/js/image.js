@@ -20,6 +20,56 @@ const COMPLETED_JOB_STATUSES = new Set(['COMPLETED', 'SUCCESS', 'SUCCEEDED', 'DO
 const TEXT_OUTPUT_FEATURES = new Set(['IMAGE_TO_PROMPT', 'IMAGE_ANALYSIS']);
 const CAPABILITY_CACHE_TTL_MS = 5 * 60 * 1000;
 
+function parseArrayParamValue(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return [];
+  if (text.startsWith('[') && text.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+      }
+    } catch {
+      // Fall through to line/comma parsing
+    }
+  }
+  const items = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const dataMatch = /(?:^|,\s*)(data:)/i.exec(line);
+    if (!dataMatch) {
+      for (const part of line.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) items.push(trimmed);
+      }
+      continue;
+    }
+    const firstDataIndex = dataMatch.index + dataMatch[0].length - dataMatch[1].length;
+    if (firstDataIndex > 0) {
+      for (const part of line.slice(0, firstDataIndex).split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) items.push(trimmed);
+      }
+    }
+    for (const chunk of line.slice(firstDataIndex).split(/,\s*(?=data:[a-z0-9.+-]+\/)/i)) {
+      const trimmed = chunk.trim();
+      if (trimmed) items.push(trimmed);
+    }
+  }
+  return items;
+}
+
+function formatArrayParamValue(value) {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => String(item ?? '').trim()).filter(Boolean);
+    if (items.length === 0) return '';
+    return items.some((item) => item.includes(',')) ? items.join('\n') : items.join(', ');
+  }
+  const str = String(value ?? '').trim();
+  return /^\[\s*\]$/.test(str) ? '' : str;
+}
+
 /**
  * Request fields the fixed quick controls already cover. They are hidden from
  * the dynamic model-parameter grid so a model parameter never has two inputs.
@@ -353,7 +403,12 @@ export function createImageManager(dom, options = {}) {
       control = document.createElement('textarea');
       control.rows = 2;
       control.placeholder = param.type === 'array' ? t('img_param_array_hint', 'カンマ区切り') : '';
-      if (param.default !== undefined) control.value = String(param.default);
+      if (param.type === 'array') {
+        const formattedDefault = formatArrayParamValue(param.default);
+        if (formattedDefault) control.value = formattedDefault;
+      } else if (param.default !== undefined) {
+        control.value = String(param.default);
+      }
     } else {
       control = document.createElement('input');
       control.type = 'text';
@@ -367,7 +422,7 @@ export function createImageManager(dom, options = {}) {
       if (param.type === 'boolean') {
         control.checked = storedValue === true || storedValue === 'true';
       } else if (param.type === 'array') {
-        control.value = Array.isArray(storedValue) ? storedValue.join(', ') : String(storedValue);
+        control.value = formatArrayParamValue(storedValue);
       } else {
         control.value = String(storedValue);
       }
@@ -673,10 +728,7 @@ export function createImageManager(dom, options = {}) {
         continue;
       }
       if (type === 'array') {
-        const list = raw
-          .split(/[\n,]/)
-          .map((item) => item.trim())
-          .filter(Boolean);
+        const list = parseArrayParamValue(raw);
         if (list.length > 0) params[key] = list;
         continue;
       }
@@ -1457,8 +1509,11 @@ export function createImageManager(dom, options = {}) {
     if (_isGenerating) return;
     const imageUrl = dom.editorImageUrl?.value?.trim() || '';
     const prompt = dom.imagePrompt?.value?.trim() || '';
-    const model = document.getElementById('videoModel')?.value || getAllVideoModels()[0]?.id || 'kling';
     const provider = getActiveProvider();
+    const model =
+      document.getElementById('videoModel')?.value ||
+      getAllVideoModels()[0]?.id ||
+      (provider === '1forall' ? 'google/veo-3' : 'kling');
 
     if (!prompt && !imageUrl) {
       toast.warning(t('video_enter_prompt_or_image'));

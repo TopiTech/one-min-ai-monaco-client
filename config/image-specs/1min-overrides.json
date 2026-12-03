@@ -392,7 +392,7 @@
     "IMAGE_EDITOR:qwen-image-edit-plus": [
       { "name": "imageUrl", "type": "string", "required": true, "description": "S3 object key of the primary source image to edit" },
       { "name": "prompt", "type": "string", "required": true, "description": "Text description of the desired edit" },
-      { "name": "additional_images", "type": "array", "required": false, "default": "[]", "description": "Additional reference S3 object keys" },
+      { "name": "additional_images", "type": "array", "required": false, "description": "Additional reference S3 object keys" },
       { "name": "width", "type": "number", "required": true, "default": "1024", "description": "Output width in pixels" },
       { "name": "height", "type": "number", "required": true, "default": "1024", "description": "Output height in pixels" },
       { "name": "n", "type": "number", "required": false, "min": 1, "max": 6, "default": "1", "description": "Number of output images to generate (1-6)" },

@@ -87,6 +87,26 @@ describe('scripts/sync-image-specs', () => {
       required: false,
       default: 'true',
     });
+
+    expect(
+      toParam({
+        name: 'additional_images',
+        type: 'array',
+        required: false,
+        defaultValue: '[]',
+        description: 'Reference images',
+      }).default,
+    ).toBeUndefined();
+
+    expect(
+      toParam({
+        name: 'leonardo_elements',
+        type: 'string[]',
+        required: false,
+        defaultValue: '[ ]',
+        description: 'Elements',
+      }).default,
+    ).toBeUndefined();
   });
 
   test('buildSpec records the winning URL in kept and overwritten URL in ignored for duplicate model aliases', async () => {

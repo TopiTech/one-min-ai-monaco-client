@@ -122,24 +122,111 @@ const FALLBACK_VIDEO_MODELS = [
   { id: 'sora-2', label: 'OpenAI Sora 2 (Fallback)', provider: 'OpenAI', tags: ['video', 'fast'] },
 ];
 
+const FALLBACK_1FORALL_CHAT_MODELS = [
+  { id: 'openai/gpt-4o-mini', label: 'GPT-4o mini (Fallback)', provider: 'OpenAI', tags: ['fast'] },
+  { id: 'openai/gpt-4o', label: 'GPT-4o (Fallback)', provider: 'OpenAI', tags: ['flagship'] },
+  {
+    id: 'anthropic/claude-4.5-sonnet',
+    label: 'Claude 4.5 Sonnet (Fallback)',
+    provider: 'Anthropic',
+    tags: ['flagship'],
+  },
+  {
+    id: 'anthropic/claude-4.5-haiku',
+    label: 'Claude 4.5 Haiku (Fallback)',
+    provider: 'Anthropic',
+    tags: ['fast'],
+  },
+];
+
+const FALLBACK_1FORALL_CODE_MODELS = [
+  { id: 'openai/gpt-4o', label: 'GPT-4o (Fallback)', provider: 'OpenAI', tags: ['code', 'flagship'] },
+  { id: 'openai/gpt-4.1', label: 'GPT-4.1 (Fallback)', provider: 'OpenAI', tags: ['code', 'flagship'] },
+  {
+    id: 'ibm-granite/granite-8b-code-instruct-128k',
+    label: 'Granite 8B Code Instruct (Fallback)',
+    provider: 'IBM',
+    tags: ['code', 'fast'],
+  },
+];
+
+const FALLBACK_1FORALL_IMAGE_MODELS = [
+  {
+    id: 'black-forest-labs/flux-schnell',
+    label: 'FLUX.1 Schnell (Fallback)',
+    provider: 'Black Forest Labs',
+    tags: ['image', 'fast'],
+    meta: { mode: 'TEXT_TO_IMAGE' },
+  },
+  {
+    id: 'dall-e-3',
+    label: 'DALL-E 3 (Fallback)',
+    provider: 'OpenAI',
+    tags: ['image', 'flagship'],
+    meta: { mode: 'TEXT_TO_IMAGE' },
+  },
+  {
+    id: 'stable-diffusion-image',
+    label: 'Stable Diffusion Image Edit (Fallback)',
+    provider: 'Stability',
+    tags: ['image', 'editor'],
+    meta: { mode: 'IMAGE_TO_IMAGE' },
+  },
+];
+
+const FALLBACK_1FORALL_VIDEO_MODELS = [
+  {
+    id: 'google/veo-3',
+    label: 'Google Veo 3 (Fallback)',
+    provider: 'Google',
+    tags: ['video', 'flagship'],
+    meta: { mode: 'TEXT_TO_VIDEO' },
+  },
+  {
+    id: 'wan-video/wan-2.5-i2v',
+    label: 'Wan 2.5 (Image to Video) (Fallback)',
+    provider: 'Alibaba',
+    tags: ['video', 'image-to-video'],
+    meta: { mode: 'IMAGE_TO_VIDEO' },
+  },
+];
+
+const FALLBACK_MODELS_BY_PROVIDER = Object.freeze({
+  '1min': Object.freeze({
+    chatModels: FALLBACK_CHAT_MODELS,
+    codeModels: FALLBACK_CODE_MODELS,
+    imageModels: FALLBACK_IMAGE_MODELS,
+    videoModels: FALLBACK_VIDEO_MODELS,
+  }),
+  '1forall': Object.freeze({
+    chatModels: FALLBACK_1FORALL_CHAT_MODELS,
+    codeModels: FALLBACK_1FORALL_CODE_MODELS,
+    imageModels: FALLBACK_1FORALL_IMAGE_MODELS,
+    videoModels: FALLBACK_1FORALL_VIDEO_MODELS,
+  }),
+});
+
+function getFallbackCatalog(providerId = getActiveProvider()) {
+  return FALLBACK_MODELS_BY_PROVIDER[providerId] || FALLBACK_MODELS_BY_PROVIDER['1min'];
+}
+
 function applyActiveProviderCatalog(providerId = getActiveProvider(), { notifyImage = false } = {}) {
+  const fallback = getFallbackCatalog(providerId);
   const cat = _providerCatalogs[providerId];
-  if (cat) {
-    _allChatModels =
-      Array.isArray(cat.chatModels) && cat.chatModels.length > 0 ? cat.chatModels : FALLBACK_CHAT_MODELS;
-    _allCodeModels =
-      Array.isArray(cat.codeModels) && cat.codeModels.length > 0 ? cat.codeModels : FALLBACK_CODE_MODELS;
-    _allImageModels =
-      Array.isArray(cat.imageModels) && cat.imageModels.length > 0 ? cat.imageModels : FALLBACK_IMAGE_MODELS;
-    _allVideoModels =
-      Array.isArray(cat.videoModels) && cat.videoModels.length > 0 ? cat.videoModels : FALLBACK_VIDEO_MODELS;
-  }
+  _allChatModels =
+    Array.isArray(cat?.chatModels) && cat.chatModels.length > 0 ? cat.chatModels : fallback.chatModels;
+  _allCodeModels =
+    Array.isArray(cat?.codeModels) && cat.codeModels.length > 0 ? cat.codeModels : fallback.codeModels;
+  _allImageModels =
+    Array.isArray(cat?.imageModels) && cat.imageModels.length > 0 ? cat.imageModels : fallback.imageModels;
+  _allVideoModels =
+    Array.isArray(cat?.videoModels) && cat.videoModels.length > 0 ? cat.videoModels : fallback.videoModels;
   syncPickerSelectionsToCatalog(providerId, { notifyImage });
 }
 
 function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notifyImage = false } = {}) {
   const isImageEditorMode =
-    document.getElementById('imageFeature')?.value === 'IMAGE_EDITOR' ||
+    (providerId === '1min' && document.getElementById('imageFeature')?.value === 'IMAGE_EDITOR') ||
     Boolean(document.getElementById('editorImageUrl')?.value?.trim());
   const pairs = [
     {
@@ -226,18 +313,19 @@ export async function loadModels() {
     if (_providerCatalogs[activeProvider]) {
       applyActiveProviderCatalog(activeProvider, { notifyImage: true });
     } else {
+      const fallback = getFallbackCatalog(activeProvider);
       _allChatModels =
-        Array.isArray(data.chatModels) && data.chatModels.length > 0 ? data.chatModels : FALLBACK_CHAT_MODELS;
+        Array.isArray(data.chatModels) && data.chatModels.length > 0 ? data.chatModels : fallback.chatModels;
       _allCodeModels =
-        Array.isArray(data.codeModels) && data.codeModels.length > 0 ? data.codeModels : FALLBACK_CODE_MODELS;
+        Array.isArray(data.codeModels) && data.codeModels.length > 0 ? data.codeModels : fallback.codeModels;
       _allImageModels =
         Array.isArray(data.imageModels) && data.imageModels.length > 0
           ? data.imageModels
-          : FALLBACK_IMAGE_MODELS;
+          : fallback.imageModels;
       _allVideoModels =
         Array.isArray(data.videoModels) && data.videoModels.length > 0
           ? data.videoModels
-          : FALLBACK_VIDEO_MODELS;
+          : fallback.videoModels;
       syncPickerSelectionsToCatalog(activeProvider, { notifyImage: true });
     }
 
@@ -248,14 +336,16 @@ export async function loadModels() {
   } catch (e) {
     if (reqSeq !== _loadModelsSeq) return;
     console.warn(t('model_fetch_failed'), e);
-    _allChatModels = FALLBACK_CHAT_MODELS;
-    _allCodeModels = FALLBACK_CODE_MODELS;
-    _allImageModels = FALLBACK_IMAGE_MODELS;
-    _allVideoModels = FALLBACK_VIDEO_MODELS;
+    const activeProvider = getActiveProvider();
+    const fallback = getFallbackCatalog(activeProvider);
+    _allChatModels = fallback.chatModels;
+    _allCodeModels = fallback.codeModels;
+    _allImageModels = fallback.imageModels;
+    _allVideoModels = fallback.videoModels;
     // Keep the hidden inputs and labels consistent with the fallback lists,
     // otherwise a model from the previous catalog stays selected (and every
     // request fails with "unknown model") after a transient fetch error.
-    syncPickerSelectionsToCatalog(getActiveProvider());
+    syncPickerSelectionsToCatalog(activeProvider, { notifyImage: true });
     toast.warning(t('model_fetch_warning'));
   }
 }
@@ -810,6 +900,14 @@ const _boundPickerWindows = typeof WeakSet === 'function' ? new WeakSet() : null
 const _boundPickerDocuments = typeof WeakSet === 'function' ? new WeakSet() : null;
 
 export function initModelPickers() {
+  if (
+    _allChatModels.length === 0 &&
+    _allCodeModels.length === 0 &&
+    _allImageModels.length === 0 &&
+    _allVideoModels.length === 0
+  ) {
+    applyActiveProviderCatalog(getActiveProvider());
+  }
   if (
     typeof window !== 'undefined' &&
     typeof window.addEventListener === 'function' &&

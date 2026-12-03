@@ -858,4 +858,74 @@ describe('normalizeOneMinResponse', () => {
       error: 'Upstream gateway timeout',
     });
   });
+
+  test('createHttpClient strips undefined headers and cleans up fallback abort listeners without duplicating them', async () => {
+    const prevSignalAny = AbortSignal.any;
+    let activeAbortListeners = 0;
+    let addedAbortListeners = 0;
+    try {
+      // Simulate environments without AbortSignal.any so combineSignalsWithCleanup exercises createCombinedSignalWithCleanup.
+      Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+
+      const capturedHeaders = [];
+      let mode = 'ok-headers';
+      globalThis.fetch = jest.fn(async (_url, opts) => {
+        capturedHeaders.push(opts.headers);
+        if (mode === 'raw-error') {
+          return new Response(JSON.stringify({ message: 'upstream failed' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const { createHttpClient } = await import('../utils/http-client.js');
+      const client = createHttpClient({
+        providerLabel: 'TestProvider',
+        getBaseUrl: () => 'https://example.invalid',
+        getAuthHeaders: () => ({ 'API-KEY': 'secret', 'Content-Type': 'application/json' }),
+      });
+
+      const controller = new AbortController();
+      const origAdd = controller.signal.addEventListener.bind(controller.signal);
+      const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+      controller.signal.addEventListener = (type, listener, options) => {
+        if (type === 'abort') {
+          activeAbortListeners++;
+          addedAbortListeners++;
+        }
+        return origAdd(type, listener, options);
+      };
+      controller.signal.removeEventListener = (type, listener, options) => {
+        if (type === 'abort') activeAbortListeners = Math.max(0, activeAbortListeners - 1);
+        return origRemove(type, listener, options);
+      };
+
+      await client('/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': undefined },
+        signal: controller.signal,
+      });
+      expect(Object.prototype.hasOwnProperty.call(capturedHeaders[0], 'Content-Type')).toBe(false);
+      expect(addedAbortListeners).toBe(1);
+      expect(activeAbortListeners).toBe(0);
+
+      mode = 'raw-error';
+      await expect(
+        client('/stream', {
+          method: 'POST',
+          raw: true,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow('TestProvider request failed: 500');
+      expect(addedAbortListeners).toBe(2);
+      expect(activeAbortListeners).toBe(0);
+    } finally {
+      Object.defineProperty(AbortSignal, 'any', { value: prevSignalAny, configurable: true, writable: true });
+    }
+  });
 });

@@ -267,6 +267,9 @@ function sanitizeDefaultValue(rawValue, type) {
     if (/^(true|false)$/i.test(cleaned)) return cleaned.toLowerCase();
     return undefined;
   }
+  if (lowerType === 'array' || lowerType.includes('[]')) {
+    if (/^\[\s*\]$/.test(cleaned)) return undefined;
+  }
   return cleaned;
 }
 
