@@ -179,14 +179,14 @@ export function getAllowedRoots() {
   const raw = (process.env.ALLOWED_ROOTS || '').trim();
   // Return cache only if the env var has not changed since last call.
   if (_cachedAllowedRoots && _cachedAllowedRootsRaw === raw && process.env.NODE_ENV !== 'test') {
-    return _cachedAllowedRoots;
+    return [..._cachedAllowedRoots];
   }
   if (!raw) {
     _cachedAllowedRoots = getDefaultAllowedRoots();
     _cachedAllowedRootsRaw = raw;
     _cachedRealAllowedRoots = null;
     _cachedRealAllowedRootsRaw = null;
-    return _cachedAllowedRoots;
+    return [..._cachedAllowedRoots];
   }
   const roots = raw
     .split(',')
@@ -200,7 +200,7 @@ export function getAllowedRoots() {
   _cachedAllowedRootsRaw = raw;
   _cachedRealAllowedRoots = null;
   _cachedRealAllowedRootsRaw = null;
-  return roots;
+  return [...roots];
 }
 
 /**

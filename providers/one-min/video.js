@@ -111,9 +111,11 @@ export function buildOneMinVideoPayload({
       ...(assetKey ? { imageUrl: assetKey } : {}),
     };
   } else {
+    const parsedDuration = Number(duration);
+    const validDuration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 5;
     promptObject = {
       ...(prompt ? { prompt } : {}),
-      duration: Number(duration) || 5,
+      duration: validDuration,
       aspect_ratio: aspect_ratio || '16:9',
       ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
       ...(assetKey ? { imageUrl: assetKey } : {}),

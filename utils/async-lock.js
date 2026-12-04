@@ -50,6 +50,10 @@ export class SessionLock {
     }
   }
 
+  isLocked(key) {
+    return this.#locks.has(key);
+  }
+
   get size() {
     return this.#locks.size;
   }

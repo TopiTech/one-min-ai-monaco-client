@@ -312,7 +312,12 @@ export async function stageNodeProject(projectRoot = DEFAULT_PROJECT_ROOT, { ins
     filter: (srcPath) => {
       const rel = path.relative(publicSrc, srcPath).replace(/\\/g, '/');
       const topSegment = rel.split('/')[0];
-      return rel !== 'vs' && !rel.startsWith('vs/') && !topSegment.startsWith('.vs-staging-');
+      return (
+        rel !== 'vs' &&
+        !rel.startsWith('vs/') &&
+        !topSegment.startsWith('.vs-staging-') &&
+        !topSegment.startsWith('.vs-old-')
+      );
     },
   });
 

@@ -96,6 +96,7 @@ function renameWithRetry(from, to, maxAttempts = 5, delayMs = 100) {
 
 const backup = join(projectRoot, 'public', `.vs-old-${process.pid}`);
 let movedExistingToBackup = false;
+let restoredBackup = false;
 
 try {
   discard(staging);
@@ -120,6 +121,7 @@ try {
   if (movedExistingToBackup && !dirExists(dest) && dirExists(backup)) {
     try {
       renameWithRetry(backup, dest);
+      restoredBackup = true;
     } catch {
       safeDiscard(backup);
     }
@@ -131,7 +133,9 @@ try {
     console.log(`Monaco Editor ${monacoVersion} assets were installed concurrently, skipping copy.`);
     process.exit(0);
   }
-  safeDiscard(dest);
+  if (movedExistingToBackup && !restoredBackup) {
+    safeDiscard(dest);
+  }
   console.error(`Failed to copy Monaco Editor assets from ${src} to ${dest}:`, err.message);
   console.error(
     `Verify that you have write permissions to ${join(projectRoot, 'public')} and that node_modules is properly installed (npm install).`,

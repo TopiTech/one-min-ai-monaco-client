@@ -786,7 +786,6 @@ export function createAgentRuntime({
         };
       }
 
-      setAgentStatus(t('agent_status_awaiting') || '承認待ち...', 'awaiting_approval');
       const runResRaw = await api(`/api/agent/sessions/${sessionId}/commands?stream=true`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -832,6 +831,7 @@ export function createAgentRuntime({
         };
       }
 
+      setAgentStatus(t('agent_status_awaiting') || '承認待ち...', 'awaiting_approval');
       const approvalResult = await new Promise((resolve) => {
         let settled = false;
         const onAbort = () => settle({ abort: true });

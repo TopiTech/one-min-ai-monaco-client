@@ -213,7 +213,12 @@ export function detectBinaryContent(buffer) {
     headHex.startsWith('00000100') || // ICO
     headHex.startsWith('25504446') || // PDF
     headHex.startsWith('504B0304') || // ZIP/docx/xlsx/jar
-    (buffer.length >= 8 && buffer.toString('latin1', 4, 8) === 'ftyp') || // MP4/MOV family
+    (buffer.length >= 8 &&
+      buffer.toString('latin1', 4, 8) === 'ftyp' &&
+      (() => {
+        const boxSize = buffer.readUInt32BE(0);
+        return boxSize === 0 || boxSize === 1 || (boxSize >= 8 && boxSize <= 1024);
+      })()) || // MP4/MOV family
     headHex.startsWith('494433') || // MP3 ID3
     headHex.startsWith('FFFB') ||
     headHex.startsWith('FFF3') || // MP3 frame sync variants

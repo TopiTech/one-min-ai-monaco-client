@@ -323,8 +323,7 @@ router.post('/generate', async (req, res, next) => {
   try {
     const parsed = imageGenerateSchema.safeParse(req.body);
     if (!parsed.success) {
-      const errorMsg = parsed.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(validationError(parsed));
     }
     const data = parsed.data;
     const providerId = resolveProviderId(data.provider);
@@ -374,8 +373,7 @@ router.post('/text-editor', async (req, res, next) => {
   try {
     const parsed = imageEditorSchema.safeParse(req.body);
     if (!parsed.success) {
-      const errorMsg = parsed.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(validationError(parsed));
     }
     const data = parsed.data;
     const providerId = resolveProviderId(data.provider);

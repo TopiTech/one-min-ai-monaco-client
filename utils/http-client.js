@@ -617,9 +617,12 @@ export function createHttpClient({
         ) {
           throw lastError;
         }
-        const networkCode = typeof errCode === 'string' ? errCode : getErrorCauseCode(lastError);
+        const causeCode = getErrorCauseCode(lastError);
         const errStatus = getErrorStatus(lastError);
-        const isRetryableNetworkError = Boolean(networkCode && RETRYABLE_NETWORK_CODES.has(networkCode));
+        const isRetryableNetworkError = Boolean(
+          (typeof errCode === 'string' && RETRYABLE_NETWORK_CODES.has(errCode)) ||
+          (causeCode && RETRYABLE_NETWORK_CODES.has(causeCode)),
+        );
         const isRetryableTimeout = errStatus === 408 && idempotent;
         const isRetryableUpstreamHttp =
           isUpstreamHttpError && (errStatus === 429 || (errStatus !== undefined && errStatus >= 500));

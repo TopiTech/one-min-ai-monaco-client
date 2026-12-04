@@ -12,6 +12,7 @@ import { extractAssetKey } from '../../utils/asset-utils.js';
 import {
   describeOneMinParams,
   describeOneMinFeature,
+  isReferenceImageKey,
   mapReferenceImages,
   normalizeReferenceImages,
   validateGptImageSize,
@@ -218,7 +219,10 @@ export function buildOneMinImagePayload({ feature, model, params = {}, extra = {
     if (!Object.hasOwn(values, descriptor.key)) continue;
     if (descriptor.type === 'image' && typeof values[descriptor.key] === 'string') {
       values[descriptor.key] = extractAssetKey(values[descriptor.key].trim());
-    } else if (descriptor.type === 'array' && IMAGE_ARRAY_KEYS.has(descriptor.key)) {
+    } else if (
+      descriptor.type === 'array' &&
+      (IMAGE_ARRAY_KEYS.has(descriptor.key) || isReferenceImageKey(descriptor.key))
+    ) {
       if (Array.isArray(values[descriptor.key])) {
         values[descriptor.key] = values[descriptor.key].map((item) =>
           typeof item === 'string' ? extractAssetKey(item.trim()) : item,

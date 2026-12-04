@@ -126,8 +126,10 @@ function splitArrayLinePreservingDataUris(line, out) {
     }
   }
   const dataSegment = line.slice(firstDataIndex);
-  // Split only between adjacent data: URIs on the same line, never inside a data: URI payload comma
-  for (const chunk of dataSegment.split(/,\s*(?=data:[a-z0-9.+-]+\/)/i)) {
+  // Split between adjacent URLs/data: URIs on the same line, never inside a data: URI payload comma
+  for (const chunk of dataSegment.split(
+    /,\s*(?=(?:data:[a-z0-9.+-]+\/|https?:\/\/|\/api\/assets\/proxy))/i,
+  )) {
     const trimmed = chunk.trim();
     if (trimmed) out.push(trimmed);
   }

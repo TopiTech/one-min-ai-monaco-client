@@ -462,7 +462,14 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
     if (rawValue === undefined || rawValue === null || rawValue === '') continue;
     if (passthrough.has(canonicalKey)) continue;
     if (['prompt', 'imageUrl', 'size', 'aspect_ratio', 'async'].includes(canonicalKey)) continue;
-    if (canonicalKey === 'n' && params.num_outputs !== undefined) continue;
+    if (
+      canonicalKey === 'n' &&
+      params.num_outputs !== undefined &&
+      params.num_outputs !== null &&
+      params.num_outputs !== ''
+    ) {
+      continue;
+    }
     const effectiveCanonicalKey = canonicalKey === 'n' ? 'num_outputs' : canonicalKey;
     if (effectiveCanonicalKey === 'referenceImages' || effectiveCanonicalKey === 'reference_images') {
       const mapped = mapReferenceImages(descriptors, rawValue);

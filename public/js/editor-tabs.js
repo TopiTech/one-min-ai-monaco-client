@@ -88,8 +88,10 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     });
   }
 
-  function resetEditorToBlank() {
-    ++_openFileSeq;
+  function resetEditorToBlank({ bumpSeq = true } = {}) {
+    if (bumpSeq) {
+      ++_openFileSeq;
+    }
     editorState.activeFilePath = null;
     if (editorManager.instance) {
       editorManager.instance.updateOptions({ readOnly: false });
@@ -156,7 +158,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     }
   }
 
-  function releaseClosedTabState(filePath) {
+  function releaseClosedTabState(filePath, { preserveActiveLoad = false } = {}) {
     if (editorState.readOnlyFiles) {
       delete editorState.readOnlyFiles[filePath];
     }
@@ -168,7 +170,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const model = monaco.editor.getModel(fileUri);
     if (model) {
       if (editorManager.instance?.getModel?.() === model) {
-        resetEditorToBlank();
+        resetEditorToBlank({ bumpSeq: !preserveActiveLoad });
       }
       model.dispose();
     }
@@ -206,7 +208,9 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     if (wasActive) {
       activateFallbackTab(tabIndex);
     }
-    releaseClosedTabState(filePath);
+    releaseClosedTabState(filePath, {
+      preserveActiveLoad: wasActive && editorState.openTabs.length > 0,
+    });
     renderTabs();
   }
 
@@ -370,8 +374,9 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     if (wasActiveDeleted) {
       activateFallbackTab(Math.max(0, activeIndex));
     }
+    const preserveActiveLoad = wasActiveDeleted && editorState.openTabs.length > 0;
     for (const tabPath of affectedTabs) {
-      releaseClosedTabState(tabPath);
+      releaseClosedTabState(tabPath, { preserveActiveLoad });
     }
     renderTabs();
   }

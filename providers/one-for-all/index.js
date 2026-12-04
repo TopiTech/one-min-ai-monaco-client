@@ -243,6 +243,13 @@ async function resolveOneForAllExtraImageFields(entry, extra, options) {
     } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {
       const items =
         Array.isArray(rawValue) || typeof rawValue === 'string' ? normalizeReferenceImages(rawValue) : null;
+      if (items && items.length > 32) {
+        throw invalidRequestError(
+          `1forall.ai parameter "${key}" exceeds maximum of 32 items`,
+          'INVALID_IMAGE_PARAMS',
+          { parameter: key, max: 32 },
+        );
+      }
       if (items && items.length > 0) {
         const resolvedItems = await Promise.all(
           items.map((item) =>

@@ -120,6 +120,7 @@ public class MainActivity extends BridgeActivity {
     private final AtomicBoolean webViewConfigured = new AtomicBoolean(false);
     private final AtomicBoolean webViewPageLoaded = new AtomicBoolean(false);
     private final AtomicBoolean clearedLoaderHistory = new AtomicBoolean(false);
+    private final AtomicBoolean healthWaitInFlight = new AtomicBoolean(false);
     private final AtomicReference<JSONObject> pendingActionRef = new AtomicReference<>(null);
     private final Map<String, StagedShareFile> stagedShareFiles = new ConcurrentHashMap<>();
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
@@ -141,12 +142,40 @@ public class MainActivity extends BridgeActivity {
         System.loadLibrary("node");
     }
 
-    public native int startNodeWithArguments(
+    private static native int startNodeWithArguments(
         String[] arguments,
         String nodeProjectDir,
         String cacheDir,
         String workspaceDir
     );
+
+    private static void startNodeRuntimeThread(
+        final String serverJsPath,
+        final String nodeProjectPath,
+        final String cacheDirPath,
+        final String workspacePath
+    ) {
+        Thread nodeThread = new Thread(
+            () -> {
+                try {
+                    nodeExitCode = startNodeWithArguments(
+                        new String[] { "node", serverJsPath },
+                        nodeProjectPath,
+                        cacheDirPath,
+                        workspacePath
+                    );
+                } catch (Throwable t) {
+                    nodeExitCode = -1;
+                    Log.e(TAG, "Node.js runtime crashed", t);
+                } finally {
+                    nodeState.set(NodeState.EXITED);
+                    Log.w(TAG, "Node.js exited with code: " + nodeExitCode);
+                }
+            },
+            "nodejs-runtime"
+        );
+        nodeThread.start();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -371,7 +400,10 @@ public class MainActivity extends BridgeActivity {
                 resolvedMime = resolvedMime.substring(0, semi).trim();
             }
             String fileName = URLUtil.guessFileName(urlStr, contentDisposition, resolvedMime);
-            byte[] bytes = readStreamBounded(conn.getInputStream(), 50L * 1024L * 1024L);
+            byte[] bytes;
+            try (InputStream in = conn.getInputStream()) {
+                bytes = readStreamBounded(in, 50L * 1024L * 1024L);
+            }
             SaveResult saved = saveBytesToDeviceStorage(bytes, resolvedMime, fileName);
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) {
@@ -472,26 +504,11 @@ public class MainActivity extends BridgeActivity {
 
                         nodeExitCode = 0;
 
-                        Thread nodeThread = new Thread(
-                            () -> {
-                                try {
-                                    nodeExitCode = startNodeWithArguments(
-                                        new String[] { "node", serverJs.getAbsolutePath() },
-                                        nodeProjectDir.getAbsolutePath(),
-                                        getCacheDir().getAbsolutePath(),
-                                        workspaceDir.getAbsolutePath()
-                                    );
-                                } catch (Throwable t) {
-                                    nodeExitCode = -1;
-                                    Log.e(TAG, "Node.js runtime crashed", t);
-                                } finally {
-                                    nodeState.set(NodeState.EXITED);
-                                    Log.w(TAG, "Node.js exited with code: " + nodeExitCode);
-                                }
-                            },
-                            "nodejs-runtime"
-                        );
-                        nodeThread.start();
+                        final String serverJsPath = serverJs.getAbsolutePath();
+                        final String nodeProjectPath = nodeProjectDir.getAbsolutePath();
+                        final String cacheDirPath = getCacheDir().getAbsolutePath();
+                        final String workspacePath = workspaceDir.getAbsolutePath();
+                        startNodeRuntimeThread(serverJsPath, nodeProjectPath, cacheDirPath, workspacePath);
                         nodeStarted = true;
 
                         waitForBffAndNavigate();
@@ -507,6 +524,9 @@ public class MainActivity extends BridgeActivity {
             );
             bootstrapThread.start();
         } else {
+            if (!healthWaitInFlight.compareAndSet(false, true)) {
+                return;
+            }
             Thread waitThread = new Thread(
                 () -> {
                     try {
@@ -514,6 +534,8 @@ public class MainActivity extends BridgeActivity {
                     } catch (Exception e) {
                         Log.e(TAG, "Failed waiting for local Node.js BFF", e);
                         showStartupError(e.getMessage());
+                    } finally {
+                        healthWaitInFlight.set(false);
                     }
                 },
                 "nodejs-health-wait"
@@ -525,8 +547,12 @@ public class MainActivity extends BridgeActivity {
     private void waitForBffAndNavigate() throws InterruptedException, IOException {
         long deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS;
         while (!isDestroyed() && !isFinishing() && System.currentTimeMillis() < deadline) {
-            if (nodeState.get() == NodeState.EXITED) {
+            NodeState state = nodeState.get();
+            if (state == NodeState.EXITED) {
                 throw new IOException("Local Node.js BFF exited prematurely with code " + nodeExitCode);
+            }
+            if (state == NodeState.NOT_STARTED) {
+                throw new IOException("Local Node.js BFF bootstrap failed before start");
             }
             if (isBffHealthy()) {
                 nodeState.compareAndSet(NodeState.STARTING, NodeState.READY);
@@ -634,6 +660,9 @@ public class MainActivity extends BridgeActivity {
             return;
         }
 
+        if (!hasPayload && streamUris.isEmpty()) {
+            return;
+        }
         final long seq = incomingIntentSeq.incrementAndGet();
         if (streamUris.isEmpty()) {
             if (hasPayload) {
@@ -920,7 +949,7 @@ public class MainActivity extends BridgeActivity {
             WebView webView = bridge != null ? bridge.getWebView() : null;
             return webView != null ? webView.getUrl() : currentPageUrl;
         }
-        final AtomicReference<String> urlRef = new AtomicReference<>(currentPageUrl);
+        final AtomicReference<String> urlRef = new AtomicReference<>(null);
         final CountDownLatch latch = new CountDownLatch(1);
         runOnUiThread(() -> {
             try {
@@ -934,9 +963,12 @@ public class MainActivity extends BridgeActivity {
             }
         });
         try {
-            latch.await(500, TimeUnit.MILLISECONDS);
+            if (!latch.await(500, TimeUnit.MILLISECONDS)) {
+                return null;
+            }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+            return null;
         }
         return urlRef.get();
     }

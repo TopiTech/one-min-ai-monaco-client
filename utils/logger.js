@@ -106,7 +106,11 @@ class Logger {
   _formatMessage(level, message, meta = {}) {
     const timestamp = new Date().toISOString();
     let metaStr = '';
-    if (meta && typeof meta === 'object' && Object.keys(meta).length) {
+    const hasMeta =
+      meta &&
+      typeof meta === 'object' &&
+      (meta instanceof Error || meta instanceof Date || Object.keys(meta).length > 0);
+    if (hasMeta) {
       try {
         // D-1: Globally sanitize log metadata to prevent accidental leakage
         // of sensitive credentials or payloads to log files.
@@ -131,7 +135,7 @@ class Logger {
           }
           if (typeof v === 'function' || typeof v === 'undefined') return undefined;
           return v;
-        }).replace(/\r?\n/g, '\\n');
+        }).replace(/\r\n|[\r\n]/g, '\\n');
         if (serialized && serialized.length > 8192) {
           serialized = serialized.slice(0, 8192) + '...[truncated]';
         }
@@ -140,7 +144,7 @@ class Logger {
         metaStr = ' [Invalid Meta]';
       }
     }
-    const safeMessage = redactSecrets(String(message)).replace(/\r?\n/g, '\\n');
+    const safeMessage = redactSecrets(String(message)).replace(/\r\n|[\r\n]/g, '\\n');
     return `[${timestamp}] [${level.toUpperCase()}] ${safeMessage}${metaStr}`;
   }
 

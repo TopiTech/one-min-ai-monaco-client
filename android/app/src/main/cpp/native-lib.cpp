@@ -131,7 +131,7 @@ std::string jstring_to_std_string(JNIEnv* env, jstring jstr) {
 extern "C" JNIEXPORT jint JNICALL
 Java_com_topitech_oneminai_MainActivity_startNodeWithArguments(
     JNIEnv* env,
-    jobject /* this */,
+    jclass /* clazz */,
     jobjectArray arguments,
     jstring nodeProjectDir,
     jstring cacheDir,

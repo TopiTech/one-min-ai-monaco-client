@@ -632,7 +632,12 @@ router.post('/rename', async (req, res, next) => {
 
     if (oldStat.isDirectory()) {
       const relativeTarget = path.relative(realOld, realNew);
-      if (relativeTarget && !relativeTarget.startsWith('..') && !path.isAbsolute(relativeTarget)) {
+      if (
+        relativeTarget &&
+        relativeTarget !== '..' &&
+        !relativeTarget.startsWith('..' + path.sep) &&
+        !path.isAbsolute(relativeTarget)
+      ) {
         throw new BadRequestError('Cannot move or rename a directory into itself');
       }
     }

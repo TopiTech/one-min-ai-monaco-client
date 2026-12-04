@@ -112,7 +112,7 @@ export function configureCSP() {
         'connect-src': ["'self'"],
         'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
         'object-src': ["'none'"],
-        'media-src': ["'self'"],
+        'media-src': ["'self'", 'data:', 'blob:'],
         'frame-src': ["'none'"],
         'frame-ancestors': ["'none'"],
         'worker-src': ["'self'", 'blob:'],

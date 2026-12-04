@@ -164,9 +164,10 @@ const getSessionLockKey = (sessionId) => `session:${sessionId}`;
  * serialized with the transition; a plain check followed by assignment lets
  * two concurrent HTTP requests execute commands in the same session.
  */
-async function beginSessionCommand(session) {
+async function beginSessionCommand(session, isAborted = null) {
   return sessionLock.acquire(getSessionLockKey(session.id), async () => {
     if (sessions.get(session.id) !== session) return { state: 'missing' };
+    if (isAborted?.()) return { state: 'aborted' };
     if (session.status === 'running') return { state: 'conflict' };
     const runningToken = crypto.randomUUID();
     session.status = 'running';
@@ -453,6 +454,7 @@ async function loadSessions() {
     return;
   }
   let skipped = 0;
+  const normalized = [];
   for (const [id, raw] of Object.entries(result.data)) {
     if (sessions.has(id)) continue;
     const session = normalizePersistedSession(raw, id);
@@ -460,9 +462,21 @@ async function loadSessions() {
       skipped++;
       continue;
     }
+    normalized.push([id, session]);
+  }
+  const maxSessions = serverConfig.agentMaxSessions;
+  let truncated = 0;
+  let toLoad = normalized;
+  if (sessions.size + normalized.length > maxSessions) {
+    normalized.sort((a, b) => b[1].lastAccessedAt - a[1].lastAccessedAt);
+    const availableSlots = Math.max(0, maxSessions - sessions.size);
+    truncated = normalized.length - availableSlots;
+    toLoad = normalized.slice(0, availableSlots);
+  }
+  for (const [id, session] of toLoad) {
     sessions.set(id, session);
   }
-  logger.info(`Loaded ${sessions.size} agent sessions from persistence`, { skipped });
+  logger.info(`Loaded ${sessions.size} agent sessions from persistence`, { skipped, truncated });
 }
 
 const sessionWriter = createDebouncedFileWriter(
@@ -596,9 +610,30 @@ function cleanupExpiredSessions() {
       continue;
     }
     if (now - session.lastAccessedAt > serverConfig.sessionTtlMs) {
-      sessions.delete(id);
-      expiredSessionIds.add(id);
-      changed = true;
+      const lockKey = getSessionLockKey(id);
+      if (sessionLock.isLocked(lockKey)) {
+        void sessionLock
+          .acquire(lockKey, async () => {
+            const current = sessions.get(id);
+            if (!current || current !== session || current.status === 'running') return;
+            if (Date.now() - current.lastAccessedAt <= serverConfig.sessionTtlMs) return;
+            sessions.delete(id);
+            if (purgePendingCommandsForSession(id)) {
+              savePendingCommands();
+            }
+            await saveSessions();
+          })
+          .catch((err) => {
+            logger.error('Deferred expired session cleanup failed', {
+              sessionId: id,
+              error: err?.message || String(err),
+            });
+          });
+      } else {
+        sessions.delete(id);
+        expiredSessionIds.add(id);
+        changed = true;
+      }
     }
   }
   let pendingChanged = false;
@@ -700,22 +735,23 @@ router.post('/sessions', async (req, res, next) => {
         const evictableCandidates = Array.from(sessions.entries())
           .filter(([, s]) => s.status !== 'running')
           .sort((a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt);
-        let evicted = false;
         for (const [candidateId, candidateSession] of evictableCandidates) {
+          if (sessions.size < maxSessions) break;
           const didEvict = await sessionLock.acquire(getSessionLockKey(candidateId), async () => {
             if (sessions.get(candidateId) !== candidateSession || candidateSession.status === 'running') {
               return false;
             }
             sessions.delete(candidateId);
-            evictedPending = purgePendingCommandsForSession(candidateId);
+            if (purgePendingCommandsForSession(candidateId)) {
+              evictedPending = true;
+            }
             return true;
           });
-          if (didEvict) {
-            evicted = true;
+          if (didEvict && sessions.size < maxSessions) {
             break;
           }
         }
-        if (!evicted) {
+        if (sessions.size >= maxSessions) {
           return {
             errorStatus: 503,
             error:
@@ -934,7 +970,13 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       });
     }
 
-    const beginOutcome = await beginSessionCommand(session);
+    const isClientGone = () => requestAbort.signal.aborted || res.writableEnded || res.destroyed;
+    if (isClientGone()) return;
+
+    const beginOutcome = await beginSessionCommand(session, isClientGone);
+    if (beginOutcome.state === 'aborted') {
+      return;
+    }
     if (beginOutcome.state === 'missing') {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -1012,9 +1054,13 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
 
     if (isStream) {
       if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: done\n`);
-        res.write(`data: ${JSON.stringify({ executed: true, command, cwd: workingDir, ...result })}\n\n`);
-        res.end();
+        try {
+          res.write(`event: done\n`);
+          res.write(`data: ${JSON.stringify({ executed: true, command, cwd: workingDir, ...result })}\n\n`);
+          res.end();
+        } catch {
+          // Ignore write failure on tearing-down stream
+        }
       }
     } else {
       if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
@@ -1027,7 +1073,13 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
     }
   } catch (err) {
     if (res.headersSent) {
-      if (!res.writableEnded && !res.destroyed) res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignore close failure on tearing-down stream
+        }
+      }
       return;
     }
     next(err);
@@ -1110,6 +1162,10 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
         return { errorStatus: err.status || 403, error: `Invalid working directory: ${err.message}` };
       }
 
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) {
+        return { aborted: true };
+      }
+
       pendingCommands.delete(approvalToken);
       const runningToken = crypto.randomUUID();
       session.status = 'running';
@@ -1118,6 +1174,9 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       return { errorStatus: null, pending, validatedWorkingDir, runningToken };
     });
 
+    if (outcome.aborted) {
+      return;
+    }
     if (outcome.errorStatus) {
       return res.status(outcome.errorStatus).json(outcome.body || { error: outcome.error });
     }
@@ -1194,11 +1253,15 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
 
     if (isStream) {
       if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: done\n`);
-        res.write(
-          `data: ${JSON.stringify({ executed: true, command: pending.command, cwd: validatedWorkingDir, ...result })}\n\n`,
-        );
-        res.end();
+        try {
+          res.write(`event: done\n`);
+          res.write(
+            `data: ${JSON.stringify({ executed: true, command: pending.command, cwd: validatedWorkingDir, ...result })}\n\n`,
+          );
+          res.end();
+        } catch {
+          // Ignore write failure on tearing-down stream
+        }
       }
     } else {
       if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
@@ -1211,7 +1274,13 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
     }
   } catch (err) {
     if (res.headersSent) {
-      if (!res.writableEnded && !res.destroyed) res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignore close failure on tearing-down stream
+        }
+      }
       return;
     }
     next(err);

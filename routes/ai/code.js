@@ -474,7 +474,6 @@ router.post('/run', async (req, res, next) => {
       output = await collectProcessOutput(child, {
         timeoutMs: serverConfig.commandTimeoutMs || 30000,
         maxOutputSize,
-        nullExitCode: 0,
         rawError: true,
         signal: controller.signal,
       });
@@ -489,7 +488,7 @@ router.post('/run', async (req, res, next) => {
       stdout: output.stdout || '',
       stderr: output.stderr || '',
       output: output.stdout || '',
-      exitCode: output.exitCode ?? 0,
+      exitCode: output.exitCode ?? 1,
       timedOut: Boolean(output.timedOut),
       stdoutTruncated: output.stdoutTruncated,
       stderrTruncated: output.stderrTruncated,

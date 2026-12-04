@@ -50,13 +50,15 @@ export function unwrapAssetProxyUrl(rawUrl) {
   if (!trimmed.startsWith('/api/assets/proxy')) return trimmed;
   try {
     const parsedProxy = new URL(trimmed, 'http://localhost');
-    const urlParam = parsedProxy.searchParams.get('url');
-    if (urlParam && /^https?:\/\//i.test(urlParam.trim())) {
-      return urlParam.trim();
-    }
-    const keyParam = parsedProxy.searchParams.get('key');
-    if (keyParam && keyParam.trim()) {
-      return `${serverConfig.assetBaseUrl.replace(/\/$/, '')}/${keyParam.trim().replace(/^\//, '')}`;
+    if (parsedProxy.pathname === '/api/assets/proxy') {
+      const urlParam = parsedProxy.searchParams.get('url');
+      if (urlParam && /^https?:\/\//i.test(urlParam.trim())) {
+        return urlParam.trim();
+      }
+      const keyParam = parsedProxy.searchParams.get('key');
+      if (keyParam && keyParam.trim()) {
+        return `${serverConfig.assetBaseUrl.replace(/\/$/, '')}/${keyParam.trim().replace(/^\//, '')}`;
+      }
     }
   } catch {
     // ignore malformed proxy URL and return original
@@ -84,13 +86,15 @@ export function extractAssetKey(imageUrl, depth = 0) {
   if (depth < MAX_EXTRACT_ASSET_DEPTH && decoded.startsWith('/api/assets/proxy')) {
     try {
       const parsedProxy = new URL(decoded, 'http://localhost');
-      const keyParam = parsedProxy.searchParams.get('key');
-      const urlParam = parsedProxy.searchParams.get('url');
-      if (keyParam) {
-        return extractAssetKey(keyParam, depth + 1);
-      }
-      if (urlParam) {
-        return extractAssetKey(urlParam, depth + 1);
+      if (parsedProxy.pathname === '/api/assets/proxy') {
+        const keyParam = parsedProxy.searchParams.get('key');
+        const urlParam = parsedProxy.searchParams.get('url');
+        if (keyParam) {
+          return extractAssetKey(keyParam, depth + 1);
+        }
+        if (urlParam) {
+          return extractAssetKey(urlParam, depth + 1);
+        }
       }
     } catch {
       // ignore

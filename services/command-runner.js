@@ -468,6 +468,7 @@ export function collectProcessOutput(child, options = {}) {
     }, timeoutMs);
 
     const onAbort = () => {
+      if (killed) return;
       aborted = true;
       triggerKill(false);
     };
@@ -673,6 +674,7 @@ function hasDangerousInterpreterInvocation(tokens) {
     const args = tokens.slice(1);
     let expectGlobalValue = false;
     let subcommand = null;
+    let subcommandArg = null;
     for (const arg of args) {
       if (arg === '--') break;
       if (expectGlobalValue) {
@@ -685,6 +687,7 @@ function hasDangerousInterpreterInvocation(tokens) {
           head === '-c' ||
           /^-c.+/.test(head) ||
           head === '-x' ||
+          (subcommand === 'clone' && /^-[^-]*u/.test(head)) ||
           /^--(?:config|config-env|upload-pack|receive-pack|exec-path|exec)$/i.test(head)
         ) {
           return `git config/exec flag: ${arg}`;
@@ -699,8 +702,16 @@ function hasDangerousInterpreterInvocation(tokens) {
       }
       if (!subcommand) {
         subcommand = arg.toLowerCase();
-        if (subcommand === 'config') {
-          return 'git config subcommand';
+        if (subcommand === 'config' || subcommand === 'filter-branch') {
+          return `git ${subcommand} subcommand`;
+        }
+      } else if (!subcommandArg) {
+        subcommandArg = arg.toLowerCase();
+        if (
+          (subcommand === 'submodule' && subcommandArg === 'foreach') ||
+          (subcommand === 'bisect' && subcommandArg === 'run')
+        ) {
+          return `git ${subcommand} ${subcommandArg} subcommand`;
         }
       }
     }
