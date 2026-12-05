@@ -7,6 +7,7 @@ import {
   booleanFlagInput,
   handleAbortedOrNext,
   optionalNumberInput,
+  optionalTrimmedString,
 } from './utils.js';
 
 const router = express.Router();
@@ -73,7 +74,7 @@ const videoGenerateSchema = z
       .preprocess((v) => (v === undefined || v === null ? '' : v), z.string().max(4096))
       .optional()
       .default(''),
-    model: z.string().max(200, 'model is too long').optional(),
+    model: optionalTrimmedString(200, 'model is too long'),
     aspect_ratio: z.string().max(32, 'aspect_ratio is too long').default('16:9'),
     duration: optionalNumberInput(
       z
@@ -86,9 +87,9 @@ const videoGenerateSchema = z
     ),
     resolution: z.string().max(32).default('720p'),
     audio: booleanFlagInput(true),
-    negativePrompt: z.string().max(5000).optional(),
-    mode: z.string().max(32).optional(),
-    version: z.string().max(32).optional(),
+    negativePrompt: optionalTrimmedString(5000),
+    mode: optionalTrimmedString(32),
+    version: optionalTrimmedString(32),
     speed: optionalNumberInput(z.number().min(0.1).max(10).optional()),
     additionalFields: videoAdditionalFieldsSchema.optional(),
   })

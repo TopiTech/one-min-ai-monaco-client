@@ -331,6 +331,10 @@ export async function loadModels() {
       syncPickerSelectionsToCatalog(activeProvider, { notifyImage: true });
     }
 
+    if (isModelPickerOpen() && _activePickerBtn && _activePickerType) {
+      openModelPicker(_activePickerBtn, _activePickerType);
+    }
+
     const activeSync = Object.hasOwn(_providerCatalogs, activeProvider)
       ? _providerCatalogs[activeProvider]?.sync
       : null;
@@ -919,6 +923,9 @@ export function initModelPickers() {
   ) {
     _boundPickerWindows?.add(window);
     window.addEventListener('provider-changed', (e) => {
+      if (isModelPickerOpen()) {
+        closeModelPicker();
+      }
       const nextProvider = e?.detail?.provider || getActiveProvider();
       applyActiveProviderCatalog(nextProvider);
     });

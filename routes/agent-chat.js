@@ -15,6 +15,7 @@ import {
   booleanFlagInput,
   handleAbortedOrNext,
   optionalNumberInput,
+  optionalTrimmedString,
 } from './ai/utils.js';
 
 const router = express.Router();
@@ -56,7 +57,7 @@ export const agentChatSchema = z
       )
       .max(MAX_AGENT_MESSAGES, `messages exceeds ${MAX_AGENT_MESSAGES} entries`)
       .optional(),
-    model: z.string().max(100, 'model is too long').optional(),
+    model: optionalTrimmedString(100, 'model is too long'),
     webSearch: booleanFlagInput(false),
     numOfSite: optionalNumberInput(z.number().int().optional()),
     maxWord: optionalNumberInput(z.number().int().optional()),

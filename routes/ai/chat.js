@@ -24,6 +24,7 @@ import {
   getDefaultModel,
   handleAbortedOrNext,
   optionalNumberInput,
+  optionalTrimmedString,
 } from './utils.js';
 
 const router = express.Router();
@@ -103,9 +104,9 @@ const chatRequestSchema = z
       }),
     ),
     messages: z.array(chatMessageSchema).max(200).optional(),
-    model: z.string().max(200).optional(),
+    model: optionalTrimmedString(200),
     maxTokens: optionalNumberInput(z.number().int().min(1).max(32768).optional()),
-    conversationId: z.string().max(200).optional(),
+    conversationId: optionalTrimmedString(200),
     attachments: rawAttachmentsSchema,
     webSearch: booleanFlagInput(false),
     numOfSite: optionalNumberInput(
@@ -126,7 +127,7 @@ const chatRequestSchema = z
     ),
     history: booleanFlagInput(true),
     withMemories: booleanFlagInput(false),
-    brandVoiceId: z.string().max(200).optional(),
+    brandVoiceId: optionalTrimmedString(200),
     isMixed: booleanFlagInput(false),
   })
   .superRefine((data, ctx) => {

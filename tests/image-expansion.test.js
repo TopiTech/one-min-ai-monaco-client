@@ -920,5 +920,44 @@ describe('Image generation expansion', () => {
         ),
       ).toThrow();
     });
+
+    test('callOneMinFeature normalizes top-level pending uuid and rejects pending response missing uuid with 502', async () => {
+      process.env.ONE_MIN_AI_API_KEY = 'test-1min-key';
+
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'PROCESSING', uuid: 'top-job-123' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const topUuidRes = await request(app).post('/api/images/generate').send({
+        provider: '1min',
+        model: 'gpt-image-2',
+        prompt: 'a mountain',
+      });
+      expect(topUuidRes.status).toBe(200);
+      expect(topUuidRes.body).toMatchObject({
+        status: 'PROCESSING',
+        jobId: 'top-job-123',
+        provider: '1min',
+        kind: 'image',
+      });
+
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ aiRecord: { status: 'PROCESSING' } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const missingUuidRes = await request(app).post('/api/images/generate').send({
+        provider: '1min',
+        model: 'gpt-image-2',
+        prompt: 'a mountain',
+      });
+      expect(missingUuidRes.status).toBe(502);
+      expect(missingUuidRes.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
+    });
   });
 });

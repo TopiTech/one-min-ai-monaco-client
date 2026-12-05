@@ -70,6 +70,7 @@ export function createChatManager(dom, state) {
   let _activeSessionId = null;
   let _sessionSwitchEpoch = 0;
   let _lastSetStatus = null;
+  let _ariaLiveTimerId = null;
 
   function readStoredSessions() {
     try {
@@ -757,7 +758,7 @@ export function createChatManager(dom, state) {
           provider: '1min',
           prompt,
           model: dom.chatModel.value,
-          conversationId: dom.conversationId.value || undefined,
+          conversationId: dom.conversationId?.value?.trim() || undefined,
           webSearch: useWebSearch,
           ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
           ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
@@ -981,11 +982,6 @@ export function createChatManager(dom, state) {
                 fullText += content;
                 scheduleRender();
               }
-
-              const finishReason = data?.choices?.[0]?.finish_reason;
-              if (finishReason && finishReason !== 'null') {
-                streamDone = true;
-              }
             } catch {
               // Ignore non-JSON SSE chunks
             }
@@ -1101,7 +1097,12 @@ export function createChatManager(dom, state) {
         setStatus(t('status_error'), 'err');
         if (dom.chatLog) {
           dom.chatLog.setAttribute('aria-live', 'assertive');
-          setTimeout(() => dom.chatLog.setAttribute('aria-live', 'polite'), 3000);
+          if (_ariaLiveTimerId !== null) clearTimeout(_ariaLiveTimerId);
+          _ariaLiveTimerId = setTimeout(() => {
+            _ariaLiveTimerId = null;
+            dom.chatLog?.setAttribute?.('aria-live', 'polite');
+          }, 3000);
+          _ariaLiveTimerId?.unref?.();
         }
       }
     } finally {
@@ -1155,6 +1156,10 @@ export function createChatManager(dom, state) {
   }
 
   function clearLogDom() {
+    if (_ariaLiveTimerId !== null) {
+      clearTimeout(_ariaLiveTimerId);
+      _ariaLiveTimerId = null;
+    }
     if (!dom.chatLog) return;
     while (dom.chatLog.firstChild) {
       const child = dom.chatLog.firstChild;
@@ -1195,7 +1200,7 @@ export function createChatManager(dom, state) {
     state.chat.history = [];
     if (dom.conversationId) dom.conversationId.value = '';
     if (dom.conversationTitle) dom.conversationTitle.value = 'My AI Conversation';
-    window.__saveConvState?.();
+    window.__saveConvState?.(true);
     _activeSessionId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     state.chat.currentSessionId = _activeSessionId;
     writeStoredSessions();
@@ -1214,7 +1219,7 @@ export function createChatManager(dom, state) {
     clearLogDom();
     if (dom.conversationId) dom.conversationId.value = session.conversationId || '';
     if (dom.conversationTitle && session.title) dom.conversationTitle.value = session.title;
-    window.__saveConvState?.();
+    window.__saveConvState?.(true);
     state.chat.history = [];
     for (const msg of session.messages || []) {
       addMsg(msg.role, msg.content, [], { persist: false });

@@ -317,6 +317,8 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
         }
       }, 2000);
     } catch (e) {
+      if (_saveStatusTimer) clearTimeout(_saveStatusTimer);
+      if (setStatus) setStatus(t('status_error'), 'err');
       toast.error(t('file_save_failed', { error: e.message }));
     }
   }

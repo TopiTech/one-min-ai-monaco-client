@@ -22,6 +22,7 @@ import {
   getDefaultModel,
   handleAbortedOrNext,
   optionalNumberInput,
+  optionalTrimmedString,
   outputCompressionSchema,
 } from './utils.js';
 
@@ -135,7 +136,7 @@ const imageEnvelope = {
   provider: z.enum(['1min', '1forall']).optional(),
   async: z.boolean().optional(),
   prompt: optionalPromptSchema,
-  model: z.string().max(IMAGE_MODEL_MAX_LENGTH, 'model is too long').optional(),
+  model: optionalTrimmedString(IMAGE_MODEL_MAX_LENGTH, 'model is too long'),
   num_outputs: optionalNumberInput(imageCountSchema.optional()),
   n: optionalNumberInput(imageCountSchema.optional()),
   aspect_ratio: z.string().max(IMAGE_OPTION_MAX_LENGTH).optional(),
@@ -254,11 +255,21 @@ async function callOneMinFeature({ feature, model, promptObject, useAsync, signa
       dataRes,
     );
   }
-  if (isPendingStatusResponse(dataRes) && dataRes?.aiRecord?.uuid) {
+  const aiRecord = dataRes?.aiRecord || dataRes;
+  const jobId = aiRecord?.uuid || null;
+  if (isPendingStatusResponse(dataRes)) {
+    if (!jobId) {
+      throw new HttpError(
+        502,
+        `1min.ai ${feature.toLowerCase()} returned pending status without job uuid`,
+        'UPSTREAM_INVALID_RESPONSE',
+        dataRes,
+      );
+    }
     return {
       ...dataRes,
       status: 'PROCESSING',
-      jobId: dataRes.aiRecord.uuid,
+      jobId,
       provider: '1min',
       kind: 'image',
       model,

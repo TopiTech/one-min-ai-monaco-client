@@ -248,8 +248,83 @@ const chatState = createChatState();
 const imageState = createImageState();
 const editorState = createEditorState();
 
+// Restore conversation form fields (withMemories, isMixed, brandVoiceId, etc.)
+// BEFORE initSessionHistory() so an active restored session overrides conversationId/title
+// instead of being clobbered by stale monaco_client_conversation state.
+function initConversationPersistence() {
+  const CONV_STORAGE_KEY = 'monaco_client_conversation';
+
+  const convFields = [
+    { id: 'conversationId', type: 'value' },
+    { id: 'conversationTitle', type: 'value' },
+    { id: 'withMemories', type: 'checkbox' },
+    { id: 'isMixed', type: 'checkbox' },
+    { id: 'brandVoiceId', type: 'value' },
+  ];
+
+  // Restore saved state
+  try {
+    const saved = localStorage.getItem(CONV_STORAGE_KEY);
+    if (saved) {
+      const data = JSON.parse(saved);
+      for (const { id, type } of convFields) {
+        const el = document.getElementById(id);
+        if (!el || data[id] === undefined) continue;
+        if (type === 'checkbox') el.checked = data[id];
+        else el.value = data[id];
+      }
+    }
+  } catch {
+    // Corrupted or missing data — ignore
+  }
+
+  let saveTimer = null;
+  const writeNow = () => {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    const data = {};
+    for (const { id, type } of convFields) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      data[id] = type === 'checkbox' ? el.checked : el.value;
+    }
+    try {
+      localStorage.setItem(CONV_STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Storage full — silently ignore
+    }
+  };
+
+  const save = (immediateOrOpts = false) => {
+    const immediate = immediateOrOpts === true || Boolean(immediateOrOpts && immediateOrOpts.immediate);
+    if (immediate) {
+      writeNow();
+      return;
+    }
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = setTimeout(writeNow, 300);
+  };
+
+  for (const { id, type } of convFields) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.addEventListener(type === 'checkbox' ? 'change' : 'input', () => save(type === 'checkbox'));
+  }
+
+  const flushPending = () => {
+    if (saveTimer !== null) writeNow();
+  };
+  window.addEventListener?.('pagehide', flushPending);
+  window.addEventListener?.('beforeunload', flushPending);
+
+  window.__saveConvState = save;
+}
+
 const chatManager = createChatManager(dom, { chat: chatState });
 chatManager.initCharCounter();
+initConversationPersistence();
 chatManager.initSessionHistory();
 const imageManager = createImageManager(dom);
 const editorManager = createEditorManager(editorState);
@@ -550,7 +625,7 @@ $('createConversation').onclick = async () => {
     const id =
       data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '';
     dom.conversationId.value = id;
-    window.__saveConvState?.();
+    window.__saveConvState?.(true);
     toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {
     if (getActiveProvider() !== requestProvider) return;
@@ -1527,68 +1602,6 @@ document.addEventListener('editor:show-diff', async (e) => {
     }
   }
 });
-
-// Persist conversation state to localStorage across page reloads.
-// Chat form fields (conversationId, webSearch toggle, etc.) are saved
-// on every change and restored on startup.
-(function initConversationPersistence() {
-  const CONV_STORAGE_KEY = 'monaco_client_conversation';
-
-  const convFields = [
-    { id: 'conversationId', type: 'value' },
-    { id: 'conversationTitle', type: 'value' },
-    { id: 'withMemories', type: 'checkbox' },
-    { id: 'isMixed', type: 'checkbox' },
-    { id: 'brandVoiceId', type: 'value' },
-  ];
-
-  // Restore saved state
-  try {
-    const saved = localStorage.getItem(CONV_STORAGE_KEY);
-    if (saved) {
-      const data = JSON.parse(saved);
-      for (const { id, type } of convFields) {
-        const el = document.getElementById(id);
-        if (!el || data[id] === undefined) continue;
-        if (type === 'checkbox') el.checked = data[id];
-        else el.value = data[id];
-      }
-    }
-  } catch {
-    // Corrupted or missing data — ignore
-  }
-
-  // Save on every change (debounced)
-  let saveTimer = null;
-  const save = () => {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      const data = {};
-      for (const { id, type } of convFields) {
-        const el = document.getElementById(id);
-        if (!el) continue;
-        data[id] = type === 'checkbox' ? el.checked : el.value;
-      }
-      try {
-        localStorage.setItem(CONV_STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        // Storage full — silently ignore
-      }
-    }, 300);
-  };
-
-  for (const { id, type } of convFields) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    el.addEventListener(type === 'checkbox' ? 'change' : 'input', save);
-  }
-
-  // Expose save so the createConversation handler can trigger persistence.
-  // MutationObserver cannot detect .value property changes on inputs, so we
-  // rely on callers dispatching an 'input' event or invoking saveConvState()
-  // directly.
-  window.__saveConvState = save;
-})();
 
 // UI-3: Sidebar resize via drag handle (mouse + touch)
 (function initSidebarResize() {

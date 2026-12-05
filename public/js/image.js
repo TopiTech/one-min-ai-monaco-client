@@ -710,10 +710,21 @@ export function createImageManager(dom, options = {}) {
     } catch (err) {
       if (requestId === _capabilityRequestId) {
         console.warn('[image] failed to load image capabilities:', err?.message || err);
-        syncQuickEditControlsVisibility(_capabilities);
+        clearStaleCapabilities();
       }
       return null;
     }
+  }
+
+  function clearStaleCapabilities() {
+    _capabilities = null;
+    syncReferenceUi(null);
+    const featureEl = getFeatureSelect();
+    if (featureEl?.dataset) {
+      delete featureEl.dataset.supportedFeature;
+      delete featureEl.dataset.supportedModels;
+    }
+    renderParamControls(null);
   }
 
   /**
@@ -877,19 +888,21 @@ export function createImageManager(dom, options = {}) {
         imageToImageParams?.classList.remove('is-shown');
       } else {
         textToImageParams?.classList.remove('is-hidden');
-        updateEditorImagePreview(dom.editorImageUrl?.value || '');
+        updateEditorImagePreview(dom.editorImageUrl?.value || '', { skipCapabilityRefresh: true });
       }
     };
 
     featureSelect?.addEventListener('change', () => {
       syncFeaturePanelVisibility();
-      loadCapabilities({ force: true, fallbackOnUnsupported: true });
+      if (_mediaMode !== 'video') {
+        loadCapabilities({ force: true, fallbackOnUnsupported: true });
+      }
     });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('model-selected', (event) => {
-        if (event?.detail?.type !== 'image') return;
-        loadCapabilities({ force: true });
+        if (event?.detail?.type !== 'image' || _mediaMode === 'video') return;
+        loadCapabilities({ force: true, fallbackOnUnsupported: true });
       });
       window.addEventListener('provider-changed', () => {
         ++_assetUploadEpoch;
@@ -900,14 +913,18 @@ export function createImageManager(dom, options = {}) {
         }
         if (dom.editorImageUrl?.value) {
           dom.editorImageUrl.value = '';
-          updateEditorImagePreview('');
+          updateEditorImagePreview('', { skipCapabilityRefresh: true });
         }
         if (getActiveProvider() !== '1min') {
           if (featureSelect) featureSelect.value = 'IMAGE_GENERATOR';
           syncFeaturePanelVisibility();
         }
         syncImageFeatureVisibility();
-        loadCapabilities({ force: true, fallbackOnUnsupported: true });
+        if (_mediaMode === 'video') {
+          clearStaleCapabilities();
+        } else {
+          loadCapabilities({ force: true, fallbackOnUnsupported: true });
+        }
       });
     }
   }
@@ -981,10 +998,10 @@ export function createImageManager(dom, options = {}) {
       };
     }
     if (saveBtn) {
-      saveBtn.onclick = () => saveMediaSmart(url);
+      bindMediaAction(saveBtn, () => saveMediaSmart(url));
     }
     if (shareBtn) {
-      shareBtn.onclick = () => shareMediaSmart(url);
+      bindMediaAction(shareBtn, () => shareMediaSmart(url));
     }
     if (closeBtn) {
       closeBtn.onclick = closeMediaLightbox;
@@ -1017,6 +1034,19 @@ export function createImageManager(dom, options = {}) {
     modal?.classList?.add('u-hidden');
   }
 
+  function bindMediaAction(btn, action) {
+    if (!btn || typeof action !== 'function') return;
+    btn.onclick = async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await action();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
   function appendCardActions(card, { url, isVideo = false, rawSource = '' }) {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
     const row = document.createElement('div');
@@ -1026,14 +1056,14 @@ export function createImageManager(dom, options = {}) {
     saveBtn.type = 'button';
     saveBtn.className = 'ghost small image-card-action-btn';
     saveBtn.textContent = t('btn_save_media');
-    saveBtn.onclick = () => saveMediaSmart(url);
+    bindMediaAction(saveBtn, () => saveMediaSmart(url));
     row.appendChild(saveBtn);
 
     const shareBtn = document.createElement('button');
     shareBtn.type = 'button';
     shareBtn.className = 'ghost small image-card-action-btn';
     shareBtn.textContent = t('btn_share');
-    shareBtn.onclick = () => shareMediaSmart(url);
+    bindMediaAction(shareBtn, () => shareMediaSmart(url));
     row.appendChild(shareBtn);
 
     if (!isVideo && rawSource) {
@@ -1561,7 +1591,7 @@ export function createImageManager(dom, options = {}) {
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
       const isPending =
         hasPendingJobStatus(data) ||
-        Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0);
+        Boolean(jobId && !isCompletedStatus(data) && !data?.temporaryUrl && extractImages(data).length === 0);
 
       if (isPending && jobId) {
         toast.info(t('video_job_started'));
@@ -1765,7 +1795,7 @@ export function createImageManager(dom, options = {}) {
     }
   }
 
-  function updateEditorImagePreview(imageUrl) {
+  function updateEditorImagePreview(imageUrl, { skipCapabilityRefresh = false } = {}) {
     const input = dom.editorImageUrl;
     const preview = dom.editorImagePreview;
     const clearBtn = dom.clearImageBtn;
@@ -1808,7 +1838,9 @@ export function createImageManager(dom, options = {}) {
         if (dom.imageModel) dom.imageModel.value = defaultGen.id;
         if (dom.imageModelLabel) dom.imageModelLabel.textContent = defaultGen.label;
       }
-      loadCapabilities({ fallbackOnUnsupported: true });
+      if (!skipCapabilityRefresh && _mediaMode !== 'video') {
+        loadCapabilities({ fallbackOnUnsupported: true });
+      }
       return;
     }
 
@@ -1831,7 +1863,9 @@ export function createImageManager(dom, options = {}) {
         if (dom.imageModelLabel) dom.imageModelLabel.textContent = defaultEditor.label;
       }
     }
-    loadCapabilities({ fallbackOnUnsupported: true });
+    if (!skipCapabilityRefresh && _mediaMode !== 'video') {
+      loadCapabilities({ fallbackOnUnsupported: true });
+    }
   }
 
   function clearImage() {

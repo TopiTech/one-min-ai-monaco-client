@@ -975,5 +975,55 @@ describe('AI Routes Integration Tests', () => {
         .send({ prompt: 'hi', model: 'm'.repeat(205) });
       expect(longModelRes.status).toBe(400);
     });
+
+    test('trims optional conversationId/brandVoiceId/model and rejects non-string types cleanly', async () => {
+      // Whitespace-only conversationId/brandVoiceId collapse to undefined so 1forall does not reject them
+      const prevEnvKey = process.env.ONE_FOR_ALL_API_KEY;
+      const prevFetch = globalThis.fetch;
+      process.env.ONE_FOR_ALL_API_KEY = 'sk_test_trim';
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ choices: [{ message: { content: 'trimmed ok' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      try {
+        const res1fa = await request(app).post('/api/chat').send({
+          provider: '1forall',
+          prompt: 'hello',
+          conversationId: '   ',
+          brandVoiceId: '   ',
+          model: '  openai/gpt-4o-mini  ',
+        });
+        expect(res1fa.status).toBe(200);
+        const sentBody = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+        expect(sentBody.model).toBe('openai/gpt-4o-mini');
+      } finally {
+        globalThis.fetch = prevFetch;
+        if (prevEnvKey === undefined) delete process.env.ONE_FOR_ALL_API_KEY;
+        else process.env.ONE_FOR_ALL_API_KEY = prevEnvKey;
+      }
+
+      // Surrounding whitespace on 1min conversationId/brandVoiceId is trimmed before upstream call
+      callOneMin.mockResolvedValue({ aiRecord: { aiRecordDetail: { resultObject: ['ok'] } } });
+      const res1min = await request(app).post('/api/chat').send({
+        provider: '1min',
+        prompt: 'hello',
+        conversationId: '  conv-trimmed-1  ',
+        brandVoiceId: '  bv-1  ',
+      });
+      expect(res1min.status).toBe(200);
+      const sent1min = JSON.parse(callOneMin.mock.calls[0][1].body);
+      expect(sent1min.promptObject.conversationId).toBe('conv-trimmed-1');
+      expect(sent1min.brandVoiceId).toBe('bv-1');
+
+      // Non-string types fail with 400 rather than coercing
+      const badTypeRes = await request(app).post('/api/chat').send({
+        prompt: 'hello',
+        conversationId: 12345,
+      });
+      expect(badTypeRes.status).toBe(400);
+    });
   });
 });

@@ -96,6 +96,7 @@ http://localhost:3000
 | `ENABLE_COMMAND_EXECUTION`    | No       | `false`               | Enable agent command execution.                                         |
 | `COMMAND_TIMEOUT_MS`          | No       | `30000`               | Command execution timeout.                                              |
 | `AGENT_AUTO_APPROVE`          | No       | `false`               | Allow execution without approval. Keep false by default.                |
+| `ALLOW_UNSAFE_AGENT_AUTO_APPROVE` | No   | `false`               | Explicit startup flag required in isolated environments when both `ENABLE_COMMAND_EXECUTION=true` and `AGENT_AUTO_APPROVE=true`. |
 | `AGENT_MAX_LOOPS`             | No       | `20`                  | Max agent loop iterations (1-100).                                      |
 | `AGENT_MAX_SESSIONS`          | No       | `50`                  | Max agent sessions held in memory.                                      |
 | `ENABLE_DRIVES_SHELL_LOOKUP`  | No       | `true`                | Whether to use PowerShell etc. for drive listing on Windows.            |

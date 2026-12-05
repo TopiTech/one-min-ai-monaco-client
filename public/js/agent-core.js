@@ -1001,7 +1001,8 @@ export function createAgentRuntime({
         if (agentConfig.maxContextTokensCreditSaving) {
           agentMaxContextTokensCreditSaving = agentConfig.maxContextTokensCreditSaving;
         }
-      } catch {
+      } catch (cfgErr) {
+        if (cfgErr?.name === 'AbortError' || loopSignal.aborted) return;
         // Use default
       }
 
@@ -1016,6 +1017,7 @@ export function createAgentRuntime({
         const projRes = await api(`/api/agent/sessions/${sessionId}/project-info`, { signal: loopSignal });
         projectInfoText = formatProjectInfo(projRes);
       } catch (projErr) {
+        if (projErr?.name === 'AbortError' || loopSignal.aborted) return;
         if (Number(projErr?.status) === 404 && state.agent.active && !loopSignal.aborted) {
           try {
             const recoveredId = await createSession();
@@ -1049,7 +1051,11 @@ export function createAgentRuntime({
         let workspaceFilesText;
         try {
           workspaceFilesText = await fetchWorkspaceFiles(api, workspaceRoot, loopSignal);
-        } catch {
+        } catch (filesErr) {
+          if (filesErr?.name === 'AbortError' || loopSignal.aborted) {
+            loopExitReason = 'aborted';
+            break;
+          }
           workspaceFilesText = `Workspace path: ${workspaceRoot}\n(Failed to fetch file list)`;
         }
         if (!state.agent.active || loopSignal.aborted) {

@@ -28,6 +28,29 @@ export function optionalNumberInput(schema) {
 }
 
 /**
+ * Normalizes optional string fields by trimming surrounding whitespace and
+ * collapsing empty strings or null to `undefined` while preserving type errors.
+ *
+ * @param {number} [maxLength=200]
+ * @param {string} [tooLongMessage]
+ */
+export function optionalTrimmedString(maxLength = 200, tooLongMessage) {
+  return z.preprocess(
+    (val) => {
+      if (val === undefined || val === null) return undefined;
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        return trimmed === '' ? undefined : trimmed;
+      }
+      return val;
+    },
+    tooLongMessage
+      ? z.string().max(maxLength, tooLongMessage).optional()
+      : z.string().max(maxLength).optional(),
+  );
+}
+
+/**
  * Strictly parses boolean flags while honoring an explicit default when omitted/empty.
  * Rejects non-boolean types or arbitrary strings instead of silently coercing them to false.
  *

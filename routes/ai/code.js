@@ -18,6 +18,7 @@ import {
   booleanFlagInput,
   handleAbortedOrNext,
   optionalNumberInput,
+  optionalTrimmedString,
 } from './utils.js';
 
 const router = express.Router();
@@ -38,7 +39,7 @@ const codeGenerateSchema = z.object({
     (val) => (val === undefined || val === null ? '' : val),
     z.string().refine((val) => val.length <= 100000, { message: 'code exceeds 100000 characters' }),
   ),
-  model: z.string().max(200).optional(),
+  model: optionalTrimmedString(200),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),
@@ -65,7 +66,7 @@ const codeAutocompleteSchema = z.object({
   column: lineColumnSchema(),
   fileName: z.string().max(512).optional(),
   language: z.string().max(50).optional(),
-  model: z.string().max(200).optional(),
+  model: optionalTrimmedString(200),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),
@@ -86,7 +87,7 @@ const codeInlineChatSchema = z.object({
   column: lineColumnSchema(),
   fileName: z.string().max(512).optional(),
   language: z.string().max(50).optional(),
-  model: z.string().max(200).optional(),
+  model: optionalTrimmedString(200),
   webSearch: booleanFlagInput(false),
   numOfSite: optionalNumberInput(z.number().int().optional()),
   maxWord: optionalNumberInput(z.number().int().optional()),

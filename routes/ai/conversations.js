@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { callOneMin, isFailedResponse, extractFailureMessage } from '../../utils/api-client.js';
 import { HttpError } from '../../utils/errors.js';
 import { assertCapability, resolveProviderId } from '../../providers/index.js';
-import { bindRequestAbortSignal, getDefaultModel, handleAbortedOrNext } from './utils.js';
+import {
+  bindRequestAbortSignal,
+  getDefaultModel,
+  handleAbortedOrNext,
+  optionalTrimmedString,
+} from './utils.js';
 
 const router = express.Router();
 
@@ -15,7 +20,7 @@ const conversationCreateSchema = z.object({
     (val) => (val === undefined || val === null ? 'New AI Conversation' : val),
     z.string().min(1).max(500).default('New AI Conversation'),
   ),
-  model: z.string().max(200).optional(),
+  model: optionalTrimmedString(200),
   type: z.preprocess(
     (val) => (val === undefined || val === null ? 'UNIFY_CHAT_WITH_AI' : val),
     z

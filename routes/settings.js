@@ -130,6 +130,15 @@ router.post('/keys', async (req, res, next) => {
     const status = await setApiKey(provider, normalizedKey);
     logger.info('API key updated via settings UI', { provider, verified: verification.verified });
 
+    if (providerMutationGen.get(provider) !== genAtStart) {
+      if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+        return res.status(409).json({
+          error: 'API key change was superseded by a newer update or deletion.',
+        });
+      }
+      return;
+    }
+
     // Refresh model catalog for this provider asynchronously
     fetchModels({ provider, includeAll: true }).catch((err) => {
       logger.warn('Background model refresh after key update failed', {

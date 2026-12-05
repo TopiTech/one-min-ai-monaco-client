@@ -270,7 +270,8 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
         continue;
       }
 
-      if (entry.isDirectory() && !(inNodeModules && depth > 3)) {
+      // Do not follow symlinks and keep recursion depth bounded against directory cycles.
+      if (entry.isDirectory() && !entry.isSymbolicLink() && depth < 64) {
         await walk(fullPath, depth + 1);
       }
     }

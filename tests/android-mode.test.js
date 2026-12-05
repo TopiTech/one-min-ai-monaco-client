@@ -130,5 +130,17 @@ describe('Android platform mode (APP_PLATFORM=android)', () => {
         /node_modules\/some-pkg\/\.env\.local/,
       );
     });
+
+    test('catches deeply nested .env secrets in scoped node_modules (> depth 3) while keeping .env.example', async () => {
+      const deepPkgDir = path.join(tmpDir, 'node_modules', '@scope', 'pkg', 'sub', 'nested');
+      await fs.mkdir(deepPkgDir, { recursive: true });
+      await fs.writeFile(path.join(deepPkgDir, '.env.example'), 'PORT=3000\n');
+      await expect(assertNoSecretsInStagedDir(tmpDir)).resolves.toBeUndefined();
+
+      await fs.writeFile(path.join(deepPkgDir, '.env.production'), 'API_KEY=leaked\n');
+      await expect(assertNoSecretsInStagedDir(tmpDir)).rejects.toThrow(
+        /node_modules\/@scope\/pkg\/sub\/nested\/\.env\.production/,
+      );
+    });
   });
 });

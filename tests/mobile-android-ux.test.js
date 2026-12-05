@@ -281,5 +281,28 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(copyVendorSrc).toContain("'EPERM'");
       expect(copyVendorSrc).toContain("'EBUSY'");
     });
+
+    test('ExampleInstrumentedTest matches applicationId and downloadLoopbackFile enforces early Content-Length cap', async () => {
+      const [buildGradle, instrumentedTest, mainActivity] = await Promise.all([
+        fs.readFile(new URL('../android/app/build.gradle', import.meta.url), 'utf8'),
+        fs.readFile(
+          new URL(
+            '../android/app/src/androidTest/java/com/getcapacitor/myapp/ExampleInstrumentedTest.java',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+        fs.readFile(
+          new URL('../android/app/src/main/java/com/topitech/oneminai/MainActivity.java', import.meta.url),
+          'utf8',
+        ),
+      ]);
+
+      expect(buildGradle).toContain('applicationId "com.topitech.oneminai"');
+      expect(instrumentedTest).toContain(
+        'assertEquals("com.topitech.oneminai", appContext.getPackageName())',
+      );
+      expect(mainActivity).toContain('long contentLength = conn.getContentLengthLong()');
+    });
   });
 });

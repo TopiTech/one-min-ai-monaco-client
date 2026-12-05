@@ -391,6 +391,10 @@ public class MainActivity extends BridgeActivity {
             if (status != HttpURLConnection.HTTP_OK) {
                 throw new IOException("HTTP " + status);
             }
+            long contentLength = conn.getContentLengthLong();
+            if (contentLength > 50L * 1024L * 1024L) {
+                throw new IOException("Download exceeds 50MB limit");
+            }
             String resolvedMime = conn.getContentType();
             if (resolvedMime == null || resolvedMime.isEmpty()) {
                 resolvedMime = mimeType != null && !mimeType.isEmpty() ? mimeType : "application/octet-stream";

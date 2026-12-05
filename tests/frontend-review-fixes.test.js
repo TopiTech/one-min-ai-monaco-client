@@ -2930,11 +2930,378 @@ describe('Objective code review batch 3 and 4 regressions', () => {
 
       expect(markCleanSpy).not.toHaveBeenCalled();
       expect(statuses.at(-1)?.text).toBe('status_ready');
+
+      // 3. Save failure must reset status from 'saving' to status_error (err)
+      const prevDOMParser = global.DOMParser;
+      global.DOMParser = class {
+        parseFromString() {
+          return { documentElement: makeElement('svg'), querySelector: () => null };
+        }
+      };
+      try {
+        global.fetch = jest.fn(async () => jsonResponse({ content: 'ok', writable: true }));
+        await tabs.openFile('/ws/fail.js');
+        global.fetch = jest.fn(async () => jsonResponse({ error: 'disk full' }, 500));
+        await tabs.saveFile();
+        expect(statuses.at(-1)).toEqual({ text: 'status_error', level: 'err' });
+      } finally {
+        global.DOMParser = prevDOMParser;
+      }
     } finally {
       global.document = prevDoc;
       global.window = prevWin;
       global.fetch = prevFetch;
       global.monaco = prevMonaco;
+    }
+  });
+
+  test('chat SSE waits past finish_reason for trailing chunks, trims conversationId, and flushes conversation state immediately', async () => {
+    const doc = installDom();
+    const prevFetch = global.fetch;
+    const prevDOMParser = global.DOMParser;
+
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: makeElement('svg'), querySelector: () => null };
+      }
+    };
+    const saveCalls = [];
+    const winListeners = new Map();
+    global.window = {
+      addEventListener: (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, []);
+        winListeners.get(t).push(fn);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: () => {},
+      matchMedia: () => ({ matches: false }),
+      DOMPurify: { sanitize: (h) => h },
+      marked: { parse: (m) => m },
+      __saveConvState: jest.fn((immediate) => saveCalls.push(immediate)),
+    };
+    const store = new Map([['monaco_client_active_provider', '1min']]);
+    global.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    expect(doc).toBeDefined();
+
+    const encoder = new TextEncoder();
+    const sentPayloads = [];
+    let readerCancelled = false;
+    global.fetch = jest.fn(async (_url, opts) => {
+      sentPayloads.push(JSON.parse(opts.body));
+      let chunk = 0;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            chunk++;
+            if (chunk === 1) {
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"choices":[{"delta":{"content":"First "},"finish_reason":"stop"}]}\n\n',
+                ),
+              );
+              return;
+            }
+            if (chunk === 2) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: final-result\ndata: {"aiRecord":{"aiRecordDetail":{"resultObject":["First Second"]}}}\n\ndata: [DONE]\n\n',
+                ),
+              );
+              controller.close();
+            }
+          },
+          cancel() {
+            readerCancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    });
+
+    try {
+      const { createChatManager, createChatState } = await import('../public/js/chat.js');
+      const dom = {
+        chatLog: makeElement('div', 'chatLog'),
+        chatPrompt: makeElement('textarea', 'chatPrompt'),
+        sendChatBtn: makeElement('button', 'sendChat'),
+        abortChatBtn: makeElement('button', 'abortChat'),
+        attachmentPreviews: makeElement('div', 'attachmentPreviews'),
+        chatAttachments: makeElement('div', 'chatAttachments'),
+        chatModel: { value: 'gpt-4o-mini' },
+        conversationId: { value: '   conv-xyz   ' },
+        conversationTitle: { value: 'Title' },
+        webSearch: { checked: false },
+      };
+      const chat = createChatManager(dom, { chat: createChatState() });
+      dom.chatPrompt.value = 'hi';
+      await chat.sendChat(() => {});
+
+      expect(readerCancelled).toBe(false);
+      expect(sentPayloads[0].conversationId).toBe('conv-xyz');
+      const aiBubble = dom.chatLog.children.at(-1).children[1];
+      expect(aiBubble.innerHTML).toContain('First Second');
+
+      // startNewChat must flush persistence immediately (not wait 300ms debounce)
+      chat.startNewChat();
+      expect(saveCalls).toContain(true);
+
+      // Verify app.js calls initConversationPersistence() before initSessionHistory()
+      const appSrc = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+      expect(appSrc.indexOf('initConversationPersistence();')).toBeLessThan(
+        appSrc.indexOf('chatManager.initSessionHistory();'),
+      );
+      expect(appSrc).toContain('beforeunload');
+    } finally {
+      restoreDom();
+      global.fetch = prevFetch;
+      global.DOMParser = prevDOMParser;
+    }
+  });
+
+  test('image.js clears stale capabilities on error, deduplicates provider-changed fetches, guards Save double-clicks, and honors temporaryUrl in generateVideo', async () => {
+    const doc = installDom();
+    const prevFetch = global.fetch;
+    const prevDOMParser = global.DOMParser;
+
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: makeElement('svg'), querySelector: () => null };
+      }
+    };
+    let activeProvider = '1min';
+    global.localStorage = {
+      getItem: (k) => (k === 'monaco_client_active_provider' ? activeProvider : null),
+      setItem: () => {},
+      removeItem: () => {},
+    };
+
+    const winListeners = new Map();
+    global.window = {
+      addEventListener: (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, []);
+        winListeners.get(t).push(fn);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: (e) => {
+        for (const fn of winListeners.get(e.type) || []) fn(e);
+      },
+      matchMedia: () => ({ matches: false }),
+    };
+
+    const byId = new Map();
+    const reg = (tag, id) => {
+      const el = makeElement(tag, id);
+      byId.set(id, el);
+      return el;
+    };
+    const featureSelect = reg('select', 'imageFeature');
+    featureSelect.value = 'IMAGE_GENERATOR';
+    const refSection = reg('div', 'referenceImagesSection');
+    reg('div', 'imageFeatureWrap');
+    reg('div', 'imageParamsSection');
+    const grid = reg('div', 'modelParamsGrid');
+    reg('div', 'modelParamsSection');
+    reg('div', 'imageToImageParams');
+    reg('div', 'textToImageParams');
+    reg('input', 'videoModel').value = 'kling';
+
+    doc.getElementById = (id) =>
+      id === 'csp-dynamic-styles' ? doc.head.children[0] || null : byId.get(id) || null;
+
+    let capFetchCalls = 0;
+    let capMode = 'ok';
+    let resolveSaveBlob;
+    global.fetch = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.startsWith('/api/images/capabilities')) {
+        capFetchCalls++;
+        if (capMode === 'fail') {
+          return jsonResponse({ error: 'server error' }, 500);
+        }
+        return jsonResponse({
+          provider: activeProvider,
+          feature: featureSelect.value,
+          model: 'flux-2',
+          models: ['flux-2'],
+          referenceImages: { supported: true, max: 3 },
+          params: [{ key: 'seed', type: 'number', label: 'Seed' }],
+        });
+      }
+      if (u === '/api/videos/generate') {
+        return jsonResponse({
+          status: 'SUCCESS',
+          jobId: 'vid-sync-1',
+          temporaryUrl: 'https://storage.1min.ai/video.mp4',
+        });
+      }
+      if (u.includes('/api/assets/proxy')) {
+        return new Promise((resolve) => {
+          resolveSaveBlob = () =>
+            resolve(new Response('data', { status: 200, headers: { 'content-type': 'image/png' } }));
+        });
+      }
+      return jsonResponse({});
+    });
+
+    try {
+      const { createImageManager } = await import('../public/js/image.js');
+      const imageDom = createImageDom();
+      imageDom.imageModel.value = 'flux-2';
+      imageDom.imagePrompt.value = 'test prompt';
+      const mgr = createImageManager(imageDom);
+
+      // 1. Successful load sets reference UI & param controls
+      await mgr.refreshCapabilities({ force: true });
+      expect(grid.children).toHaveLength(1);
+      expect(refSection.classList.contains('u-hidden')).toBe(false);
+      expect(featureSelect.dataset.supportedModels).toBe('["flux-2"]');
+
+      // 2. Subsequent failure clears stale _capabilities, #modelParamsGrid, dataset, and reference UI
+      capMode = 'fail';
+      await mgr.refreshCapabilities({ force: true });
+      expect(grid.children).toHaveLength(0);
+      expect(featureSelect.dataset.supportedModels).toBeUndefined();
+      expect(featureSelect.dataset.supportedFeature).toBeUndefined();
+      expect(mgr.collectModelParams()).toEqual({});
+
+      // 3. provider-changed triggers exactly 1 capability fetch (not 3 duplicate calls)
+      capMode = 'ok';
+      capFetchCalls = 0;
+      activeProvider = '1forall';
+      imageDom.editorImageUrl.value = 'https://example.com/edit.png';
+      global.window.dispatchEvent({ type: 'provider-changed' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(capFetchCalls).toBe(1);
+
+      // 4. Synchronous video result with temporaryUrl does not enter polling
+      await mgr.generateVideo();
+      expect(global.fetch.mock.calls.some(([u]) => String(u).includes('/api/jobs/'))).toBe(false);
+
+      // 5. Save button disables during async save to block duplicate clicks
+      mgr.renderImages({ images: ['https://asset.1min.ai/pic.png'] });
+      const saveBtn = imageDom.imageGallery.querySelectorAll('.image-card-action-btn')[0];
+      expect(saveBtn).toBeDefined();
+      saveBtn.click();
+      expect(saveBtn.disabled).toBe(true);
+      saveBtn.click();
+      const proxyCalls = global.fetch.mock.calls.filter(([u]) => String(u).includes('/api/assets/proxy'));
+      expect(proxyCalls).toHaveLength(1);
+      resolveSaveBlob?.();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(saveBtn.disabled).toBe(false);
+    } finally {
+      restoreDom();
+      global.fetch = prevFetch;
+      global.DOMParser = prevDOMParser;
+    }
+  });
+
+  test('model-picker closes open dropdown on provider-changed and agent-core stops cleanly on early abort', async () => {
+    const doc = installDom();
+    const prevFetch = global.fetch;
+
+    const byId = new Map();
+    const reg = (tag, id, cls = '') => {
+      const el = makeElement(tag, id);
+      el.className = cls;
+      byId.set(id, el);
+      return el;
+    };
+    const pickerBtn = reg('button', 'chatModelBtn', 'model-picker-btn');
+    pickerBtn.dataset = { modelType: 'chat', targetInput: 'chatModel' };
+    reg('input', 'chatModel');
+    reg('span', 'chatModelLabel');
+    reg('div', 'modelPickerDropdown', 'u-hidden');
+    reg('input', 'modelPickerSearch');
+    reg('div', 'modelPickerList');
+    reg('div', 'modelPickerEmpty');
+    const allTab = reg('button', '', 'picker-tab active');
+    allTab.dataset = { tag: 'all' };
+
+    let activeProvider = '1min';
+    global.localStorage = {
+      getItem: (k) => (k === 'monaco_client_active_provider' ? activeProvider : null),
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    const winListeners = new Map();
+    global.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener: (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, []);
+        winListeners.get(t).push(fn);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: (e) => {
+        for (const fn of winListeners.get(e.type) || []) fn(e);
+      },
+      matchMedia: () => ({ matches: false }),
+    };
+    doc.getElementById = (id) => byId.get(id) || null;
+    doc.querySelectorAll = (sel) => {
+      if (sel === '.model-picker-btn') return [pickerBtn];
+      if (sel === '#modelPickerTabs .picker-tab' || sel === '.picker-tab') return [allTab];
+      return [];
+    };
+
+    try {
+      const { initModelPickers, isModelPickerOpen, closeModelPicker } =
+        await import('../public/js/model-picker.js');
+      initModelPickers();
+      pickerBtn.dispatchEvent({ type: 'click', stopPropagation: () => {}, preventDefault: () => {} });
+      expect(isModelPickerOpen()).toBe(true);
+
+      activeProvider = '1forall';
+      global.window.dispatchEvent({ type: 'provider-changed', detail: { provider: '1forall' } });
+      expect(isModelPickerOpen()).toBe(false);
+      closeModelPicker();
+
+      // agent-core must exit before calling /project-info or /api/agent/chat when /api/agent/config is aborted
+      const { createAgentRuntime } = await import('../public/js/agent-core.js');
+      const state = {
+        agent: { active: true, sessionId: null, history: [], abortController: null },
+        editor: {},
+      };
+      const called = [];
+      const agent = createAgentRuntime({
+        dom: {
+          explorerPath: { value: '/ws' },
+          codeModel: { value: 'gpt-4o' },
+          startAgentBtn: makeElement('button'),
+          sendAgentFeedbackBtn: makeElement('button'),
+          stopAgentBtn: makeElement('button'),
+          resetAgentBtn: makeElement('button'),
+          agentInstruction: makeElement('textarea'),
+          agentStatus: makeElement('span'),
+        },
+        state,
+        api: async (url) => {
+          called.push(url);
+          if (url === '/api/agent/sessions') return { session: { id: 's-early-abort' } };
+          if (url === '/api/agent/config') {
+            state.agent.abortController.abort();
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            throw err;
+          }
+          return {};
+        },
+        t: (k) => k,
+        parseXMLTags: () => ({}),
+        setAgentStatus: () => {},
+        addAgentTimelineStep: () => {},
+        addAgentApprovalStep: () => {},
+      });
+      await agent.runAgentLoop('stop early');
+      expect(called).toEqual(['/api/agent/sessions', '/api/agent/config']);
+    } finally {
+      restoreDom();
+      global.fetch = prevFetch;
     }
   });
 });

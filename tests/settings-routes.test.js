@@ -208,4 +208,58 @@ describe('Settings API routes (/api/settings)', () => {
     const postRes = await postPromise;
     expect(postRes.status).toBe(409);
   });
+
+  test('POST /api/settings/keys returns 409 and skips fetchModels if superseded while persisting key', async () => {
+    const fsp = await import('fs/promises');
+    const fetchSpy = jest.fn(
+      async () => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    globalThis.fetch = fetchSpy;
+
+    let pauseRename = true;
+    let notifyRenameEntered;
+    let releaseRename;
+    const renameEntered = new Promise((r) => {
+      notifyRenameEntered = r;
+    });
+    const origRename = fsp.default.rename;
+    const renameSpy = jest.spyOn(fsp.default, 'rename').mockImplementation(async (...args) => {
+      if (pauseRename) {
+        pauseRename = false;
+        notifyRenameEntered();
+        await new Promise((r) => {
+          releaseRename = r;
+        });
+      }
+      return origRename.apply(fsp.default, args);
+    });
+
+    try {
+      const postPromise = request(app)
+        .post('/api/settings/keys')
+        .send({
+          provider: '1forall',
+          apiKey: 'sk_live_raced_persist_1234',
+          verify: false,
+        })
+        .then((r) => r);
+
+      await renameEntered;
+      const delPromise = request(app)
+        .delete('/api/settings/keys/1forall')
+        .then((r) => r);
+      await new Promise((r) => setTimeout(r, 10));
+
+      releaseRename();
+      const [postRes, delRes] = await Promise.all([postPromise, delPromise]);
+      expect(postRes.status).toBe(409);
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.provider.configured).toBe(false);
+      // Stale POST must not fire background model refresh after deletion superseded it
+      await new Promise((r) => setTimeout(r, 20));
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });
