@@ -192,6 +192,26 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
 }
 
 /**
+ * Strict UTF-8 validity check for whole buffers that are about to be decoded
+ * as text. The 8KB head probe in `detectBinaryContent` cannot see binary or
+ * Latin-1 tails; decoding those lossily would mangle bytes, and a later save
+ * would permanently overwrite the tail with U+FFFD replacement characters.
+ * Callers that already hold a size-bounded buffer must pass this check
+ * before serving/editing the content as text.
+ * @param {Buffer} buffer
+ * @returns {boolean}
+ */
+export function isValidUtf8(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return buffer?.length === 0;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Heuristic content-based binary detection for `/api/fs/read`. Unlike the
  * extension-based BINARY_EXTENSIONS list, this catches files renamed to a
  * text-like extension (.txt, .md, .json) but containing actual binary data.
@@ -219,6 +239,7 @@ export function detectBinaryContent(buffer) {
         const boxSize = buffer.readUInt32BE(0);
         return boxSize === 0 || boxSize === 1 || (boxSize >= 8 && boxSize <= 1024);
       })()) || // MP4/MOV family
+    headHex.startsWith('1A45DFA3') || // EBML (WebM/Matroska)
     headHex.startsWith('494433') || // MP3 ID3
     headHex.startsWith('FFFB') ||
     headHex.startsWith('FFF3') || // MP3 frame sync variants

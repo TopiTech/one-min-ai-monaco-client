@@ -6,6 +6,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { extractText } from '../utils/api-client.js';
+import { HttpError } from '../utils/errors.js';
 import { parseWebSearchParams, stripSearchArtifacts } from '../utils/web-search.js';
 import logger from '../utils/logger.js';
 import { serverConfig } from '../config/server.js';
@@ -92,7 +93,7 @@ router.post('/chat', async (req, res, next) => {
     const result = agentChatSchema.safeParse(req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(new HttpError(400, errorMsg, 'INVALID_REQUEST'));
     }
 
     const data = result.data;

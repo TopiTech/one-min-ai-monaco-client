@@ -93,10 +93,22 @@ export const UPLOAD_TMP_DIR = resolveUploadTmpDir();
 
 export const upload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, UPLOAD_TMP_DIR),
-    filename: (_req, file, cb) => {
+    // Recreate the directory if it was deleted after startup (external
+    // cleanup, tmp rotation): Multer will not recreate a missing destination.
+    destination: (_req, _file, cb) => {
+      try {
+        fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true, mode: 0o700 });
+      } catch {
+        // Fall through: Multer surfaces the real filesystem error if the
+        // directory still cannot be used.
+      }
+      cb(null, UPLOAD_TMP_DIR);
+    },
+    filename: (_req, _file, cb) => {
+      // No client-controlled component (fieldname) in the stored name:
+      // timestamp + random bytes is sufficient uniqueness in the private dir.
       const suffix = crypto.randomBytes(8).toString('hex');
-      cb(null, `${Date.now()}-${suffix}-${file.fieldname}`);
+      cb(null, `${Date.now()}-${suffix}`);
     },
   }),
   defParamCharset: 'utf8',

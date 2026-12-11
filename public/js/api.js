@@ -3,8 +3,20 @@ import { t } from './i18n.js';
 const statusEl = document.getElementById('status');
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
+// Keep data-i18n in sync with the displayed status text so a language switch
+// re-translates the CURRENT status instead of resetting it to the static
+// "ready" label (or vice versa). Dynamic texts without a matching key drop
+// the attribute so applyTranslations leaves them untouched.
+const STATUS_I18N_KEYS = ['status_ready', 'status_communicating', 'status_done', 'status_error'];
+
 function setStatus(text, cls = '') {
   if (statusEl) {
+    const matchedKey = STATUS_I18N_KEYS.find((key) => t(key) === text);
+    if (matchedKey) {
+      statusEl.setAttribute?.('data-i18n', matchedKey);
+    } else {
+      statusEl.removeAttribute?.('data-i18n');
+    }
     statusEl.textContent = text;
     statusEl.className = `status ${cls}`;
   }

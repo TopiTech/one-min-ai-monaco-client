@@ -94,7 +94,9 @@ router.post('/keys', async (req, res, next) => {
   try {
     const parsed = saveKeySchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, parsed.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const { provider, apiKey, verify } = parsed.data;
     const normalizedKey = validateApiKeyInput(apiKey);
@@ -122,9 +124,9 @@ router.post('/keys', async (req, res, next) => {
 
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
     if (providerMutationGen.get(provider) !== genAtStart) {
-      return res.status(409).json({
-        error: 'API key change was superseded by a newer update or deletion.',
-      });
+      return next(
+        new HttpError(409, 'API key change was superseded by a newer update or deletion.', 'CONFLICT'),
+      );
     }
 
     const status = await setApiKey(provider, normalizedKey);
@@ -132,9 +134,9 @@ router.post('/keys', async (req, res, next) => {
 
     if (providerMutationGen.get(provider) !== genAtStart) {
       if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
-        return res.status(409).json({
-          error: 'API key change was superseded by a newer update or deletion.',
-        });
+        return next(
+          new HttpError(409, 'API key change was superseded by a newer update or deletion.', 'CONFLICT'),
+        );
       }
       return;
     }
@@ -164,7 +166,7 @@ router.delete('/keys/:provider', async (req, res, next) => {
   try {
     const provider = req.params.provider;
     if (provider !== '1min' && provider !== '1forall') {
-      return res.status(400).json({ error: 'provider must be "1min" or "1forall"' });
+      return next(new HttpError(400, 'provider must be "1min" or "1forall"', 'INVALID_REQUEST'));
     }
     bumpProviderMutationGen(provider);
     const status = await deleteApiKey(provider);

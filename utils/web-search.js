@@ -98,22 +98,41 @@ export function buildCodePayload({ prompt, model, webSearch, parsedNumOfSite, pa
  */
 export function cleanOutsideStructuralTags(text, cleanFn) {
   if (typeof text !== 'string' || typeof cleanFn !== 'function') return text;
-  const pattern = /<(call_tool|tool_call|finish|artifact)\b[\s\S]*?<\/\1>/g;
-  const matches = [...text.matchAll(pattern)];
-  if (matches.length === 0) {
+  // Monotonic linear scan for structural regions: the cursor only moves
+  // forward, so unclosed opening tags cannot cause quadratic rescanning
+  // (the previous lazy-regex matchAll rescanned to end-of-string per tag).
+  // An opening tag without a matching close protects the remainder.
+  const regions = [];
+  const openRe = /<(call_tool|tool_call|finish|artifact)\b[^>]*>/g;
+  let scanCursor = 0;
+  let openMatch;
+  while ((openMatch = openRe.exec(text)) !== null) {
+    if (openMatch.index < scanCursor) continue;
+    const closeTag = `</${openMatch[1]}>`;
+    const closeIdx = text.indexOf(closeTag, openRe.lastIndex);
+    if (closeIdx === -1) {
+      regions.push({ start: openMatch.index, end: text.length });
+      break;
+    }
+    const regionEnd = closeIdx + closeTag.length;
+    regions.push({ start: openMatch.index, end: regionEnd });
+    scanCursor = regionEnd;
+    openRe.lastIndex = regionEnd;
+  }
+  if (regions.length === 0) {
     return cleanFn(text, { isFirst: true, isLast: true, followedByStructuralTag: false });
   }
   let out = '';
   let cursor = 0;
-  for (let i = 0; i < matches.length; i++) {
-    const m = matches[i];
-    out += cleanFn(text.slice(cursor, m.index), {
+  for (let i = 0; i < regions.length; i++) {
+    const region = regions[i];
+    out += cleanFn(text.slice(cursor, region.start), {
       isFirst: i === 0,
       isLast: false,
       followedByStructuralTag: true,
     });
-    out += m[0]; // structural tag content is preserved verbatim
-    cursor = m.index + m[0].length;
+    out += text.slice(region.start, region.end); // structural content verbatim
+    cursor = region.end;
   }
   out += cleanFn(text.slice(cursor), {
     isFirst: false,
@@ -148,8 +167,10 @@ function stripCrawlStatusLines(cleaned) {
 export function stripSearchArtifacts(text) {
   if (typeof text !== 'string') return '';
 
+  // Anchored to the segment start (modulo whitespace): an unanchored test
+  // deleted legitimate leading prose that merely mentioned "Search results:".
   const preambleRegex =
-    /(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i;
+    /^\s*(?:(?:Web\s+)?Search\s+results?(?:\s+for[^\n]*)?|Searching\s+the\s+web[^\n]*|Grounding\s+results?):?\s*\n+/i;
 
   const cleanSegment = (segment, { isFirst = true, isLast = true, followedByStructuralTag = false } = {}) => {
     let cleaned = segment;

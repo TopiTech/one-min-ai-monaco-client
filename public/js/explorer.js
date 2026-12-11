@@ -37,10 +37,12 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
 
   function debounce(fn, delay) {
     let timer;
-    return function (...args) {
+    const debounced = function (...args) {
       clearTimeout(timer);
       timer = setTimeout(() => fn.apply(this, args), delay);
     };
+    debounced.cancel = () => clearTimeout(timer);
+    return debounced;
   }
 
   // ─── Context menu ─────────────────────────────────────────
@@ -99,6 +101,9 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
     });
 
     clearBtn?.addEventListener('click', () => {
+      // Cancel any pending debounced filter first: otherwise it fires ~200ms
+      // later with the pre-clear query and re-filters an empty search box.
+      debouncedFilter.cancel();
       searchInput.value = '';
       clearBtn.classList.add('u-hidden');
       _applyFilter('');

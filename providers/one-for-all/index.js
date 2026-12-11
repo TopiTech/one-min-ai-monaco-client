@@ -11,7 +11,6 @@ import {
   buildOneForAllTitle,
   downloadImageForUpload,
   ensureOneForAllFileReference,
-  hasOneForAllCanonicalParamSupport,
   normalizeOneForAllOutputs,
   ONE_FOR_ALL_SYNC_MAX_IMAGES,
   parseOptionalFiniteNumber,
@@ -152,6 +151,17 @@ function assertOpenAiChatPayload(payload, fallbackStatus = 502) {
       fallbackStatus,
       extractOpenAiErrorDetail(payload, fallbackStatus),
       'UPSTREAM_API_ERROR',
+      payload,
+    );
+  }
+  // A 200 without a choices array (and without an error detail above) is a
+  // malformed completion, not a SUCCESS with empty text — surface it as a
+  // 502 instead of fabricating an answer.
+  if (!Array.isArray(payload?.choices)) {
+    throw new HttpError(
+      502,
+      '1forall.ai returned a malformed chat completion response',
+      'UPSTREAM_INVALID_RESPONSE',
       payload,
     );
   }
@@ -567,7 +577,9 @@ export const oneForAllProvider = {
    */
   async codeComplete({ prompt, messages, model, task = 'inline', maxTokens, signal, timeout }) {
     const selectedModel = model || serverConfig.defaultCodeModel1ForAll;
-    const res = await this.chat({
+    // Explicit provider reference (not `this`): destructured extraction of
+    // codeComplete must not crash with an undefined receiver.
+    const res = await oneForAllProvider.chat({
       prompt,
       messages,
       model: selectedModel,
@@ -638,11 +650,16 @@ export const oneForAllProvider = {
     const hasExtraParams = Object.entries(resolvedExtra || {}).some(
       ([, v]) => v !== undefined && v !== null && v !== '',
     );
+    // Presence of any non-sync canonical param routes natively (where the
+    // builder rejects genuinely unsupported ones with a documented 400,
+    // matching the 1min provider). Gating on descriptor support here sent
+    // such requests to the sync endpoint, which silently discarded them.
     const hasNonSyncParams = Object.keys(effectiveParams).some(
       (k) =>
         NON_SYNC_CANONICAL_KEYS.has(k) &&
         effectiveParams[k] !== undefined &&
-        (k === 'speed' || hasOneForAllCanonicalParamSupport(entry, k)),
+        effectiveParams[k] !== null &&
+        effectiveParams[k] !== '',
     );
     // The OpenAI-compatible endpoint only accepts model/prompt/n/size, so requests
     // carrying references, extra fields, or non-sync canonical params use the native
@@ -804,6 +821,9 @@ export const oneForAllProvider = {
     model,
     imageUrl,
     aspect_ratio = '16:9',
+    duration,
+    resolution,
+    audio,
     speed,
     negativePrompt,
     additionalFields,
@@ -826,7 +846,13 @@ export const oneForAllProvider = {
       }
     }
 
+    // Canonical duration/resolution/audio are forwarded as additional_fields
+    // (explicit additionalFields win on conflict) instead of being silently
+    // discarded while the caller believes they were applied.
     const combinedAdditionalFields = {
+      ...(duration !== undefined ? { duration } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(audio !== undefined ? { audio } : {}),
       ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
       ...(additionalFields || {}),
     };

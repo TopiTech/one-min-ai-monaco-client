@@ -1,4 +1,5 @@
 import express from 'express';
+import { HttpError } from '../../utils/errors.js';
 import { getProvider } from '../../providers/index.js';
 import { bindRequestAbortSignal, handleAbortedOrNext } from './utils.js';
 
@@ -12,13 +13,13 @@ router.get('/:provider/:kind/:jobId', async (req, res, next) => {
   try {
     const { provider: providerId, kind, jobId } = req.params;
     if (providerId !== '1min' && providerId !== '1forall') {
-      return res.status(400).json({ error: 'provider must be "1min" or "1forall"' });
+      return next(new HttpError(400, 'provider must be "1min" or "1forall"', 'INVALID_REQUEST'));
     }
     if (!ALLOWED_KINDS.has(kind)) {
-      return res.status(400).json({ error: 'kind must be image, video, or llm' });
+      return next(new HttpError(400, 'kind must be image, video, or llm', 'INVALID_REQUEST'));
     }
     if (!JOB_ID_PATTERN.test(jobId)) {
-      return res.status(400).json({ error: 'Invalid jobId format' });
+      return next(new HttpError(400, 'Invalid jobId format', 'INVALID_REQUEST'));
     }
 
     const provider = getProvider(providerId);

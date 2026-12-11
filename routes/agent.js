@@ -5,7 +5,7 @@ import { StringDecoder } from 'string_decoder';
 import { executeCommand, checkCommandSafety, killProcessTree } from '../services/command-runner.js';
 import { getSafeEnv } from '../utils/env-guard.js';
 import { getActiveSecretValues } from '../services/key-store.js';
-import { detectBinaryContent } from '../utils/mime-guard.js';
+import { detectBinaryContent, isValidUtf8 } from '../utils/mime-guard.js';
 import {
   validatePath,
   revalidateRealPath,
@@ -32,7 +32,13 @@ import {
 } from '../utils/fs-utils.js';
 import { countTokensMultiple } from '../utils/tokenizer.js';
 import { validateCodeSyntaxAsync, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
-import { BadRequestError, ForbiddenError, NotFoundError, shouldExposeErrorText } from '../utils/errors.js';
+import {
+  BadRequestError,
+  ForbiddenError,
+  HttpError,
+  NotFoundError,
+  shouldExposeErrorText,
+} from '../utils/errors.js';
 import { redactSecrets, sanitizeLogText } from '../utils/sanitize.js';
 import { bindRequestAbortSignal, optionalNumberInput } from './ai/utils.js';
 
@@ -87,17 +93,20 @@ const fileReadSchema = z
 
 const fileWriteSchema = z.object({
   path: z.string({ message: 'path is required' }).min(1, 'path is required').max(4096, 'path is too long'),
-  content: z
-    .string()
-    .max(2 * 1024 * 1024, 'content exceeds 2MB')
-    .optional(),
+  // Required (empty string stays valid for intentional truncation): an
+  // omitted content field used to fall through to `content || ''` and
+  // silently truncate the target file to 0 bytes with a 200 response.
+  content: z.string({ message: 'content is required' }).max(2 * 1024 * 1024, 'content exceeds 2MB'),
 });
 
 const searchSchema = z.object({
   query: z
     .string({ message: 'query is required' })
     .min(1, 'query is required')
-    .max(4096, 'query is too long'),
+    .max(4096, 'query is too long')
+    // A NUL byte makes spawn() throw synchronously (ERR_INVALID_ARG_VALUE);
+    // reject at the boundary with 400 instead of surfacing a 500.
+    .refine((val) => !val.includes('\0'), 'query must not contain null bytes'),
   dir: z.string().max(4096, 'dir is too long').optional(),
   maxResults: optionalNumberInput(z.number().int().positive().max(100).optional().default(20)),
 });
@@ -110,7 +119,18 @@ const fileDiffSchema = z.object({
 });
 
 const findFilesSchema = z.object({
-  pattern: z.string().max(1024, 'pattern is too long').optional().default('*'),
+  pattern: z
+    .string()
+    .max(1024, 'pattern is too long')
+    // The NFA glob compiler supports *, **, and ? only. Brace alternation
+    // and character classes would otherwise match literally and return a
+    // misleading count:0 — reject them so the caller can reformulate.
+    .refine(
+      (val) => !/[{}[\]]/.test(val),
+      'pattern contains unsupported glob constructs ({}, []); use *, **, and ? only',
+    )
+    .optional()
+    .default('*'),
   dir: z.string().max(4096, 'dir is too long').optional(),
   maxResults: optionalNumberInput(z.number().int().positive().max(200).optional().default(50)),
 });
@@ -145,11 +165,10 @@ function resolveAgentPath(targetPath, sessionCwd = process.cwd()) {
   return path.isAbsolute(targetPath) ? targetPath : path.join(sessionCwd, targetPath);
 }
 
-function getSession(req, res) {
+function getSession(req) {
   const session = sessions.get(req.params.id);
   if (!session) {
-    res.status(404).json({ error: 'Session not found' });
-    return null;
+    throw new NotFoundError('Session not found');
   }
   session.lastAccessedAt = Date.now();
   return session;
@@ -415,9 +434,13 @@ function serializeRedactedRecord(rawRecord) {
   );
 }
 
+// Pending commands persist UNREDACTED: the file is 0600 inside the protected
+// data directory, and the stored command string is the exact payload /approve
+// executes after a restart. Redacting secrets here (as the sessions writer
+// does for display history) would silently alter the approved command.
 const pendingWriter = createDebouncedFileWriter(
   PENDING_COMMANDS_FILE,
-  () => serializeRedactedRecord(Object.fromEntries(pendingCommands)),
+  () => JSON.stringify(Object.fromEntries(pendingCommands), null, 2),
   { label: 'pending commands' },
 );
 
@@ -703,7 +726,9 @@ router.post('/sessions', async (req, res, next) => {
   try {
     const result = sessionCreateSchema.safeParse(req.body === undefined ? {} : req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { id, cwd, task } = result.data;
     const sessionId = id || crypto.randomUUID();
 
@@ -789,7 +814,7 @@ router.post('/sessions', async (req, res, next) => {
  * Get session info.
  */
 router.get('/sessions/:id', (req, res) => {
-  const session = getSession(req, res);
+  const session = getSession(req);
   if (!session) return;
   res.json({ session });
 });
@@ -821,7 +846,9 @@ router.post('/tokenize', (req, res, next) => {
     const rawBody = req.body === undefined ? {} : req.body;
     const parsed = tokenizeSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, parsed.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const texts = parsed.data.texts !== undefined ? parsed.data.texts : [parsed.data.text ?? ''];
     const totalChars = texts.reduce((sum, item) => sum + item.length, 0);
@@ -887,23 +914,29 @@ function initAgentSseStream(res) {
 router.post('/sessions/:id/commands', async (req, res, next) => {
   const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     // Check if command execution is enabled
     if (!serverConfig.enableCommandExecution) {
-      return res.status(403).json({
-        error: 'Command execution is disabled. Set ENABLE_COMMAND_EXECUTION=true to enable.',
-      });
+      return next(
+        new HttpError(
+          403,
+          'Command execution is disabled. Set ENABLE_COMMAND_EXECUTION=true to enable.',
+          'FORBIDDEN',
+        ),
+      );
     }
 
     if (session.status === 'running') {
-      return res.status(409).json({ error: 'A command is already running in this session.' });
+      return next(new HttpError(409, 'A command is already running in this session.', 'CONFLICT'));
     }
 
     const resultBody = commandExecuteSchema.safeParse(req.body);
     if (!resultBody.success)
-      return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultBody.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { command, cwd, timeoutMs } = resultBody.data;
 
     const isStream = req.query.stream === 'true';
@@ -915,16 +948,20 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       // executing from a symlink or non-existent/non-directory cwd.
       workingDir = await resolveValidatedAgentDirectory(validatePath(workingDir));
     } catch (err) {
-      return res.status(err.status || 403).json({ error: `Invalid working directory: ${err.message}` });
+      return next(
+        new HttpError(
+          err.status || 403,
+          `Invalid working directory: ${err.message}`,
+          err.code || 'FORBIDDEN',
+        ),
+      );
     }
 
     // Safety check
     const safety = checkCommandSafety(command);
     if (!safety.safe) {
-      return res.status(400).json({
-        error: `Command blocked: ${safety.reason}`,
-        safety,
-      });
+      const blockMsg = `Command blocked: ${safety.reason}`;
+      return next(new HttpError(400, blockMsg, 'COMMAND_BLOCKED', { message: blockMsg, safety }));
     }
 
     // Security: Do not trust the client's requireApproval flag.
@@ -940,6 +977,9 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
         }
         if (session.status === 'running') {
           return { errorStatus: 409, error: 'A command is already running in this session.' };
+        }
+        if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) {
+          return { aborted: true };
         }
         // Enforce size cap to prevent unbounded memory growth from
         // a runaway LLM loop generating thousands of pending commands.
@@ -958,6 +998,9 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
         return { errorStatus: null, approvalToken };
       });
 
+      if (approvalOutcome.aborted) {
+        return;
+      }
       if (approvalOutcome.errorStatus) {
         return res.status(approvalOutcome.errorStatus).json({ error: approvalOutcome.error });
       }
@@ -986,10 +1029,10 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
       return;
     }
     if (beginOutcome.state === 'missing') {
-      return res.status(404).json({ error: 'Session not found' });
+      return next(new HttpError(404, 'Session not found', 'NOT_FOUND'));
     }
     if (beginOutcome.state !== 'ok') {
-      return res.status(409).json({ error: 'A command is already running in this session.' });
+      return next(new HttpError(409, 'A command is already running in this session.', 'CONFLICT'));
     }
     const { runningToken } = beginOutcome;
     logger.info(`Executing command (auto-approved or bypass-auth)`, {
@@ -1102,20 +1145,26 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
 router.post('/sessions/:id/approve', async (req, res, next) => {
   const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     // A pending approval may have survived a restart. Re-check the current
     // feature flag here so persisted tokens cannot bypass a disabled runner.
     if (!serverConfig.enableCommandExecution) {
-      return res.status(403).json({
-        error: 'Command execution is disabled. Set ENABLE_COMMAND_EXECUTION=true to enable.',
-      });
+      return next(
+        new HttpError(
+          403,
+          'Command execution is disabled. Set ENABLE_COMMAND_EXECUTION=true to enable.',
+          'FORBIDDEN',
+        ),
+      );
     }
 
     const resultBody = approveSchema.safeParse(req.body);
     if (!resultBody.success)
-      return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultBody.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { approvalToken, timeoutMs } = resultBody.data;
 
     const isStream = req.query.stream === 'true';
@@ -1186,7 +1235,15 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       return;
     }
     if (outcome.errorStatus) {
-      return res.status(outcome.errorStatus).json(outcome.body || { error: outcome.error });
+      const body = outcome.body || { error: outcome.error };
+      return next(
+        new HttpError(
+          outcome.errorStatus,
+          body.error,
+          body.safety ? 'COMMAND_BLOCKED' : outcome.errorStatus === 403 ? 'FORBIDDEN' : 'INVALID_REQUEST',
+          body.safety ? { message: body.error, safety: body.safety } : null,
+        ),
+      );
     }
     const { pending, validatedWorkingDir, runningToken } = outcome;
     savePendingCommands();
@@ -1302,12 +1359,14 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
  */
 router.get('/sessions/:id/files', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultQuery = fileReadSchema.safeParse(req.query);
     if (!resultQuery.success)
-      return res.status(400).json({ error: resultQuery.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultQuery.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: filePath, startLine, endLine } = resultQuery.data;
 
     const resolvedPath = validatePath(resolveAgentPath(filePath, session.cwd));
@@ -1317,12 +1376,19 @@ router.get('/sessions/:id/files', async (req, res, next) => {
 
     const stat = await fs.stat(realPath);
     if (!stat.isFile()) {
-      return res.status(400).json({ error: 'Specified path is not a regular file' });
+      return next(new HttpError(400, 'Specified path is not a regular file', 'INVALID_REQUEST'));
     }
-    if (stat.size > serverConfig.agentMaxReadSize) {
-      return res.status(413).json({
-        error: `File size (${stat.size} bytes) exceeds maximum read size (${serverConfig.agentMaxReadSize} bytes)`,
-      });
+    // Bounded slices stream and stop at endLine; only unbounded reads keep
+    // the whole-file cap (the agent prompt tells the LLM to range-read
+    // large files, which the cap previously defeated).
+    if (endLine === undefined && stat.size > serverConfig.agentMaxReadSize) {
+      return next(
+        new HttpError(
+          413,
+          `File size (${stat.size} bytes) exceeds maximum read size (${serverConfig.agentMaxReadSize} bytes)`,
+          'PAYLOAD_TOO_LARGE',
+        ),
+      );
     }
 
     let isBinary = false;
@@ -1334,7 +1400,7 @@ router.get('/sessions/:id/files', async (req, res, next) => {
     }
 
     if (isBinary) {
-      return res.status(400).json({ error: 'Cannot read binary files as text in the agent.' });
+      return next(new HttpError(400, 'Cannot read binary files as text in the agent.', 'INVALID_REQUEST'));
     }
 
     let finalContent;
@@ -1342,6 +1408,9 @@ router.get('/sessions/:id/files', async (req, res, next) => {
       finalContent = await readSpecificLines(realPath, startLine, endLine);
     } else {
       const buffer = await fs.readFile(realPath);
+      if (!isValidUtf8(buffer)) {
+        return next(new HttpError(400, 'Cannot read binary files as text in the agent.', 'INVALID_REQUEST'));
+      }
       finalContent = buffer.toString('utf-8');
     }
 
@@ -1358,13 +1427,16 @@ router.get('/sessions/:id/files', async (req, res, next) => {
  * Write file within session context.
  */
 router.post('/sessions/:id/files', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultBody = fileWriteSchema.safeParse(req.body);
     if (!resultBody.success)
-      return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultBody.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: filePath, content } = resultBody.data;
 
     const realPath = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
@@ -1377,9 +1449,16 @@ router.post('/sessions/:id/files', async (req, res, next) => {
       // TOCTOU mitigation: safely resolve real path and verify write protection
       const targetRealPath = await getSafeRealPath(resolvedPath);
 
+      // The request may have been queued behind the session lock after the
+      // client disconnected (user pressed stop); do not mutate the file for
+      // a caller that is no longer listening.
+      if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) {
+        return null;
+      }
+
       const dir = path.dirname(targetRealPath);
       await fs.mkdir(dir, { recursive: true });
-      await atomicWriteTextFile(targetRealPath, content || '');
+      await atomicWriteTextFile(targetRealPath, content);
 
       await addHistoryEntry(session, {
         type: 'write',
@@ -1389,12 +1468,15 @@ router.post('/sessions/:id/files', async (req, res, next) => {
       return targetRealPath;
     });
 
+    if (realPath === null) return;
     res.json({
       ok: true,
       path: realPath,
     });
   } catch (err) {
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -1469,12 +1551,21 @@ async function searchWithRg(dir, query, maxResults, signal) {
       dir,
     ];
 
-    const child = spawn('rg', args, {
-      env: getSafeEnv(),
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
+    // spawn() can throw synchronously for invalid argument values (e.g. a
+    // NUL byte that slipped past schema validation); resolve(null) keeps the
+    // route's intended 503 mapping instead of leaking a 500 through next().
+    let child;
+    try {
+      child = spawn('rg', args, {
+        env: getSafeEnv(),
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
     // Bound the search so a huge tree or slow filesystem cannot hold the
     // request open forever; matches command-runner's timeout policy and
     // keeps the process killable during shutdown.
@@ -1614,12 +1705,14 @@ async function resolveValidatedAgentDirectory(resolvedDir) {
 router.get('/sessions/:id/search', async (req, res, next) => {
   const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultQuery = searchSchema.safeParse(req.query);
     if (!resultQuery.success)
-      return res.status(400).json({ error: resultQuery.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultQuery.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { query, dir, maxResults } = resultQuery.data;
 
     const searchDir = dir || session.cwd;
@@ -1637,7 +1730,7 @@ router.get('/sessions/:id/search', async (req, res, next) => {
         // Ripgrep was available, so a process error/timeout is not equivalent
         // to "no matches". Falling back to a recursive JS scan here can turn
         // a bounded request into an unexpectedly expensive second scan.
-        return res.status(503).json({ error: 'Search process failed or timed out.' });
+        return next(new HttpError(503, 'Search process failed or timed out.', 'SERVICE_UNAVAILABLE'));
       }
     } else {
       results = [];
@@ -1646,7 +1739,7 @@ router.get('/sessions/:id/search', async (req, res, next) => {
       await searchInDirectory(realSearchDir, query, results, limit, 0, fallbackSignal);
       if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
       if (timeoutSignal.aborted || fallbackSignal.aborted) {
-        return res.status(503).json({ error: 'Search process failed or timed out.' });
+        return next(new HttpError(503, 'Search process failed or timed out.', 'SERVICE_UNAVAILABLE'));
       }
     }
 
@@ -1768,12 +1861,14 @@ async function searchInDirectory(
  */
 router.get('/sessions/:id/dir', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultQuery = directoryQuerySchema.safeParse(req.query);
     if (!resultQuery.success) {
-      return res.status(400).json({ error: resultQuery.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultQuery.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const dirPath = resultQuery.data.path || session.cwd;
     const resolvedPath = validatePath(resolveAgentPath(dirPath, session.cwd));
@@ -2011,12 +2106,14 @@ async function findFilesRecursively(
 router.get('/sessions/:id/find-files', async (req, res, next) => {
   const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultQuery = findFilesSchema.safeParse(req.query);
     if (!resultQuery.success) {
-      return res.status(400).json({ error: resultQuery.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultQuery.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const { pattern, dir, maxResults } = resultQuery.data;
     const searchDir = dir || session.cwd;
@@ -2038,7 +2135,7 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
     );
     if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     if (timeoutSignal.aborted) {
-      return res.status(503).json({ error: 'File search timed out.' });
+      return next(new HttpError(503, 'File search timed out.', 'SERVICE_UNAVAILABLE'));
     }
     res.json({
       dir: realDir,
@@ -2058,12 +2155,14 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
  */
 router.get('/sessions/:id/outline', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultQuery = outlineSchema.safeParse(req.query);
     if (!resultQuery.success) {
-      return res.status(400).json({ error: resultQuery.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultQuery.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const { path: filePath, language } = resultQuery.data;
     const resolvedPath = validatePath(resolveAgentPath(filePath, session.cwd));
@@ -2073,19 +2172,23 @@ router.get('/sessions/:id/outline', async (req, res, next) => {
 
     const stat = await fs.stat(realPath);
     if (!stat.isFile()) {
-      return res.status(400).json({ error: 'Specified path is not a file' });
+      return next(new HttpError(400, 'Specified path is not a file', 'INVALID_REQUEST'));
     }
     if (stat.size > serverConfig.agentMaxReadSize) {
-      return res.status(413).json({ error: 'File size exceeds maximum read size' });
+      return next(new HttpError(413, 'File size exceeds maximum read size', 'PAYLOAD_TOO_LARGE'));
     }
     if (stat.size > 0) {
       const head = await readHeadBytes(realPath, 8192);
       if (detectBinaryContent(head)) {
-        return res.status(400).json({ error: 'Cannot extract outline from binary files.' });
+        return next(new HttpError(400, 'Cannot extract outline from binary files.', 'INVALID_REQUEST'));
       }
     }
 
-    const content = await fs.readFile(realPath, 'utf-8');
+    const outlineBuffer = await fs.readFile(realPath);
+    if (!isValidUtf8(outlineBuffer)) {
+      return next(new HttpError(400, 'Cannot extract outline from binary files.', 'INVALID_REQUEST'));
+    }
+    const content = outlineBuffer.toString('utf-8');
     const ext = path.extname(realPath).replace('.', '');
     const lang = language || ext || 'javascript';
     const symbols = extractSymbols(content, lang);
@@ -2106,12 +2209,14 @@ router.get('/sessions/:id/outline', async (req, res, next) => {
  */
 router.post('/sessions/:id/validate', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultBody = validateSchema.safeParse(req.body);
     if (!resultBody.success) {
-      return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultBody.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const { code, language } = resultBody.data;
     const result = await validateCodeSyntaxAsync(code, language);
@@ -2126,7 +2231,7 @@ router.post('/sessions/:id/validate', async (req, res, next) => {
  */
 router.get('/sessions/:id/project-info', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const realCwd = await resolveValidatedAgentDirectory(validatePath(session.cwd));
@@ -2161,20 +2266,25 @@ export function parseSearchReplaceBlocks(diff) {
     const line = lines[i];
     const trimmed = line.trim();
 
+    // Markers must match exactly (after trimming): prefix matches let a
+    // content line such as `>>>>>>> REPLACE intermediate` (editing a
+    // diff-format fixture) close a block early and silently truncate the
+    // replacement. A content line that is exactly a marker remains
+    // inherently ambiguous and cannot be represented in this format.
     if (state === 'IDLE') {
-      if (/^<{7}\s*SEARCH\b/.test(trimmed)) {
+      if (trimmed === '<<<<<<< SEARCH') {
         state = 'SEARCH';
         currentSearch = [];
         currentReplace = [];
       }
     } else if (state === 'SEARCH') {
-      if (/^={7}\s*$/.test(trimmed)) {
+      if (trimmed === '=======') {
         state = 'REPLACE';
       } else {
         currentSearch.push(line);
       }
     } else if (state === 'REPLACE') {
-      if (/^>{7}\s*REPLACE\b/.test(trimmed)) {
+      if (trimmed === '>>>>>>> REPLACE') {
         if (currentSearch.length === 0) {
           return [];
         }
@@ -2204,13 +2314,16 @@ export function parseSearchReplaceBlocks(diff) {
  * Apply a SEARCH/REPLACE diff to a file within session context.
  */
 router.post('/sessions/:id/diff', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const resultBody = fileDiffSchema.safeParse(req.body);
     if (!resultBody.success) {
-      return res.status(400).json({ error: resultBody.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, resultBody.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
     const { path: filePath, diff, dryRun } = resultBody.data;
 
@@ -2257,7 +2370,11 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         }
       }
 
-      const content = await fs.readFile(realPath, 'utf-8');
+      const rawBuffer = await fs.readFile(realPath);
+      if (!isValidUtf8(rawBuffer)) {
+        return { status: 400, body: { error: 'Cannot apply text diff to binary files.' } };
+      }
+      const content = rawBuffer.toString('utf-8');
 
       // H-1: Use robust line-by-line block parser that supports deletions
       // (empty REPLACE block) and consecutive blocks without regex backtracking.
@@ -2273,10 +2390,50 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         };
       }
 
-      // Determine the original EOL format to preserve it
-      const hasCarriageReturn = content.includes('\r\n');
-      const eol = hasCarriageReturn ? '\r\n' : '\n';
-      let fileLines = content.split(/\r?\n/);
+      // Split into lines while remembering each line's original terminator.
+      // Untouched lines keep their exact ending; only inserted replacement
+      // lines use the dominant EOL. (Joining everything with one EOL chosen
+      // by `includes('\r\n')` used to rewrite mixed-EOL files wholesale.)
+      const fileLines = [];
+      const lineEndings = [];
+      {
+        let start = 0;
+        const eolRe = /\r\n|\n/g;
+        let m;
+        while ((m = eolRe.exec(content)) !== null) {
+          fileLines.push(content.slice(start, m.index));
+          lineEndings.push(m[0]);
+          start = m.index + m[0].length;
+        }
+        fileLines.push(content.slice(start));
+        lineEndings.push('');
+      }
+      const dominantEol =
+        lineEndings.filter((e) => e === '\r\n').length > lineEndings.filter((e) => e === '\n').length
+          ? '\r\n'
+          : '\n';
+
+      // Normalized/trimmed views are computed once for the whole diff: every
+      // block is matched against the same original lines, so recomputing
+      // them per block was pure O(blocks × file) waste.
+      const normFileLines = fileLines.map((l) => l.replace(/[ \t]+$/g, ''));
+      const cleanFileLines = fileLines.map((l) => l.trim());
+      // Global matching budget (line comparisons across all blocks/tiers).
+      // Without it, a huge file plus many failing blocks blocks the event
+      // loop synchronously for seconds while holding the session lock.
+      const MAX_MATCH_OPERATIONS = 5_000_000;
+      let matchOperations = 0;
+      const chargeScan = (searchLength) => {
+        matchOperations += Math.max(0, fileLines.length - searchLength + 1) * searchLength;
+        return matchOperations <= MAX_MATCH_OPERATIONS;
+      };
+      const budgetExceeded = {
+        status: 413,
+        body: {
+          error:
+            'ファイルが大きく、指定された SEARCH ブロックの照合量が上限を超えました。ブロックを分割するか、対象範囲を絞って再試行してください。',
+        },
+      };
 
       const processedBlocks = [];
 
@@ -2288,6 +2445,8 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         let matchedIndex = -1;
         let matchCount;
         const candidateMatches = [];
+
+        if (!chargeScan(searchLines.length)) return budgetExceeded;
 
         // 1. Try Exact Match (preserving exact indentation and trailing spaces)
         for (let i = 0; i <= fileLines.length - searchLines.length; i++) {
@@ -2305,7 +2464,7 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
 
         // 2. Try Normalized Match (ignore trailing spaces) if exact match fails
         if (candidateMatches.length === 0) {
-          const normFileLines = fileLines.map((l) => l.replace(/[ \t]+$/g, ''));
+          if (!chargeScan(searchLines.length)) return budgetExceeded;
           const normSearchLines = searchLines.map((l) => l.replace(/[ \t]+$/g, ''));
 
           for (let i = 0; i <= normFileLines.length - normSearchLines.length; i++) {
@@ -2324,7 +2483,7 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
 
         // 3. Try Indentation-Insensitive Match (ignore leading and trailing spaces) if normalized match fails
         if (candidateMatches.length === 0) {
-          const cleanFileLines = fileLines.map((l) => l.trim());
+          if (!chargeScan(searchLines.length)) return budgetExceeded;
           const cleanSearchLines = searchLines.map((l) => l.trim());
 
           for (let i = 0; i <= cleanFileLines.length - cleanSearchLines.length; i++) {
@@ -2341,33 +2500,12 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
           }
         }
 
-        // 4. Try Fuzzy Anchor Matching if searchLines has at least 3 lines
-        if (candidateMatches.length === 0 && searchLines.length >= 3) {
-          const firstIdx = searchLines.findIndex((l) => l.trim().length > 0);
-          const lastIdx =
-            searchLines.length - 1 - [...searchLines].reverse().findIndex((l) => l.trim().length > 0);
-          if (firstIdx !== -1 && lastIdx > firstIdx) {
-            const firstTrim = searchLines[firstIdx].trim();
-            const lastTrim = searchLines[lastIdx].trim();
-
-            for (let i = 0; i <= fileLines.length - searchLines.length; i++) {
-              if (
-                fileLines[i + firstIdx]?.trim() === firstTrim &&
-                fileLines[i + lastIdx]?.trim() === lastTrim
-              ) {
-                let matchingCount = 0;
-                for (let j = 0; j < searchLines.length; j++) {
-                  if (fileLines[i + j]?.trim() === searchLines[j]?.trim()) {
-                    matchingCount++;
-                  }
-                }
-                if (matchingCount / searchLines.length >= 0.75) {
-                  candidateMatches.push(i);
-                }
-              }
-            }
-          }
-        }
+        // NOTE: there is deliberately no fuzzy/approximate tier. A ≥75%
+        // trimmed-line match was previously applied as-is, silently
+        // discarding up to 25% of the actual file region (and risking a
+        // wrong-location edit on boilerplate). Near-misses are now reported
+        // through the hint path below (bestScore snippet + startLine) so the
+        // caller can retry with an exact block instead of applying a guess.
 
         // Disambiguation via startLine hint if multiple matches exist
         if (candidateMatches.length > 1 && resultBody.data.startLine) {
@@ -2386,7 +2524,6 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         // Check results
         if (matchCount === 0) {
           const cleanSearchLines = searchLines.map((l) => l.trim());
-          const cleanFileLines = fileLines.map((l) => l.trim());
           let bestIndex = -1;
           let bestScore = 0;
 
@@ -2441,6 +2578,12 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
             errorMsg += `\n\n【ヒント: ファイル内の最も近い該当箇所 (行 ${bestIndex + 1}〜${bestIndex + searchLines.length})】:\n${candidateSnippet}`;
           }
           errorMsg += `\n\n対象のコード:\n${block.search}`;
+          // Blocks are matched against the pre-edit file (atomic semantics):
+          // a block that searches for text produced by an earlier block in
+          // the same diff will never match. Say so instead of leaving the
+          // caller to debug a phantom mismatch.
+          errorMsg +=
+            '\n\nヒント: 複数のブロックは現在のファイル内容に対して照合されます。先行ブロックの置換結果に依存する編集は1つの大きなブロックにまとめるか、別々の呼び出しで適用してください。';
 
           return {
             status: 400,
@@ -2534,26 +2677,34 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
       }
 
       // Apply replacements in a linear pass without spreading pb.lines into splice()
-      // to avoid V8 call-stack limits on large diffs.
+      // to avoid V8 call-stack limits on large diffs. Untouched lines keep
+      // their original terminator; inserted lines use the dominant EOL.
       processedBlocks.sort((a, b) => a.matchedIndex - b.matchedIndex);
-      const newFileLines = [];
+      const parts = [];
       let cursor = 0;
       for (const pb of processedBlocks) {
         for (let idx = cursor; idx < pb.matchedIndex; idx++) {
-          newFileLines.push(fileLines[idx]);
+          parts.push(fileLines[idx] + lineEndings[idx]);
         }
         for (const repLine of pb.lines) {
-          newFileLines.push(repLine);
+          parts.push(repLine + dominantEol);
         }
         cursor = pb.matchedIndex + pb.length;
       }
       for (let idx = cursor; idx < fileLines.length; idx++) {
-        newFileLines.push(fileLines[idx]);
+        parts.push(fileLines[idx] + lineEndings[idx]);
       }
 
-      const newContent = newFileLines.join(eol);
+      let newContent = parts.join('');
+      const touchedEof = processedBlocks.some((pb) => pb.matchedIndex + pb.length === fileLines.length);
+      if (touchedEof && lineEndings[lineEndings.length - 1] === '' && newContent.endsWith(dominantEol)) {
+        newContent = newContent.slice(0, -dominantEol.length);
+      }
 
       if (!dryRun) {
+        if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) {
+          return { status: 499, body: { error: 'Client Closed Request' } };
+        }
         await atomicWriteTextFile(realPath, newContent);
 
         await addHistoryEntry(session, {
@@ -2578,9 +2729,13 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
       };
     });
 
-    res.status(responsePayload.status).json(responsePayload.body);
+    if (!res.writableEnded && !res.destroyed) {
+      res.status(responsePayload.status).json(responsePayload.body);
+    }
   } catch (err) {
     next(err);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -2633,7 +2788,7 @@ router.delete('/sessions/all', async (req, res, next) => {
  */
 router.delete('/sessions/:id', async (req, res, next) => {
   try {
-    const session = getSession(req, res);
+    const session = getSession(req);
     if (!session) return;
 
     const result = await sessionLock.acquire(getSessionLockKey(session.id), async () => {

@@ -152,7 +152,7 @@ async function handleAssetUpload(req, res, next) {
   };
   const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
-    if (!req.file) return res.status(400).json({ error: 'asset file is required' });
+    if (!req.file) return next(new HttpError(400, 'asset file is required', 'INVALID_REQUEST'));
 
     // S-1: with disk storage, validate the on-disk buffer to avoid
     // loading the whole file into memory again. The first 8KB are enough
@@ -166,9 +166,13 @@ async function handleAssetUpload(req, res, next) {
         mimetype: req.file.mimetype,
       });
       await cleanupTmpFile();
-      return res.status(415).json({
-        error: `Unsupported file type or signature mismatch: ${req.file.mimetype}`,
-      });
+      return next(
+        new HttpError(
+          415,
+          `Unsupported file type or signature mismatch: ${req.file.mimetype}`,
+          'UNSUPPORTED_MEDIA_TYPE',
+        ),
+      );
     }
 
     logger.info('Processing asset upload', {

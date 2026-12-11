@@ -436,10 +436,21 @@ export function createImageManager(dom, options = {}) {
       if (param.type === 'boolean') {
         control.checked = storedValue === true || storedValue === 'true';
       } else if (param.type === 'array') {
-        control.value = formatArrayParamValue(storedValue);
-      } else {
+        // Only primitive arrays / strings are legitimate stored values;
+        // corrupted objects must not become "[object Object]" entries.
+        if (
+          typeof storedValue === 'string' ||
+          (Array.isArray(storedValue) &&
+            storedValue.every(
+              (item) => item === null || ['string', 'number', 'boolean'].includes(typeof item),
+            ))
+        ) {
+          control.value = formatArrayParamValue(storedValue);
+        }
+      } else if (['string', 'number', 'boolean'].includes(typeof storedValue)) {
         control.value = String(storedValue);
       }
+      // Object/array stored values are ignored (descriptor default stays).
     }
 
     control.dataset.paramKey = param.key;
@@ -522,11 +533,31 @@ export function createImageManager(dom, options = {}) {
     }
   }
 
+  // Keep data-i18n in sync with the dynamic label so a language switch
+  // re-translates the CURRENT mode (video/edit) instead of the static
+  // "Generate Image" key baked into the HTML.
+  function setGenerateBtnText(key) {
+    const btnText = document.getElementById('generateImageBtnText');
+    if (!btnText) return;
+    btnText.dataset.i18n = key;
+    btnText.textContent = t(key);
+  }
+
   function syncReferenceUi(capabilities = _capabilities) {
     if (typeof document === 'undefined') return;
     const section = document.getElementById('referenceImagesSection');
     const hint = document.getElementById('referenceImageHint');
     if (!section) return;
+
+    if (!capabilities || typeof capabilities !== 'object') {
+      // Capabilities unknown (initial state or a failed/transient load via
+      // clearStaleCapabilities): never truncate attached reference images
+      // against an absent payload — their uploaded asset keys would be
+      // irreversibly lost. Only an explicit successful capabilities
+      // response may shrink the list.
+      renderReferenceImages();
+      return;
+    }
 
     _referenceSupport = referenceSupportOf(capabilities);
     if (_referenceImages.length > _referenceSupport.max) {
@@ -864,7 +895,6 @@ export function createImageManager(dom, options = {}) {
     const videoModelWrap = document.getElementById('videoModelPickerWrap');
     const imageParamsBox = document.getElementById('imageParamsSection');
     const videoParamsBox = document.getElementById('videoParams');
-    const btnText = document.getElementById('generateImageBtnText');
 
     tabImage?.classList.toggle('active', _mediaMode === 'image');
     tabImage?.setAttribute('aria-selected', String(_mediaMode === 'image'));
@@ -877,13 +907,11 @@ export function createImageManager(dom, options = {}) {
     videoParamsBox?.classList.toggle('u-hidden', _mediaMode !== 'video');
     syncImageFeatureVisibility();
 
-    if (btnText) {
-      if (_mediaMode === 'video') {
-        btnText.textContent = t('btn_generate_video');
-      } else {
-        const hasSource = Boolean(dom.editorImageUrl?.value?.trim());
-        btnText.textContent = hasSource ? t('img_edit_btn') : t('img_generate_btn');
-      }
+    if (_mediaMode === 'video') {
+      setGenerateBtnText('btn_generate_video');
+    } else {
+      const hasSource = Boolean(dom.editorImageUrl?.value?.trim());
+      setGenerateBtnText(hasSource ? 'img_edit_btn' : 'img_generate_btn');
     }
     syncReferenceUi(_capabilities);
     if (_mediaMode === 'image') {
@@ -1657,6 +1685,18 @@ export function createImageManager(dom, options = {}) {
     }
     if (_isGenerating) return;
 
+    // Flush any pending editor-image URL sync (250ms debounce in app.js)
+    // before capturing the model: generating within the debounce window
+    // previously used the pre-sync generator model for an edit request.
+    const pendingImageUrl = dom.editorImageUrl?.value?.trim() || '';
+    if (pendingImageUrl) {
+      const modelBeforeSync = dom.imageModel?.value || '';
+      updateEditorImagePreview(pendingImageUrl, { skipCapabilityRefresh: true });
+      if ((dom.imageModel?.value || '') !== modelBeforeSync) {
+        await loadCapabilities({ force: true });
+      }
+    }
+
     const imageUrl = dom.editorImageUrl?.value?.trim() || '';
     const prompt = dom.imagePrompt?.value?.trim() || '';
     const model = dom.imageModel?.value;
@@ -1860,7 +1900,6 @@ export function createImageManager(dom, options = {}) {
     const clearBtn = dom.clearImageBtn;
     const imgToImgParams = document.getElementById('imageToImageParams');
     const textToImgParams = document.getElementById('textToImageParams');
-    const btnText = document.getElementById('generateImageBtnText');
     const value = (imageUrl || input?.value || '').trim();
     const isFeatureMode = isGenericFeatureMode();
 
@@ -1872,9 +1911,7 @@ export function createImageManager(dom, options = {}) {
       if (clearBtn) clearBtn.classList.remove('is-shown');
       if (imgToImgParams) imgToImgParams.classList.remove('is-shown');
       if (!isFeatureMode && textToImgParams) textToImgParams.classList.remove('is-hidden');
-      if (btnText) {
-        btnText.textContent = _mediaMode === 'video' ? t('btn_generate_video') : t('img_generate_btn');
-      }
+      setGenerateBtnText(_mediaMode === 'video' ? 'btn_generate_video' : 'img_generate_btn');
 
       if (
         !isFeatureMode &&
@@ -1910,9 +1947,7 @@ export function createImageManager(dom, options = {}) {
     if (clearBtn) clearBtn.classList.add('is-shown');
     syncQuickEditControlsVisibility(_capabilities);
     if (!isFeatureMode && textToImgParams) textToImgParams.classList.add('is-hidden');
-    if (btnText) {
-      btnText.textContent = _mediaMode === 'video' ? t('btn_generate_video') : t('img_edit_btn');
-    }
+    setGenerateBtnText(_mediaMode === 'video' ? 'btn_generate_video' : 'img_edit_btn');
 
     const isEditorModel = modelObj && modelObj.tags && modelObj.tags.includes('editor');
     if (!isFeatureMode && !isEditorModel) {

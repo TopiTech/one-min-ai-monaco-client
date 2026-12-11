@@ -27,6 +27,10 @@ const PLACEHOLDER_PATTERNS = [
 let customKeysFilePath = null;
 /** @type {Record<string, string> | null} */
 let memoryKeysCache = null;
+// True after a transient read failure (EBUSY/EACCES/EMFILE...): the store is
+// indistinguishable from "empty" at the call site, so getApiKey must NOT fall
+// back to the environment key (which may be stale or a different account).
+let storedKeysUnavailable = false;
 /** @type {Set<string>} */
 const runtimeSecrets = new Set();
 
@@ -58,6 +62,7 @@ export function clearRuntimeSecrets() {
 export function setKeyStoreFilePath(filePath) {
   customKeysFilePath = filePath;
   memoryKeysCache = null;
+  storedKeysUnavailable = false;
 }
 
 /**
@@ -65,6 +70,7 @@ export function setKeyStoreFilePath(filePath) {
  */
 export function resetKeyStoreCache() {
   memoryKeysCache = null;
+  storedKeysUnavailable = false;
 }
 
 function getEffectiveFilePath() {
@@ -176,6 +182,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
     } catch (statErr) {
       if (statErr?.code === 'ENOENT') {
         memoryKeysCache = {};
+        storedKeysUnavailable = false;
         return memoryKeysCache;
       }
       throw statErr;
@@ -185,17 +192,32 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
     }
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      // Valid JSON with the wrong root shape (e.g. `[]`, `"oops"`): treat like
+      // corruption — preserve the bytes before any later save can overwrite
+      // them. If preservation fails, fall into the transient-error path
+      // (storedKeysUnavailable) instead of caching an authoritative empty.
+      const preservedAs = quarantineCorruptFileSync(filePath);
+      if (!preservedAs) {
+        throw new Error('Stored API keys file has an unexpected shape and could not be preserved');
+      }
+      memoryKeysCache = {};
+      storedKeysUnavailable = false;
+      logger.warn('Stored API keys file had an unexpected shape; preserved a copy and started empty', {
+        preservedAs,
+      });
+      return memoryKeysCache;
+    }
     /** @type {Record<string, string>} */
     const clean = Object.create(null);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      for (const provider of SUPPORTED_PROVIDERS) {
-        const val = parsed[provider];
-        if (typeof val === 'string' && !isPlaceholderKey(val)) {
-          clean[provider] = normalizeRawApiKey(val);
-        }
+    for (const provider of SUPPORTED_PROVIDERS) {
+      const val = parsed[provider];
+      if (typeof val === 'string' && !isPlaceholderKey(val)) {
+        clean[provider] = normalizeRawApiKey(val);
       }
     }
     memoryKeysCache = clean;
+    storedKeysUnavailable = false;
     return memoryKeysCache;
   } catch (err) {
     if (err instanceof SyntaxError) {
@@ -204,6 +226,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
       // unreadable bytes aside first so they can still be inspected/repaired.
       const preservedAs = quarantineCorruptFileSync(filePath);
       memoryKeysCache = {};
+      storedKeysUnavailable = false;
       logger.warn('Failed to read stored API keys file; starting with empty UI key store', {
         error: err.message,
         preservedAs,
@@ -212,6 +235,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
     }
     // Transient or permission I/O error (EBUSY, EACCES, EMFILE): keep memoryKeysCache
     // null so subsequent reads can recover, and refuse destructive writes when asked.
+    storedKeysUnavailable = true;
     logger.warn('Failed to read stored API keys file; keeping store cache uninitialized', {
       error: err.message,
       code: err.code,
@@ -274,6 +298,12 @@ function getEnvApiKey(providerId) {
  */
 export function getApiKey(providerId = '1min') {
   const stored = loadStoredKeysSync();
+  if (storedKeysUnavailable) {
+    // The stored-key file could not be read: reporting "not configured" (or
+    // worse, silently using the env key, which may belong to another
+    // account) would mislead callers. Subsequent calls retry the load.
+    return '';
+  }
   if (stored && Object.hasOwn(stored, providerId) && stored[providerId]) {
     return stored[providerId];
   }
@@ -287,6 +317,7 @@ export function getApiKey(providerId = '1min') {
  */
 export function getApiKeySource(providerId = '1min') {
   const stored = loadStoredKeysSync();
+  if (storedKeysUnavailable) return 'none';
   if (stored && Object.hasOwn(stored, providerId) && stored[providerId]) return 'ui';
   if (getEnvApiKey(providerId)) return 'env';
   return 'none';

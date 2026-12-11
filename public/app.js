@@ -35,8 +35,10 @@ import { createAgentTimeline } from './js/agent-timeline.js';
 const $ = (id) => document.getElementById(id);
 const IS_ANDROID = document.documentElement.dataset.platform === 'android';
 
-// Initialize i18n first
-await initI18n();
+// Initialize i18n first — but never let a stalled translation fetch gate the
+// whole workbench: race a short budget, then let initI18n finish and apply
+// translations in the background when it resolves.
+await Promise.race([initI18n().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1500))]);
 
 function getNavTitle(navBtn) {
   return navBtn?.querySelector?.('.nav-label-full')?.textContent?.trim() || navBtn?.textContent?.trim() || '';
@@ -270,8 +272,10 @@ function initConversationPersistence() {
       for (const { id, type } of convFields) {
         const el = document.getElementById(id);
         if (!el || data[id] === undefined) continue;
-        if (type === 'checkbox') el.checked = data[id];
-        else el.value = data[id];
+        // Only accept the types writeNow produces; a corrupted object value
+        // would otherwise land in the input as "[object Object]".
+        if (type === 'checkbox') el.checked = data[id] === true;
+        else if (typeof data[id] === 'string') el.value = data[id];
       }
     }
   } catch {
@@ -416,9 +420,29 @@ if (dom.attachImageBtn) {
   dom.attachImageBtn.onclick = () => dom.chatImageInput.click();
 }
 
+const MAX_CHAT_ATTACHMENTS = 10;
+// Mirrors the server asset-upload ceiling (MAX_FILE_SIZE default 25MB):
+// larger files would only fail at upload time after preview cost was paid.
+const MAX_CHAT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
 function appendFilesToChatAttachments(files) {
   if (!Array.isArray(files) || files.length === 0) return;
+  const seen = new Set(
+    state.chat.attachments.map((a) => `${a.file?.name}|${a.file?.size}|${a.file?.lastModified}`),
+  );
+  let skipped = 0;
   for (const file of files) {
+    const dedupeKey = `${file.name}|${file.size}|${file.lastModified}`;
+    if (seen.has(dedupeKey) || state.chat.attachments.length >= MAX_CHAT_ATTACHMENTS) {
+      skipped++;
+      continue;
+    }
+    if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+      toast.warning(t('chat_attachment_too_large', { file: file.name }));
+      skipped++;
+      continue;
+    }
+    seen.add(dedupeKey);
     const isImage = file.type?.startsWith?.('image/');
     const previewUrl = isImage ? URL.createObjectURL(file) : null;
     state.chat.attachments.push({
@@ -429,6 +453,9 @@ function appendFilesToChatAttachments(files) {
       uploading: false,
       type: isImage ? 'image' : 'file',
     });
+  }
+  if (skipped > 0) {
+    toast.warning(t('chat_attachments_limit', { max: MAX_CHAT_ATTACHMENTS, count: skipped }));
   }
   chatManager.updateAttachmentPreview();
 }
@@ -843,9 +870,17 @@ function setAgentStatus(statusText, statusClass) {
   badge.className = `agent-status-badge ${statusClass}`;
 }
 
+const STATUS_I18N_KEYS = ['status_ready', 'status_communicating', 'status_done', 'status_error'];
+
 function setStatus(text, cls) {
   const el = $('status');
   if (!el) return;
+  const matchedKey = STATUS_I18N_KEYS.find((key) => t(key) === text);
+  if (matchedKey) {
+    el.setAttribute?.('data-i18n', matchedKey);
+  } else {
+    el.removeAttribute?.('data-i18n');
+  }
   el.textContent = text;
   el.className = cls ? `status ${cls}` : 'status';
 }

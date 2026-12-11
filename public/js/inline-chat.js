@@ -223,6 +223,15 @@ export function createInlineChatManager(editorState, editorManager, dom) {
         return;
       }
 
+      // An empty/missing/non-string suggestion is a failure, not success:
+      // without this check the widget closed, the prompt was cleared, and
+      // nothing was applied or reported.
+      if (typeof data?.code !== 'string' || data.code.length === 0) {
+        failed = true;
+        toast.error(t('inline_chat_failed', { error: t('inline_chat_empty_response') }));
+        return;
+      }
+
       if (data.code) {
         const accepted = await toast.confirm(t('inline_chat_apply_confirm'), {
           confirmText: t('btn_apply'),

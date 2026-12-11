@@ -156,11 +156,14 @@ describe('Video, Jobs, and Multi-Provider Route Integration Tests', () => {
       expect(modelsRes.status).toBe(200);
       expect(modelsRes.body.defaultProvider).toBe('1forall');
 
-      // Omitting provider should route to 1forall without failing 1min gpt-image-* quality checks
+      // Omitting provider should route to 1forall. (quality is intentionally
+      // not sent here: flux-schnell's catalog declares no quality field, and
+      // explicitly sending an unsupported canonical param now correctly
+      // fails with 400 INVALID_IMAGE_PARAMS instead of being silently
+      // discarded by the sync endpoint — see final-review-fixes FR-10.)
       const imgRes = await request(app).post('/api/images/generate').send({
         prompt: 'sunset',
         model: 'black-forest-labs/flux-schnell',
-        quality: 'high',
       });
       expect(imgRes.status).toBe(200);
       expect(imgRes.body.urls).toEqual(['https://voicegen-storage.s3.amazonaws.com/default-fa.png']);

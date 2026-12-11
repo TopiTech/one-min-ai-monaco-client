@@ -186,6 +186,9 @@ export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
     TARGET_ABIS.every((abi) => fs.existsSync(path.join(libnodeDir, 'bin', abi, 'libnode.so')));
 
   if (allPresent) {
+    // Re-verify even on the skip path: the stamp only proves a previous run
+    // extracted something, not that the current .so files are intact.
+    assertIcuEnabled(libnodeDir);
     console.log(`[android-prepare] libnode (${NODEJS_MOBILE_VERSION}) already present; skipping download.`);
     return libnodeDir;
   }
@@ -249,6 +252,13 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
 
       // Skip checking inside node_modules for normal package files, except secret .env files
       const inNodeModules = relPath === 'node_modules' || relPath.startsWith('node_modules/');
+      // Symlinks in staged project files can point outside the bundle
+      // (e.g. at a developer's .env); packaging would dereference or ship
+      // the link. node_modules is exempt (legitimate .bin links live there).
+      if (!inNodeModules && entry.isSymbolicLink()) {
+        violations.push(relPath);
+        continue;
+      }
       if (!inNodeModules) {
         if (
           FORBIDDEN_TOP_ENTRIES.has(entry.name) ||

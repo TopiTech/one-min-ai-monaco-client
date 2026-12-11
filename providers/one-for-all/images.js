@@ -53,6 +53,8 @@ const CANONICAL_TARGETS = Object.freeze({
   output_format: ['output_format', 'format'],
   quality: ['quality', 'output_quality'],
   output_quality: ['output_quality', 'quality'],
+  background: ['background'],
+  output_compression: ['output_compression'],
   negative_prompt: ['negative_prompt', 'negativePrompt'],
   seed: ['seed'],
   steps: ['steps', 'num_inference_steps'],
@@ -131,7 +133,15 @@ function decodeDataUrl(dataUrl) {
   if (buffer.byteLength > MAX_UPLOAD_BYTES) {
     throw new HttpError(413, 'image payload is too large to upload', 'IMAGE_TOO_LARGE');
   }
-  return new Blob([buffer], { type: match[1] });
+  // Sniff the actual bytes: trusting the declared MIME labeled GIF/SVG/AVIF
+  // payloads as PNG uploads. Types the upload format mapping cannot express
+  // are rejected instead of mislabeled.
+  const sniffed = sniffImageMimeType(buffer);
+  const mimeType = sniffed || match[1].toLowerCase();
+  if (!SNIFFABLE_IMAGE_MIMES.includes(mimeType)) {
+    throw new HttpError(415, `unsupported image type for upload: ${mimeType}`, 'INVALID_IMAGE_TYPE');
+  }
+  return new Blob([buffer], { type: mimeType });
 }
 
 async function readBoundedUploadBytes(response, maxBytes) {
@@ -251,8 +261,8 @@ export async function downloadImageForUpload(rawUrl, { signal } = {}) {
       .split(';')[0]
       .trim()
       .toLowerCase();
-    const needsMagicSniff = contentType === 'application/octet-stream';
-    if (!contentType.startsWith('image/') && !needsMagicSniff) {
+    const needsMagicSniff = !SNIFFABLE_IMAGE_MIMES.includes(contentType);
+    if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
       await response.body?.cancel?.().catch(() => {});
       throw new HttpError(
         415,
@@ -300,6 +310,7 @@ function extensionForMimeType(type) {
   const normalized = String(type || '').toLowerCase();
   if (normalized.includes('jpeg') || normalized.includes('jpg')) return { ext: 'jpg', format: 'jpeg' };
   if (normalized.includes('webp')) return { ext: 'webp', format: 'webp' };
+  if (normalized.includes('gif')) return { ext: 'gif', format: 'gif' };
   return { ext: 'png', format: 'png' };
 }
 
@@ -425,7 +436,7 @@ export function pickOneForAllSize(entry, { size, aspectRatio } = {}) {
  * OpenAI-compatible endpoint enforce.
  */
 function clampAdditionalFieldCounts(additionalFields) {
-  for (const key of ['num_outputs', 'n', 'num_images']) {
+  for (const key of ['num_outputs', 'n', 'num_images', 'samples']) {
     if (additionalFields[key] === undefined) continue;
     const value = Number(additionalFields[key]);
     if (!Number.isFinite(value)) continue;
@@ -486,7 +497,20 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
     const targets = Object.hasOwn(CANONICAL_TARGETS, effectiveCanonicalKey)
       ? CANONICAL_TARGETS[effectiveCanonicalKey]
       : undefined;
-    if (!targets) continue;
+    if (!targets) {
+      // Object.prototype member names (constructor, toString, __proto__, ...)
+      // are pollution probes, not parameters: ignore them silently. Genuinely
+      // unmapped canonical keys fail loudly (documented 400) instead of being
+      // silently discarded while the caller believes they were applied.
+      if (Object.hasOwn(Object.prototype, effectiveCanonicalKey)) {
+        continue;
+      }
+      throw invalidRequestError(
+        `${effectiveCanonicalKey} is not supported by 1forall.ai model "${model}"`,
+        'INVALID_IMAGE_PARAMS',
+        { model, parameter: effectiveCanonicalKey, supported: descriptors.map((d) => d.key).join(', ') },
+      );
+    }
     const targetKey = targets.find((key) => byKey.has(key));
     if (targetKey) {
       nested[targetKey] = rawValue;
@@ -532,6 +556,15 @@ export function buildOneForAllAdditionalFields(entry, model, params = {}, extra 
           .map((item) => unwrapAssetProxyUrl(item))
           .filter(Boolean);
       }
+    }
+  }
+
+  // Fill required descriptors from their catalog default (mirrors the 1min
+  // builder): a field the catalog marks required AND defaulted must not 400
+  // when the caller omits it.
+  for (const descriptor of descriptors) {
+    if (descriptor.required && !Object.hasOwn(nested, descriptor.key) && descriptor.default !== undefined) {
+      nested[descriptor.key] = descriptor.default;
     }
   }
 

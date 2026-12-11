@@ -833,7 +833,9 @@ function refreshPickerList() {
 function closePicker(e) {
   const dropdown = document.getElementById('modelPickerDropdown');
   if (dropdown && !dropdown.contains(e.target)) {
-    closeModelPicker();
+    // Outside click: the user is moving focus to whatever they clicked —
+    // never steal it back to the picker button.
+    closeModelPicker({ restoreFocus: false });
   }
 }
 
@@ -842,7 +844,11 @@ export function isModelPickerOpen() {
   return Boolean(dropdown && !dropdown.classList?.contains?.('u-hidden') && _activePickerType);
 }
 
-export function closeModelPicker() {
+export function closeModelPicker(options = {}) {
+  // Restore focus to the trigger only for explicit closes (selection,
+  // Escape, toggle, backdrop); implicit closes (outside click,
+  // provider-changed) must not steal focus from what the user is doing.
+  const restoreFocus = options?.restoreFocus !== false;
   if (_outsideClickTimer !== null) {
     clearTimeout(_outsideClickTimer);
     _outsideClickTimer = null;
@@ -878,7 +884,7 @@ export function closeModelPicker() {
   _modelsCache = [];
   if (_activePickerBtn) {
     _activePickerBtn.setAttribute('aria-expanded', 'false');
-    if (typeof _activePickerBtn.focus === 'function') {
+    if (restoreFocus && typeof _activePickerBtn.focus === 'function') {
       _activePickerBtn.focus();
     }
   }
@@ -924,7 +930,7 @@ export function initModelPickers() {
     _boundPickerWindows?.add(window);
     window.addEventListener('provider-changed', (e) => {
       if (isModelPickerOpen()) {
-        closeModelPicker();
+        closeModelPicker({ restoreFocus: false });
       }
       const nextProvider = e?.detail?.provider || getActiveProvider();
       applyActiveProviderCatalog(nextProvider);

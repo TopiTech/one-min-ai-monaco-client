@@ -656,7 +656,31 @@ function isPathProtectedByRoot(resolvedPath, root, realRoot, patterns) {
     return false;
   }
 
-  return isProtectedByPatterns(relativePath, patterns);
+  if (isProtectedByPatterns(relativePath, patterns)) {
+    return true;
+  }
+
+  // Symlink/junction alias inside the root: the lexical relative path can
+  // hide a protected target (`alias/evil.js` → `scripts/evil.js`) because
+  // the lexical root matched above and canonicalization was skipped. Always
+  // also check the canonical form; callers that operate on the path
+  // revalidate the real path, but this exported predicate must be correct
+  // for unresolved paths too.
+  const canonicalPath = canonicalizeForMatching(candidatePath);
+  if (canonicalPath && canonicalPath !== candidatePath) {
+    const canonRoot = isSubPath(canonicalPath, realRoot)
+      ? realRoot
+      : isSubPath(canonicalPath, lexicalRoot)
+        ? lexicalRoot
+        : null;
+    if (canonRoot) {
+      const canonRel = path.relative(canonRoot, canonicalPath);
+      if (canonRel && isProtectedByPatterns(canonRel, patterns)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -777,6 +801,20 @@ export function revalidateRealPath(resolvedPath) {
   try {
     real = realpathNativeSync(resolvedPath);
   } catch (err) {
+    // Map filesystem failures to accurate client errors instead of calling
+    // everything "not found": permission/loop problems are forbidden, and a
+    // path through a regular file is a malformed request.
+    const code = err?.code;
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+      const e = new ForbiddenError(`Access denied: cannot access path: ${resolvedPath}`);
+      e.cause = err;
+      throw e;
+    }
+    if (code === 'ENOTDIR') {
+      const e = new BadRequestError('Path traverses a non-directory component');
+      e.cause = err;
+      throw e;
+    }
     const e = new NotFoundError(`Path not found: ${resolvedPath}`);
     e.cause = err;
     throw e;
@@ -800,6 +838,16 @@ export async function getSafeRealPath(resolvedPath) {
     lstatResult = await fs.promises.lstat(resolvedPath);
     exists = true;
   } catch (err) {
+    if (err.code === 'ENOTDIR') {
+      const e = new BadRequestError('Path traverses a non-directory component');
+      e.cause = err;
+      throw e;
+    }
+    if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'ELOOP') {
+      const e = new ForbiddenError(`Access denied: cannot access path: ${resolvedPath}`);
+      e.cause = err;
+      throw e;
+    }
     if (err.code !== 'ENOENT') throw err;
   }
   if (exists) {

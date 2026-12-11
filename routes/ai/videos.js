@@ -1,5 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
+import { HttpError } from '../../utils/errors.js';
 import { assertCapability, getProvider, resolveProviderId } from '../../providers/index.js';
 import { unwrapAssetProxyUrl } from '../../utils/asset-utils.js';
 import {
@@ -76,17 +77,20 @@ const videoGenerateSchema = z
       .default(''),
     model: optionalTrimmedString(200, 'model is too long'),
     aspect_ratio: z.string().max(32, 'aspect_ratio is too long').default('16:9'),
+    // No route-level defaults for duration/resolution/audio: providers apply
+    // their own defaults, and presence must mean "explicitly requested" so
+    // providers that consume these fields natively (1forall additional_fields)
+    // only receive them when the caller actually sent them.
     duration: optionalNumberInput(
       z
         .number({ message: 'duration must be a number' })
         .int('duration must be an integer')
         .min(1, 'duration must be between 1 and 60 seconds')
         .max(60, 'duration must be between 1 and 60 seconds')
-        .optional()
-        .default(5),
+        .optional(),
     ),
-    resolution: z.string().max(32).default('720p'),
-    audio: booleanFlagInput(true),
+    resolution: z.string().max(32).optional(),
+    audio: booleanFlagInput(undefined),
     negativePrompt: optionalTrimmedString(5000),
     mode: optionalTrimmedString(32),
     version: optionalTrimmedString(32),
@@ -107,7 +111,9 @@ router.post('/generate', async (req, res, next) => {
   try {
     const parsed = videoGenerateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, parsed.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
 
     const data = parsed.data;

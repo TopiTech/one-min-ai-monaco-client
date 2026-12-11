@@ -71,7 +71,9 @@ export function redactSecrets(value, replacement = '[REDACTED]') {
 }
 
 export function sanitizePayload(payload) {
-  if (!payload) return null;
+  // Only null/undefined collapse to null; falsy scalars (0, false, '') must
+  // survive — the non-object branch below already preserves/redacts them.
+  if (payload === null || payload === undefined) return null;
   if (typeof payload !== 'object') {
     return typeof payload === 'string' ? redactSecrets(payload) : payload;
   }

@@ -204,44 +204,50 @@ export async function consumeOpenAiSseStream(
         break;
       }
       const block = typeof step.value === 'string' ? step.value : '';
+      // One SSE event may carry several `data:` lines; per spec they are a
+      // single payload joined with '\n'. Parsing each line independently
+      // drops payloads split across lines (fragments fail JSON.parse).
+      const dataLines = [];
       for (const rawLine of block.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line || line.startsWith(':')) continue;
         if (!line.startsWith('data:')) continue;
         const dataStr = line.slice(5).trim();
-        if (!dataStr) continue;
-        if (dataStr === '[DONE]') {
+        if (dataStr) dataLines.push(dataStr);
+      }
+      if (dataLines.length > 0) {
+        const joined = dataLines.join('\n');
+        if (joined === '[DONE]') {
           sawDone = true;
-          break;
-        }
+        } else {
+          let parsed;
+          try {
+            parsed = JSON.parse(joined);
+          } catch {
+            logger.warn(`Failed to parse OpenAI SSE JSON chunk: ${sanitizeLogText(joined, 256)}`);
+            parsed = null;
+          }
 
-        let parsed;
-        try {
-          parsed = JSON.parse(dataStr);
-        } catch {
-          logger.warn(`Failed to parse OpenAI SSE JSON chunk: ${sanitizeLogText(dataStr, 256)}`);
-          continue;
-        }
+          if (parsed?.error) {
+            const msg =
+              parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : 'Stream error');
+            onError?.(msg);
+            return { text: fullChunks.join(''), sawDone, sawError: true, finishReason, usage };
+          }
 
-        if (parsed?.error) {
-          const msg =
-            parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : 'Stream error');
-          onError?.(msg);
-          return { text: fullChunks.join(''), sawDone, sawError: true, finishReason, usage };
-        }
+          if (parsed?.usage) {
+            usage = parsed.usage;
+          }
 
-        if (parsed?.usage) {
-          usage = parsed.usage;
-        }
-
-        const choice = parsed?.choices?.[0];
-        if (choice?.finish_reason) {
-          finishReason = choice.finish_reason;
-        }
-        const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
-        if (typeof delta === 'string' && delta.length > 0) {
-          fullChunks.push(delta);
-          onContent?.(delta);
+          const choice = parsed?.choices?.[0];
+          if (choice?.finish_reason) {
+            finishReason = choice.finish_reason;
+          }
+          const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
+          if (typeof delta === 'string' && delta.length > 0) {
+            fullChunks.push(delta);
+            onContent?.(delta);
+          }
         }
       }
       if (sawDone) break;

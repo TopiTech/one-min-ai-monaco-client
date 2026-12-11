@@ -71,6 +71,8 @@ function sanitizeUrlForLogging(urlLike) {
 }
 
 class Logger {
+  static MAX_PENDING_LOG_WRITES = 1000;
+
   constructor(options = {}) {
     this.level = normalizeLogLevel(options.level);
     this.logToFile = options.logToFile ?? false;
@@ -134,6 +136,9 @@ class Logger {
             return truncated + '...[truncated]';
           }
           if (typeof v === 'function' || typeof v === 'undefined') return undefined;
+          // JSON.stringify throws on BigInt anywhere in the graph; without
+          // this the whole meta object collapses to '[Invalid Meta]'.
+          if (typeof v === 'bigint') return v.toString();
           return v;
         }).replace(/\r\n|[\r\n]/g, '\\n');
         if (serialized && serialized.length > 8192) {
@@ -151,6 +156,13 @@ class Logger {
   _writeToFile(formattedMessage) {
     if (!this.logToFile) return;
 
+    // Bound the pending-write chain: if filesystem appends stall (hung
+    // network FS), each log call would otherwise retain another closure and
+    // message string forever. Shed file writes past the bound; console
+    // output above is unaffected.
+    if ((this._pendingLogWrites || 0) >= Logger.MAX_PENDING_LOG_WRITES) return;
+    this._pendingLogWrites = (this._pendingLogWrites || 0) + 1;
+
     const date = new Date().toISOString().split('T')[0];
     const logFile = path.join(this.logDir, `${this.logFilePrefix}${date}.log`);
 
@@ -158,6 +170,9 @@ class Logger {
       .then(() => appendFile(logFile, formattedMessage + '\n'))
       .catch((err) => {
         console.error(`Failed to write to log file: ${err.message}`);
+      })
+      .finally(() => {
+        this._pendingLogWrites = Math.max(0, (this._pendingLogWrites || 1) - 1);
       });
   }
 

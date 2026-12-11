@@ -39,7 +39,8 @@
   "overrides": {
     "dompurify": "$dompurify",
     "ip-address": "^10.7.0",
-    "qs": "^6.16.0"
+    "qs": "^6.16.0",
+    "tar": "^8.1.7"
   },
   "devDependencies": {
     "@capacitor/android": "^9.0.0",

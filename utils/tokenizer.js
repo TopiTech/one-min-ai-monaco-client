@@ -16,7 +16,10 @@ function getTokenizer() {
  * @returns {number}
  */
 export function countTokens(text) {
-  return getTokenizer().encode(String(text || ''), undefined, []).length;
+  // Nullish-only coercion: `text || ''` turns the legitimate inputs 0/false
+  // into empty strings, undercounting them (countTokens(0) must equal
+  // countTokens('0') === 1). null/undefined still count as empty.
+  return getTokenizer().encode(text == null ? '' : String(text), undefined, []).length;
 }
 
 /**
@@ -28,6 +31,6 @@ export function countTokens(text) {
 export function countTokensMultiple(texts) {
   const tokenizer = getTokenizer();
   return (Array.isArray(texts) ? texts : [texts]).map(
-    (t) => tokenizer.encode(String(t || ''), undefined, []).length,
+    (t) => tokenizer.encode(t == null ? '' : String(t), undefined, []).length,
   );
 }

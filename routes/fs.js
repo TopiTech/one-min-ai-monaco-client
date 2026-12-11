@@ -14,10 +14,10 @@ import {
   canWritePath,
   isProtectedPathForListing,
 } from '../utils/fs-guard.js';
-import { detectBinaryContent } from '../utils/mime-guard.js';
+import { detectBinaryContent, isValidUtf8 } from '../utils/mime-guard.js';
 import { atomicWriteTextFile, readSpecificLines, readHeadBytes } from '../utils/fs-utils.js';
 import { serverConfig } from '../config/server.js';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors.js';
+import { BadRequestError, ForbiddenError, HttpError, NotFoundError } from '../utils/errors.js';
 
 // File size read limits and list/delete caps are evaluated dynamically via serverConfig
 // L-9: Use the server-configured JSON body limit as the upper bound on
@@ -226,7 +226,9 @@ router.post('/workspace/select', async (req, res, next) => {
   try {
     const result = workspaceSelectSchema.safeParse(req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { dir } = result.data;
 
     const resolvedDir = validatePath(dir);
@@ -249,7 +251,9 @@ router.get('/list', async (req, res, next) => {
   try {
     const result = listSchema.safeParse(req.query);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const dirPath = result.data.dir ? validatePath(String(result.data.dir)) : getDefaultRoot();
     const realDirPath = await resolveValidatedFsDirectory(dirPath);
     const dir = await fs.opendir(realDirPath);
@@ -306,7 +310,9 @@ router.get('/read', async (req, res, next) => {
   try {
     const result = readSchema.safeParse(req.query);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: filePath, startLine, endLine } = result.data;
     const resolvedPath = validatePath(String(filePath));
     assertNotProtectedPath(resolvedPath);
@@ -317,17 +323,24 @@ router.get('/read', async (req, res, next) => {
 
     const stat = await fs.stat(realPath);
     if (!stat.isFile()) {
-      return res.status(400).json({ error: 'Specified path is not a regular file' });
+      return next(new HttpError(400, 'Specified path is not a regular file', 'INVALID_REQUEST'));
     }
-    if (stat.size > serverConfig.maxFileReadSize) {
-      return res.status(413).json({
-        error: `File size (${stat.size} bytes) exceeds maximum read size (${serverConfig.maxFileReadSize} bytes)`,
-      });
+    // A bounded line slice streams and stops at endLine, so the whole-file
+    // size cap must not reject it (that is exactly the large-file use case
+    // the range parameters exist for). Unbounded reads keep the cap.
+    if (endLine === undefined && stat.size > serverConfig.maxFileReadSize) {
+      return next(
+        new HttpError(
+          413,
+          `File size (${stat.size} bytes) exceeds maximum read size (${serverConfig.maxFileReadSize} bytes)`,
+          'PAYLOAD_TOO_LARGE',
+        ),
+      );
     }
 
     const ext = path.extname(realPath).toLowerCase();
     if (BINARY_EXTENSIONS.has(ext)) {
-      return res.status(400).json({ error: 'Cannot read binary files as text in the editor.' });
+      return next(new HttpError(400, 'Cannot read binary files as text in the editor.', 'INVALID_REQUEST'));
     }
 
     // M-9: Even when the extension is text-like, perform a content-based
@@ -344,7 +357,7 @@ router.get('/read', async (req, res, next) => {
     }
 
     if (isBinary) {
-      return res.status(400).json({ error: 'Cannot read binary files as text in the editor.' });
+      return next(new HttpError(400, 'Cannot read binary files as text in the editor.', 'INVALID_REQUEST'));
     }
 
     let content;
@@ -352,6 +365,12 @@ router.get('/read', async (req, res, next) => {
       content = await readSpecificLines(realPath, startLine, endLine);
     } else {
       const buffer = await fs.readFile(realPath);
+      // The 8KB head probe cannot see a binary/Latin-1 tail; fatal-decode
+      // the (size-bounded) buffer so such files are refused instead of
+      // being served mangled and later saved back corrupted.
+      if (!isValidUtf8(buffer)) {
+        return next(new HttpError(400, 'Cannot read binary files as text in the editor.', 'INVALID_REQUEST'));
+      }
       content = buffer.toString('utf-8');
     }
     res.json({ path: realPath, content, writable: canWritePath(realPath) });
@@ -367,7 +386,9 @@ router.post('/write', async (req, res, next) => {
   try {
     const result = writeSchema.safeParse(req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: filePath, content } = result.data;
 
     const resolvedPath = validatePath(String(filePath), { resolveSymlinks: false });
@@ -393,7 +414,9 @@ router.post('/create', async (req, res, next) => {
   try {
     const result = createSchema.safeParse(req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: targetPath, type, content } = result.data;
 
     const resolvedPath = validatePath(String(targetPath), { resolveSymlinks: false });
@@ -490,7 +513,9 @@ router.post('/delete', async (req, res, next) => {
   try {
     const result = deleteSchema.safeParse(req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { path: targetPath } = result.data;
 
     const resolvedPath = validatePath(String(targetPath), { resolveSymlinks: false });
@@ -517,9 +542,13 @@ router.post('/delete', async (req, res, next) => {
       const maxDeleteEntries = serverConfig.fsMaxDeleteEntries;
       const inspection = await inspectDirectoryForDelete(realPath, 20, maxDeleteEntries);
       if (inspection.limitExceeded || inspection.count > maxDeleteEntries) {
-        return res.status(413).json({
-          error: `Directory contains more than ${maxDeleteEntries} entries, exceeding the safety limit of ${maxDeleteEntries}. Delete subdirectories individually.`,
-        });
+        return next(
+          new HttpError(
+            413,
+            `Directory contains more than ${maxDeleteEntries} entries, exceeding the safety limit of ${maxDeleteEntries}. Delete subdirectories individually.`,
+            'PAYLOAD_TOO_LARGE',
+          ),
+        );
       }
       await fs.rm(realPath, { recursive: true });
     } else {
@@ -595,7 +624,9 @@ router.post('/rename', async (req, res, next) => {
   try {
     const result = renameSchema.safeParse(req.body);
     if (!result.success)
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     const { oldPath, newPath } = result.data;
 
     const resolvedOld = validatePath(String(oldPath), { resolveSymlinks: false });

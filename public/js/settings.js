@@ -231,10 +231,16 @@ function renderKeyRowStatus(providerId, info) {
 }
 
 let _providersStatusLoaded = false;
+// Bumped whenever a key save/delete completes. A status refresh that STARTED
+// before the mutation must not overwrite newer state with its stale snapshot
+// when it eventually resolves.
+let _providersMutationEpoch = 0;
 
 export async function refreshProvidersStatus() {
+  const epochAtStart = _providersMutationEpoch;
   try {
     const data = await api('/api/settings/providers');
+    if (_providersMutationEpoch !== epochAtStart) return;
     if (data?.providers) {
       _providersStatusLoaded = true;
       _providersMeta = {
@@ -282,10 +288,10 @@ function initCodeGeneratorSettings() {
   if (savedWebSearch !== null) wsInput.checked = savedWebSearch === 'true';
 
   const savedNumOfSite = safeStorageGet(STORAGE_KEYS.NUM_OF_SITE);
-  if (savedNumOfSite !== null) nosInput.value = savedNumOfSite;
+  if (savedNumOfSite !== null) nosInput.value = getNumberInRange(savedNumOfSite, 1, 10, 3);
 
   const savedMaxWord = safeStorageGet(STORAGE_KEYS.MAX_WORD);
-  if (savedMaxWord !== null) mwInput.value = savedMaxWord;
+  if (savedMaxWord !== null) mwInput.value = getNumberInRange(savedMaxWord, 100, 10000, 1000);
 
   wsInput.addEventListener('change', () => {
     safeStorageSet(STORAGE_KEYS.WEB_SEARCH, wsInput.checked);
@@ -318,10 +324,10 @@ function initChatSettings() {
   if (savedWebSearch !== null) wsInput.checked = savedWebSearch === 'true';
 
   const savedNumOfSite = safeStorageGet(STORAGE_KEYS.CHAT_NUM_OF_SITE);
-  if (savedNumOfSite !== null) nosInput.value = savedNumOfSite;
+  if (savedNumOfSite !== null) nosInput.value = getNumberInRange(savedNumOfSite, 1, 10, 3);
 
   const savedMaxWord = safeStorageGet(STORAGE_KEYS.CHAT_MAX_WORD);
-  if (savedMaxWord !== null) mwInput.value = savedMaxWord;
+  if (savedMaxWord !== null) mwInput.value = getNumberInRange(savedMaxWord, 100, 10000, 1000);
 
   updateVisibility();
 
@@ -427,13 +433,25 @@ function initProviderAndApiKeySettings() {
     const deleteBtn = document.getElementById(deleteBtnId);
     const verifyCheck = document.getElementById('verifyApiKeyOnSave');
 
+    // Serialize save/delete for this provider row as one group: disabling only
+    // the clicked button let the other mutation race it and land last-wins
+    // regardless of the user's final action.
+    let keyActionInFlight = false;
+    const setKeyActionGroupDisabled = (disabled) => {
+      if (saveBtn) saveBtn.disabled = disabled;
+      if (deleteBtn) deleteBtn.disabled = disabled;
+      if (input) input.disabled = disabled;
+    };
+
     saveBtn?.addEventListener('click', async () => {
+      if (keyActionInFlight) return;
       const apiKey = input?.value?.trim() || '';
       if (!apiKey) {
         toast?.warning?.(t('key_input_required'));
         return;
       }
-      saveBtn.disabled = true;
+      keyActionInFlight = true;
+      setKeyActionGroupDisabled(true);
       try {
         const verify = verifyCheck ? Boolean(verifyCheck.checked) : true;
         const res = await api('/api/settings/keys', {
@@ -441,6 +459,7 @@ function initProviderAndApiKeySettings() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ provider: providerId, apiKey, verify }),
         });
+        _providersMutationEpoch++;
         if (input) input.value = '';
         if (res?.provider) {
           _providersMeta[providerId] = {
@@ -464,14 +483,19 @@ function initProviderAndApiKeySettings() {
       } catch (err) {
         toast?.error?.(t('key_save_failed', { error: err.message }));
       } finally {
-        saveBtn.disabled = false;
+        keyActionInFlight = false;
+        setKeyActionGroupDisabled(false);
+        renderKeyRowStatus(providerId, _providersMeta[providerId]);
       }
     });
 
     deleteBtn?.addEventListener('click', async () => {
-      deleteBtn.disabled = true;
+      if (keyActionInFlight) return;
+      keyActionInFlight = true;
+      setKeyActionGroupDisabled(true);
       try {
         const res = await api(`/api/settings/keys/${providerId}`, { method: 'DELETE' });
+        _providersMutationEpoch++;
         if (res?.provider) {
           _providersMeta[providerId] = {
             ..._providersMeta[providerId],
@@ -489,6 +513,8 @@ function initProviderAndApiKeySettings() {
       } catch (err) {
         toast?.error?.(t('key_delete_failed', { error: err.message }));
       } finally {
+        keyActionInFlight = false;
+        setKeyActionGroupDisabled(false);
         renderKeyRowStatus(providerId, _providersMeta[providerId]);
       }
     });

@@ -726,6 +726,28 @@ export function createAgentRuntime({
       };
     }
 
+    // Re-read immediately before writing: the approval dialog may have sat
+    // open while the file changed on disk (another tab or editor). Never
+    // overwrite intervening changes the user never saw in the diff.
+    const recheckRes = await api(readUrl, { raw: true, manageStatus: true, signal });
+    let changedDuringReview;
+    if (recheckRes.ok) {
+      const recheckData = await recheckRes.json().catch(() => ({}));
+      const latestContent = typeof recheckData?.content === 'string' ? recheckData.content : '';
+      changedDuringReview = !existed || latestContent !== oldContent;
+    } else if (recheckRes.status === 404) {
+      changedDuringReview = existed;
+    } else {
+      const errorData = await recheckRes.json().catch(() => ({}));
+      throw new Error(errorData?.error || errorData?.message || `HTTP ${recheckRes.status}`);
+    }
+    if (changedDuringReview) {
+      return {
+        success: false,
+        text: `ファイル ${displayPath} は確認中に変更されました。中止しました。最新の内容を確認してから再実行してください。`,
+      };
+    }
+
     await api(`/api/agent/sessions/${sessionId}/files`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

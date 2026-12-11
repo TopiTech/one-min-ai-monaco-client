@@ -375,7 +375,10 @@ function createOutputCollector(limit, streamName, onOutput) {
     }
     if (onOutput && streamDecoder) {
       if (!wasTruncated) {
-        const overlapLen = Math.min(Math.max(getMaxTrackedSecretLength() - 1, 0), 255);
+        // Holdback must cover the longest tracked secret in full: clamping it
+        // (previously 255) lets a longer secret split across chunks emit its
+        // head before the tail arrives to complete the match.
+        const overlapLen = Math.max(getMaxTrackedSecretLength() - 1, 0);
         const decodedPart = streamDecoder.write(streamBuffer);
         const combined = streamPending + decodedPart;
         if (truncated) {
@@ -692,6 +695,28 @@ function hasDangerousInterpreterInvocation(tokens) {
         ) {
           return `git config/exec flag: ${arg}`;
         }
+        // `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs <cmd> as the
+        // pager — an interpreter-exec bypass of the same class as `node -e`.
+        // Bundled short form (`-Oecho`) and separate-arg form (`-O echo`) both
+        // execute, so block the flag itself however it is spelled. `--paginate`
+        // (and global `-p` before the subcommand) likewise forces execution of
+        // the configured pager; `git log -p` *after* the subcommand means
+        // "show patch" and stays allowed.
+        if (
+          head === '--open-files-in-pager' ||
+          arg === '-O' ||
+          /^-[^-]*O.+/.test(arg) ||
+          head === '--paginate' ||
+          (!subcommand && arg === '-p')
+        ) {
+          return `git pager flag: ${arg}`;
+        }
+        // `git log|diff|show --output=<path>` turns an allowlisted read-only
+        // inspection command into an arbitrary file create/truncate sink
+        // outside the fs-guard write path.
+        if (head === '--output') {
+          return `git output file flag: ${arg}`;
+        }
         if (
           !arg.includes('=') &&
           /^-(?:C|git-dir|work-tree|namespace|super-prefix)$/i.test(head.replace(/^--/, '-'))
@@ -817,6 +842,12 @@ export function checkCommandSafety(command) {
   if (trimmed.length > MAX_COMMAND_LENGTH) {
     return { safe: false, reason: 'Command is too long' };
   }
+  // A NUL byte makes spawn() throw synchronously (ERR_INVALID_ARG_VALUE)
+  // instead of producing a child 'error' event; block it here so every
+  // caller gets a clean rejection rather than an unhandled 500.
+  if (trimmed.includes('\0')) {
+    return { safe: false, reason: 'Command contains a null byte' };
+  }
 
   let tokens;
   try {
@@ -845,6 +876,22 @@ export function checkCommandSafety(command) {
       safe: false,
       reason: `Command contains blocked ${dangerousInterpreter}`,
     };
+  }
+
+  // Sensitive-path reads must not depend on the leading word: the cat-family
+  // regexes in DANGEROUS_PATTERNS miss `git show HEAD:.env`, `git cat-file`,
+  // `git log -p -- .env`, `ls .ssh`, etc. Scan every non-flag argument token
+  // of every allowlisted command for a sensitive path component (including
+  // `rev:path` forms) and block the whole command. Flag tokens (starting
+  // with '-') are skipped so values like `--grep=.env` in a commit-message
+  // search are not mistaken for paths.
+  const SENSITIVE_PATH_TOKEN =
+    /(?:^|[/\\:])(?:\.env(?:[.\w-]*)?|\.ssh|\.aws|\.kube|\.onemin-ai)(?:[/\\]|$)|(?:^|[/\\:])(?:api_keys\.json|credentials\.json|secrets\.json|id_rsa(?:\.pub)?|\.npmrc)$|(?:^|[/\\])[^/\\]+\.(?:pem|key)$/i;
+  for (const token of tokens.slice(1)) {
+    if (token.startsWith('-')) continue;
+    if (SENSITIVE_PATH_TOKEN.test(token)) {
+      return { safe: false, reason: 'Command references a sensitive file path' };
+    }
   }
 
   // B-4: Normalize command to catch obfuscation (quote removal + slash normalization)
@@ -930,9 +977,16 @@ export function killProcessTree(childProcess, force = false) {
       // The /T flag terminates the process tree, /F forces termination.
       // Fall back to direct childProcess.kill() if taskkill is blocked or errors
       // (for example inside restricted sandboxes) so processes do not linger.
+      // Windows console processes have no graceful termination signal:
+      // `taskkill` without `/F` refuses ("can only be terminated forcefully")
+      // and `child.kill('SIGTERM')` is a no-op for them, so timeout cleanup
+      // would hang until the child's own exit. `/F` is therefore always
+      // required here; the caller's SIGTERM→SIGKILL grace escalation only
+      // applies to the POSIX branch below.
+      const tkArgs = ['/PID', String(pid), '/T', '/F'];
       const tkProc = execFile(
         'taskkill',
-        ['/PID', String(pid), '/T', '/F'],
+        tkArgs,
         { windowsHide: true, timeout: 1500, killSignal: 'SIGKILL' },
         (err) => {
           if (!err) return;

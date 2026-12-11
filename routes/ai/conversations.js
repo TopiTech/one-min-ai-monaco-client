@@ -38,7 +38,7 @@ router.post('/', async (req, res, next) => {
     const result = conversationCreateSchema.safeParse(req.body === undefined ? {} : req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(new HttpError(400, errorMsg, 'INVALID_REQUEST'));
     }
     const { provider: rawProvider, title, model, type } = result.data;
     const providerId = resolveProviderId(rawProvider);

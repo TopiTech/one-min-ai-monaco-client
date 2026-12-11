@@ -44,14 +44,26 @@ function deepGet(obj, keyPath) {
     .reduce((acc, k) => (acc && typeof acc === 'object' && Object.hasOwn(acc, k) ? acc[k] : undefined), obj);
 }
 
+const TRANSLATION_FETCH_TIMEOUT_MS = 2500;
+
+async function fetchTranslationJson(lang) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TRANSLATION_FETCH_TIMEOUT_MS);
+  try {
+    const resp = await fetch(`./i18n/${lang}.json`, { signal: controller.signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return await resp.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Load translation JSON for the given language without letting stale requests overwrite newer ones.
  */
 async function loadTranslations(lang, reqId) {
   try {
-    const resp = await fetch(`./i18n/${lang}.json`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
+    const data = await fetchTranslationJson(lang);
     if (reqId === _langRequestId) {
       _translations = data;
     }
@@ -62,9 +74,7 @@ async function loadTranslations(lang, reqId) {
     // If non-default language fails, fall back to default language
     if (lang !== DEFAULT_LANG) {
       try {
-        const resp = await fetch(`./i18n/${DEFAULT_LANG}.json`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`, { cause: err });
-        const fallbackData = await resp.json();
+        const fallbackData = await fetchTranslationJson(DEFAULT_LANG);
         if (reqId === _langRequestId) {
           _translations = fallbackData;
           _currentLang = DEFAULT_LANG;

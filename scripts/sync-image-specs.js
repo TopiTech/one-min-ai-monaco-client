@@ -190,6 +190,8 @@ export function extractNumericRange(description) {
   return min <= max ? { min, max } : null;
 }
 
+const MAX_DOC_PAGE_BYTES = 10 * 1024 * 1024;
+
 async function fetchText(url, attempt = 1) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -201,7 +203,31 @@ async function fetchText(url, attempt = 1) {
     if (!res.ok) {
       throw new Error(`${res.status} ${res.statusText} for ${url}`);
     }
-    return await res.text();
+    // Bound the body read: docs pages are ~100KB, and an unbounded res.text()
+    // would let a hostile/hung endpoint exhaust memory before the timeout.
+    const declaredLength = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_DOC_PAGE_BYTES) {
+      throw new Error(`Response too large (${declaredLength} bytes) for ${url}`);
+    }
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      return await res.text();
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value?.byteLength ?? value?.length ?? 0;
+      if (totalBytes > MAX_DOC_PAGE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response too large (> ${MAX_DOC_PAGE_BYTES} bytes) for ${url}`);
+      }
+      if (value && value.byteLength > 0) chunks.push(value);
+    }
+    return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString(
+      'utf8',
+    );
   } catch (err) {
     if (attempt < MAX_RETRIES) {
       await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
@@ -331,13 +357,15 @@ export async function buildSpec({ verbose = false, fetchPage = fetchText } = {})
     }
   });
 
-  const features = {};
+  // Null-prototype maps: a scraped model id of "__proto__" (plausible via
+  // `"model": "..."` examples) must become data, not mutate prototypes.
+  const features = Object.create(null);
   const duplicates = [];
   let pageCount = 0;
   for (const result of parsed) {
     if (!result) continue;
     pageCount += 1;
-    features[result.feature] ||= { models: {} };
+    features[result.feature] ||= { models: Object.create(null) };
     const bucket = features[result.feature].models;
     if (bucket[result.model]) {
       duplicates.push({
@@ -404,7 +432,7 @@ export function classifyModelFamily(modelId) {
 export function reportSpec(spec) {
   for (const [feature, value] of Object.entries(spec.features)) {
     console.log(`\n## ${feature} (${Object.keys(value.models).length} models)`);
-    const families = {};
+    const families = Object.create(null);
     for (const [modelId, model] of Object.entries(value.models)) {
       const family = classifyModelFamily(modelId);
       families[family] ||= { models: [], params: new Set() };

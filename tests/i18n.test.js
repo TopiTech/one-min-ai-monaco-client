@@ -171,12 +171,18 @@ describe('i18n utility module', () => {
     const { initI18n, getLanguage } = await loadI18nModule();
     await initI18n();
     expect(getLanguage()).toBe('ja');
-    expect(global.fetch).toHaveBeenCalledWith('./i18n/ja.json');
+    expect(global.fetch).toHaveBeenCalledWith(
+      './i18n/ja.json',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
 
     const { initI18n: initEn, getLanguage: getLangEn } = await loadI18nModule({ savedLang: 'en' });
     await initEn();
     expect(getLangEn()).toBe('en');
-    expect(global.fetch).toHaveBeenCalledWith('./i18n/en.json');
+    expect(global.fetch).toHaveBeenCalledWith(
+      './i18n/en.json',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
   test('initI18n waits for DOMContentLoaded if DOM is loading', async () => {

@@ -274,7 +274,12 @@ export function createEditorManager(state) {
     const fileUri = monaco.Uri.file(filePath);
     let model = monaco.editor.getModel(fileUri);
     if (model) {
-      if (content !== undefined) model.setValue(content);
+      // Never overwrite unsaved edits with disk content: agent-write reloads
+      // and rename transfers both funnel through here, and setValue would
+      // silently destroy the dirty buffer (and its undo stack).
+      if (content !== undefined && !(isDirty(filePath) && model.getValue() !== content)) {
+        model.setValue(content);
+      }
     } else {
       model = monaco.editor.createModel(content || '', language, fileUri);
     }

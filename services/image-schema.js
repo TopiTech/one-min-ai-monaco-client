@@ -15,12 +15,37 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import logger from '../utils/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SPEC_DIR = path.resolve(__dirname, '..', 'config', 'image-specs');
 
-const ONE_MIN_SPEC = JSON.parse(fs.readFileSync(path.join(SPEC_DIR, '1min.json'), 'utf8'));
-const ONE_MIN_OVERRIDES = JSON.parse(fs.readFileSync(path.join(SPEC_DIR, '1min-overrides.json'), 'utf8'));
+/**
+ * Loads a bundled image-spec JSON file without letting a corrupt or
+ * hand-edited copy crash the process at import time (same policy as
+ * config/models.js). The fallback preserves the shape consumers read at
+ * module scope (`features`), so degradation is an empty catalog, not a throw.
+ * @param {string} fileName
+ * @param {Record<string, unknown>} fallback
+ * @returns {Record<string, any>}
+ */
+function loadImageSpecJson(fileName, fallback) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(SPEC_DIR, fileName), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`${fileName} did not contain a JSON object`);
+    }
+    return parsed;
+  } catch (err) {
+    logger.warn(`Failed to load image spec ${fileName}; using empty fallback catalog`, {
+      error: err?.message || String(err),
+    });
+    return fallback;
+  }
+}
+
+const ONE_MIN_SPEC = loadImageSpecJson('1min.json', { features: {} });
+const ONE_MIN_OVERRIDES = loadImageSpecJson('1min-overrides.json', {});
 
 const IMAGE_REF_PATTERN =
   /(?:^|[_-])(?:image|mask)(?:[_-]?(?:url|path|reference|prompt)s?)?\d*$|^(?:swap|target|reference)image(?:url)?\d*$|^(?:character|style|omni)_reference$/i;
@@ -644,8 +669,16 @@ function coerceSingleValue(descriptor, raw) {
     if (descriptor.max !== undefined && num > descriptor.max) {
       return { issue: `${key} must be <= ${descriptor.max}` };
     }
-    if (OUTPUT_COUNT_KEYS.has(key) && num > MAX_IMAGE_OUTPUTS) {
-      return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
+    // Output counts are bounded 1..MAX regardless of descriptor min/max
+    // (some documented descriptors carry no bounds, and 0/negative/float
+    // counts previously reached upstream unchecked).
+    if (OUTPUT_COUNT_KEYS.has(key)) {
+      if (!Number.isInteger(num) || num < 1) {
+        return { issue: `${key} must be an integer between 1 and ${MAX_IMAGE_OUTPUTS}` };
+      }
+      if (num > MAX_IMAGE_OUTPUTS) {
+        return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
+      }
     }
     return { value: num };
   }
@@ -729,12 +762,18 @@ function coerceSingleValue(descriptor, raw) {
       if (!Number.isSafeInteger(num)) {
         return { issue: `${key} must be a finite integer` };
       }
+      if (OUTPUT_COUNT_KEYS.has(key) && num < 1) {
+        return { issue: `${key} must be an integer between 1 and ${MAX_IMAGE_OUTPUTS}` };
+      }
       if (OUTPUT_COUNT_KEYS.has(key) && num > MAX_IMAGE_OUTPUTS) {
         return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
       }
     }
     if (OUTPUT_COUNT_KEYS.has(key) && !descriptor.integer) {
       const countNum = Number(value);
+      if (Number.isFinite(countNum) && countNum < 1) {
+        return { issue: `${key} must be between 1 and ${MAX_IMAGE_OUTPUTS}` };
+      }
       if (Number.isFinite(countNum) && countNum > MAX_IMAGE_OUTPUTS) {
         return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
       }

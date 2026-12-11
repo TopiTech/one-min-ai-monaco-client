@@ -65,9 +65,15 @@ export async function normalizeOneMinRawResponse(response, options = {}) {
   const text = rawText || payload?.message || payload?.text || '';
   if (!text) return payload;
 
-  const firstNonEmptyLine = text.split(/\r?\n/).find((line) => line.trim().length > 0) || '';
+  // SSE classification must not hinge on the first line alone: a plain-text
+  // body starting with `data:` would otherwise lose every following line.
+  // Require the event-stream MIME type, or every non-empty line to be an SSE
+  // field/comment line (the shape spec-compliant SSE always has).
+  const nonEmptyLines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
   const looksLikeSse =
-    mimeType === 'text/event-stream' || /^(?:event:|data:|id:|retry:|:)/.test(firstNonEmptyLine.trim());
+    mimeType === 'text/event-stream' ||
+    (nonEmptyLines.length > 0 &&
+      nonEmptyLines.every((line) => /^(?:event:|data:|id:|retry:|:)/.test(line.trim())));
   if (looksLikeSse) {
     const sse = parseSseResponseText(text, options);
     if (sse) return sse;
@@ -105,23 +111,22 @@ function parseSseResponseText(text, options = {}) {
   const chunks = [];
   const resultPayloads = [];
   let currentEvent = 'content';
+  // One SSE event can carry several `data:` lines forming a single payload
+  // (joined with '\n' per spec). Parsing line-by-line corrupts payloads
+  // split across lines and discards everything after a framing prefix.
+  let currentDataLines = [];
+  let sawDataPayload = false;
 
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine;
-    if (!line.trim()) {
-      currentEvent = 'content';
-      continue;
-    }
-    if (line.startsWith(':')) continue;
-    if (line.startsWith('event:')) {
-      currentEvent = line.slice(6).trim() || 'content';
-      continue;
-    }
-    if (!line.startsWith('data:')) continue;
-
-    const rawData = line.replace(/^data: ?/, '');
-    const dataStr = rawData.trim();
-    if (!dataStr || dataStr === '[DONE]') continue;
+  const flushEvent = () => {
+    if (currentDataLines.length === 0) return null;
+    const joined = currentDataLines.join('\n');
+    currentDataLines = [];
+    const dataStr = joined.trim();
+    if (!dataStr) return null;
+    // Even a bare `[DONE]` counts: the body was SSE, so an empty completion
+    // (not the raw framing) is the correct normalization.
+    sawDataPayload = true;
+    if (dataStr === '[DONE]') return null;
 
     let data;
     try {
@@ -136,8 +141,8 @@ function parseSseResponseText(text, options = {}) {
           error: err.message,
         });
       }
-      chunks.push(rawData);
-      continue;
+      chunks.push(joined);
+      return null;
     }
 
     const isPlainObj = data !== null && typeof data === 'object' && !Array.isArray(data);
@@ -149,7 +154,7 @@ function parseSseResponseText(text, options = {}) {
 
     if (currentEvent === 'result' || currentEvent === 'final-result') {
       resultPayloads.push(data);
-      continue;
+      return null;
     }
 
     const content =
@@ -160,7 +165,29 @@ function parseSseResponseText(text, options = {}) {
       data?.delta?.content ||
       data?.text;
     if (typeof content === 'string' && content.length > 0) chunks.push(content);
+    return null;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine;
+    if (!line.trim()) {
+      const flushed = flushEvent();
+      if (flushed) return flushed;
+      currentEvent = 'content';
+      continue;
+    }
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      const flushed = flushEvent();
+      if (flushed) return flushed;
+      currentEvent = line.slice(6).trim() || 'content';
+      continue;
+    }
+    if (!line.startsWith('data:')) continue;
+    currentDataLines.push(line.replace(/^data: ?/, ''));
   }
+  const tailFlushed = flushEvent();
+  if (tailFlushed) return tailFlushed;
 
   const resultPayload = resultPayloads.at(-1);
   if (resultPayload) {
@@ -184,6 +211,13 @@ function parseSseResponseText(text, options = {}) {
   if (chunks.length > 0) {
     const result = chunks.join('');
     return { result, text: result };
+  }
+
+  // The body was SSE-shaped and carried data payloads, but none produced
+  // content (e.g. only `[DONE]`): report an empty completion instead of
+  // letting the caller fall back to the raw SSE framing as result text.
+  if (sawDataPayload) {
+    return { result: '', text: '' };
   }
 
   return null;

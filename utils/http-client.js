@@ -212,7 +212,54 @@ async function fetchWithSignals(
   const signalToUse = preCombinedSignal || ownedCombined.signal;
   const cleanup = ownedCombined ? ownedCombined.cleanup : () => {};
   try {
-    return await fetch(url, { ...requestInit, signal: signalToUse });
+    // Manual redirect handling: fetch's default following strips the
+    // standard Authorization header cross-origin but NOT custom credential
+    // headers such as 1min.ai's `API-KEY` (verified against Undici), which
+    // would leak the provider key to a redirect target. Follow at most 3
+    // same-origin redirects; anything else is returned to the caller, whose
+    // !ok handling surfaces it as an upstream error.
+    const MAX_SAME_ORIGIN_REDIRECTS = 3;
+    let currentUrl = url;
+    /** @type {RequestInit} */
+    let currentInit = { ...requestInit, redirect: 'manual' };
+    for (let redirects = 0; ; redirects++) {
+      const response = await fetch(currentUrl, { ...currentInit, signal: signalToUse });
+      if (![301, 302, 303, 307, 308].includes(response?.status)) {
+        return response;
+      }
+      const location = response.headers?.get?.('location');
+      if (!location || redirects >= MAX_SAME_ORIGIN_REDIRECTS) {
+        return response;
+      }
+      let target;
+      try {
+        target = new URL(location, currentUrl);
+      } catch {
+        return response;
+      }
+      let currentOrigin;
+      try {
+        currentOrigin = new URL(currentUrl).origin;
+      } catch {
+        return response;
+      }
+      if (target.origin !== currentOrigin) {
+        return response;
+      }
+      await response.body?.cancel?.().catch(() => {});
+      if (
+        [301, 302, 303].includes(response.status) &&
+        currentInit.method &&
+        !['GET', 'HEAD'].includes(String(currentInit.method).toUpperCase())
+      ) {
+        const headers = { ...(currentInit.headers || {}) };
+        for (const key of Object.keys(headers)) {
+          if (/^content-(type|length)$/i.test(key)) delete headers[key];
+        }
+        currentInit = { ...currentInit, method: 'GET', body: undefined, headers };
+      }
+      currentUrl = target.toString();
+    }
   } catch (error) {
     cleanup();
     throw classifyFetchError(error, {
@@ -469,8 +516,11 @@ export function createHttpClient({
     let lastError = new Error(`All ${effectiveRetries + 1} retry attempts failed for ${pathname}`);
     let scheduledRetryDelay = null;
 
+    // Cap exponential backoff at the same 60s ceiling retryAfterDelay()
+    // applies: with API_RETRY_ATTEMPTS=10 / API_RETRY_DELAY=600000 the raw
+    // exponential would otherwise stall one logical request for days.
     const exponentialRetryDelay = (attempt) =>
-      Math.round(retryDelay * Math.pow(2, attempt) * (1 + (Math.random() * 0.2 - 0.1)));
+      Math.min(60_000, Math.round(retryDelay * Math.pow(2, attempt) * (1 + (Math.random() * 0.2 - 0.1))));
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
       let timeoutSignal;

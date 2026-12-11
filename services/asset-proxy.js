@@ -25,9 +25,29 @@ export function buildAssetProxyAbortSignal(timeoutMs) {
   };
 }
 
+/**
+ * A proxy `key` is interpolated into `${assetBaseUrl}/${key}`. Reject keys
+ * that could escape the asset origin's path space (`.`/`..` segments) or
+ * smuggle a query/fragment/backslash into the composed URL. Legitimate
+ * 1min.ai asset keys are plain S3-style paths (`images/abc.png`).
+ * @param {unknown} key
+ * @returns {boolean}
+ */
+export function isSafeAssetProxyKey(key) {
+  if (typeof key !== 'string' || !key || key.length > 2048) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[?#\\\u0000-\u001f\u007f]/.test(key)) return false;
+  return key.split('/').every((segment) => segment !== '..' && segment !== '.');
+}
+
 export function parseContentLength(value) {
   if (!value) return null;
-  const n = Number(value);
+  // HTTP Content-Length is `1*DIGIT`; Number() would also accept '1e3',
+  // '3.0', hex, and surrounding-garbage forms that must be treated as
+  // absent rather than as a byte count we then forward upstream.
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
   if (!Number.isSafeInteger(n) || n < 0) return null;
   return n;
 }
@@ -95,6 +115,9 @@ export async function assetProxyHandler(req, res, next) {
 
     let targetUrl = url;
     if (!targetUrl && key) {
+      if (!isSafeAssetProxyKey(key)) {
+        return res.status(400).json({ error: 'Invalid asset key' });
+      }
       targetUrl = `${serverConfig.assetBaseUrl}/${key.replace(/^\//, '')}`;
     }
 

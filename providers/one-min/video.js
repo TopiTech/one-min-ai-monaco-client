@@ -33,6 +33,8 @@ function mapAspectToSoraSize(aspectRatio, resolution) {
  * @param {string} [params.negativePrompt]
  * @param {string} [params.mode]
  * @param {string} [params.version]
+ * @param {number|string} [params.speed]
+ * @param {Record<string, unknown>} [params.additionalFields]
  */
 export function buildOneMinVideoPayload({
   model,
@@ -45,6 +47,8 @@ export function buildOneMinVideoPayload({
   negativePrompt,
   mode,
   version,
+  speed,
+  additionalFields,
 }) {
   const selectedModel = model || serverConfig.defaultVideoModel || 'kling';
   const lowerModel = selectedModel.toLowerCase();
@@ -120,6 +124,15 @@ export function buildOneMinVideoPayload({
       ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
       ...(assetKey ? { imageUrl: assetKey } : {}),
     };
+  }
+
+  // Explicit speed / additionalFields are merged instead of dropped: the
+  // route validates them, so discarding them silently misled callers.
+  if (speed !== undefined && speed !== null && speed !== '') {
+    promptObject.speed = speed;
+  }
+  if (additionalFields && typeof additionalFields === 'object' && !Array.isArray(additionalFields)) {
+    Object.assign(promptObject, additionalFields);
   }
 
   return {

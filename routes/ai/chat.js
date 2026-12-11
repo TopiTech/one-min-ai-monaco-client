@@ -217,7 +217,7 @@ function parseChatRequest(body) {
   const result = chatRequestSchema.safeParse(body);
   if (!result.success) {
     const errorMsg = result.error.issues[0]?.message || 'Validation error';
-    return { error: { status: 400, message: errorMsg } };
+    return { error: new HttpError(400, errorMsg, 'INVALID_REQUEST') };
   }
   const data = result.data;
   const providerId = resolveProviderId(data.provider);
@@ -231,7 +231,7 @@ router.post('/', async (req, res, next) => {
   const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
     const { error, providerId, data, payload } = parseChatRequest(req.body);
-    if (error) return res.status(error.status).json({ error: error.message });
+    if (error) return next(error);
 
     if (providerId === '1forall') {
       const provider = getProvider('1forall');
@@ -426,7 +426,7 @@ router.post('/stream', async (req, res, next) => {
   const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
     const { error, providerId, data, payload } = parseChatRequest(req.body);
-    if (error) return res.status(error.status).json({ error: error.message });
+    if (error) return next(error);
 
     if (providerId === '1forall') {
       await handleOneForAllChatStream(req, res, data, controller);

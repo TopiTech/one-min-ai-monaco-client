@@ -134,7 +134,7 @@ router.post('/generate', async (req, res, next) => {
     const result = codeGenerateSchema.safeParse(req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(new HttpError(400, errorMsg, 'INVALID_REQUEST'));
     }
     const data = result.data;
     const providerId = resolveProviderId(data.provider);
@@ -192,7 +192,7 @@ router.post('/autocomplete', async (req, res, next) => {
     const result = codeAutocompleteSchema.safeParse(req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(new HttpError(400, errorMsg, 'INVALID_REQUEST'));
     }
     const data = result.data;
     const providerId = resolveProviderId(data.provider);
@@ -254,7 +254,7 @@ router.post('/inline-chat', async (req, res, next) => {
     const result = codeInlineChatSchema.safeParse(req.body);
     if (!result.success) {
       const errorMsg = result.error.issues[0]?.message || 'Validation error';
-      return res.status(400).json({ error: errorMsg });
+      return next(new HttpError(400, errorMsg, 'INVALID_REQUEST'));
     }
     const data = result.data;
     const providerId = resolveProviderId(data.provider);
@@ -341,14 +341,20 @@ router.post('/run', async (req, res, next) => {
   let extension;
   try {
     if (!serverConfig.enableCodeRun) {
-      return res.status(403).json({
-        error: 'Code execution is disabled. Set ENABLE_CODE_RUN=true in .env to enable.',
-      });
+      return next(
+        new HttpError(
+          403,
+          'Code execution is disabled. Set ENABLE_CODE_RUN=true in .env to enable.',
+          'FORBIDDEN',
+        ),
+      );
     }
 
     const result = codeRunSchema.safeParse(req.body);
     if (!result.success) {
-      return res.status(400).json({ error: result.error.issues[0]?.message || 'Validation error' });
+      return next(
+        new HttpError(400, result.error.issues[0]?.message || 'Validation error', 'INVALID_REQUEST'),
+      );
     }
 
     ({ filePath, code, language, extension } = result.data);
@@ -360,11 +366,11 @@ router.post('/run', async (req, res, next) => {
         try {
           const targetStat = await fsPkg.stat(resolvedFilePath);
           if (!targetStat.isFile()) {
-            return res.status(400).json({ error: 'Target path is not a regular file.' });
+            return next(new HttpError(400, 'Target path is not a regular file.', 'INVALID_REQUEST'));
           }
         } catch (statErr) {
           if (statErr?.code === 'ENOENT') {
-            return res.status(404).json({ error: 'Target file does not exist.' });
+            return next(new HttpError(404, 'Target file does not exist.', 'NOT_FOUND'));
           }
           throw statErr;
         }
@@ -389,9 +395,13 @@ router.post('/run', async (req, res, next) => {
 
     if (!runner) {
       const displayLang = String(language || ext || 'unknown').slice(0, 32);
-      return res.status(400).json({
-        error: `Unsupported language for execution: ${displayLang}. Supported: node (js), python (py).`,
-      });
+      return next(
+        new HttpError(
+          400,
+          `Unsupported language for execution: ${displayLang}. Supported: node (js), python (py).`,
+          'UNSUPPORTED_LANGUAGE',
+        ),
+      );
     }
 
     // Always execute the validated absolute path. Passing the original
@@ -421,13 +431,22 @@ router.post('/run', async (req, res, next) => {
         await fsPkg.writeFile(candidate, code, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
         return candidate;
       };
-      const tmpFile = await writeSnippet(resolveCodeRunTmpDir());
+      let tmpFile;
+      try {
+        tmpFile = await writeSnippet(resolveCodeRunTmpDir());
+      } catch (err) {
+        // The cached code-run dir may have become unwritable since startup
+        // (resolveCodeRunTmpDir only checks existence on the cached path).
+        // Re-probe once and fall back to a fresh OS temp directory.
+        if (!['EACCES', 'EPERM', 'EROFS'].includes(err?.code)) throw err;
+        tmpFile = await writeSnippet(resolveCodeRunTmpDir({ forceReprobe: true }));
+      }
       targetPath = tmpFile;
       temporaryTargetPath = tmpFile;
     }
 
     if (!targetPath) {
-      return res.status(400).json({ error: 'No file path or code provided.' });
+      return next(new HttpError(400, 'No file path or code provided.', 'INVALID_REQUEST'));
     }
 
     let cwd = PROJECT_ROOT;
@@ -446,11 +465,11 @@ router.post('/run', async (req, res, next) => {
     try {
       const cwdStat = await fsPkg.stat(cwd);
       if (!cwdStat.isDirectory()) {
-        return res.status(400).json({ error: 'Working directory is not a directory.' });
+        return next(new HttpError(400, 'Working directory is not a directory.', 'INVALID_REQUEST'));
       }
     } catch (cwdErr) {
       if (cwdErr?.code === 'ENOENT') {
-        return res.status(404).json({ error: 'Working directory does not exist.' });
+        return next(new HttpError(404, 'Working directory does not exist.', 'NOT_FOUND'));
       }
       throw cwdErr;
     }

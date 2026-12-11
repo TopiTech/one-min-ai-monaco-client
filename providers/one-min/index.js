@@ -1,7 +1,6 @@
 import {
   callOneMin,
   extractFailureMessage,
-  extractText,
   isFailedResponse,
   normalizeAssetResponse,
   normalizeOneMinRawResponse,
@@ -183,7 +182,18 @@ export const oneMinProvider = {
             compatRes,
           );
         }
-        const text = compatRes?.choices?.[0]?.message?.content ?? extractText(compatRes) ?? '';
+        if (!Array.isArray(compatRes?.choices)) {
+          // A 200 without choices is malformed, not an empty answer: the
+          // extractText fallback would otherwise turn `{}` into the literal
+          // suggestion "{}" in the editor.
+          throw new HttpError(
+            502,
+            `1min.ai ${context.toLowerCase()} returned a malformed completion response`,
+            'UPSTREAM_INVALID_RESPONSE',
+            compatRes,
+          );
+        }
+        const text = compatRes?.choices?.[0]?.message?.content ?? '';
         return {
           result: text,
           text,

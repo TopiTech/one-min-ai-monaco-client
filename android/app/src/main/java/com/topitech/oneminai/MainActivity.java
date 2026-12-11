@@ -52,6 +52,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -1510,6 +1511,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     private static void deleteRecursively(File target) throws IOException {
+        // Never follow symlinks during upgrade cleanup: delete the link
+        // itself instead of recursively deleting its target's contents.
+        if (Files.isSymbolicLink(target.toPath())) {
+            if (!target.delete()) {
+                throw new IOException("Failed to delete old asset path: " + target);
+            }
+            return;
+        }
         if (target.isDirectory()) {
             File[] children = target.listFiles();
             if (children != null) {

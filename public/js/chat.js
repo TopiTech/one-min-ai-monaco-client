@@ -72,25 +72,86 @@ export function createChatManager(dom, state) {
   let _lastSetStatus = null;
   let _ariaLiveTimerId = null;
 
+  // Stored sessions are untrusted input (manual edits, older schemas,
+  // another same-origin app): a single `null` entry used to throw during
+  // initSessionHistory/renderHistoryList and brick every subsequent page
+  // load. Keep only well-formed sessions/messages with coerced fields.
+  function sanitizeStoredSessions(parsed) {
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const clean = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      if (typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      const messages = [];
+      if (Array.isArray(entry.messages)) {
+        for (const m of entry.messages) {
+          if (!m || typeof m !== 'object' || typeof m.content !== 'string') continue;
+          messages.push({
+            role: m.role === 'assistant' || m.role === 'system' ? m.role : 'user',
+            content: m.content,
+          });
+        }
+      }
+      clean.push({
+        id: entry.id,
+        title: typeof entry.title === 'string' ? entry.title : '',
+        conversationId: typeof entry.conversationId === 'string' ? entry.conversationId : '',
+        provider: typeof entry.provider === 'string' ? entry.provider : '',
+        model: typeof entry.model === 'string' ? entry.model : '',
+        updatedAt: Number.isFinite(Number(entry.updatedAt)) ? Number(entry.updatedAt) : 0,
+        messages: messages.slice(-MAX_STORED_SESSION_MESSAGES),
+      });
+      if (clean.length >= MAX_STORED_SESSIONS) break;
+    }
+    return clean;
+  }
+
   function readStoredSessions() {
     try {
       if (typeof localStorage === 'undefined') return [];
       const raw = localStorage.getItem(CHAT_SESSIONS_STORAGE_KEY);
       if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      return sanitizeStoredSessions(JSON.parse(raw));
     } catch {
       return [];
     }
   }
 
+  let _storageTrimWarned = false;
+
   function writeStoredSessions() {
     try {
       if (typeof localStorage === 'undefined') return;
-      localStorage.setItem(
-        CHAT_SESSIONS_STORAGE_KEY,
-        JSON.stringify(_sessions.slice(0, MAX_STORED_SESSIONS)),
-      );
+      // Byte-budget the persisted copy (in-memory sessions stay intact):
+      // truncate stored message bodies, then evict oldest sessions until
+      // the payload fits comfortably under typical localStorage quotas
+      // instead of failing setItem forever and silently freezing history.
+      const MAX_STORED_BYTES = 4_000_000;
+      const MAX_STORED_MESSAGE_CHARS = 16384;
+      let toStore = _sessions.slice(0, MAX_STORED_SESSIONS).map((s) => ({
+        ...s,
+        messages: (Array.isArray(s.messages) ? s.messages : []).map((m) => ({
+          role: m.role,
+          content:
+            typeof m.content === 'string' && m.content.length > MAX_STORED_MESSAGE_CHARS
+              ? m.content.slice(0, MAX_STORED_MESSAGE_CHARS)
+              : m.content,
+        })),
+      }));
+      let serialized = JSON.stringify(toStore);
+      let trimmed = false;
+      while (serialized.length > MAX_STORED_BYTES && toStore.length > 0) {
+        toStore = toStore.slice(0, -1);
+        trimmed = true;
+        serialized = JSON.stringify(toStore);
+      }
+      localStorage.setItem(CHAT_SESSIONS_STORAGE_KEY, serialized);
+      if (trimmed && !_storageTrimWarned) {
+        _storageTrimWarned = true;
+        toast.warning(t('chat_storage_trimmed'));
+      }
       if (_activeSessionId) {
         localStorage.setItem(CHAT_ACTIVE_SESSION_KEY, _activeSessionId);
       } else {
@@ -152,7 +213,7 @@ export function createChatManager(dom, state) {
       session.title = isDefaultTitle ? deriveSessionTitle(session.messages, customTitle) : customTitle;
     }
     session.updatedAt = Date.now();
-    _sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    _sessions.sort((a, b) => (b?.updatedAt || 0) - (a?.updatedAt || 0));
     writeStoredSessions();
     renderHistoryList();
   }
@@ -163,7 +224,7 @@ export function createChatManager(dom, state) {
     if (!list) return;
     list.textContent = '';
 
-    const visible = _sessions.filter((s) => Array.isArray(s.messages) && s.messages.length > 0);
+    const visible = _sessions.filter((s) => s && Array.isArray(s.messages) && s.messages.length > 0);
     if (visible.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'chat-history-empty';

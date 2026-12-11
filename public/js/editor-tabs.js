@@ -54,6 +54,24 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
   function renderTabs() {
     const container = dom.editorTabsBar;
     if (!container) return;
+    // Preserve keyboard focus across rebuilds: remember which tab button
+    // (name or close, by path) had focus and restore it on the rebuilt
+    // equivalent afterwards. Without this, activating/closing a tab via
+    // keyboard drops focus to <body> on every re-render.
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    let focusPath = null;
+    let focusKind = 'name';
+    let focusIndex = -1;
+    if (activeEl && container.contains?.(activeEl)) {
+      const tabEl = activeEl.closest?.('.editor-tab');
+      const children = container.children ? [...container.children] : [];
+      const idx = tabEl ? children.indexOf(tabEl) : -1;
+      if (idx >= 0) {
+        focusIndex = idx;
+        focusPath = editorState.openTabs[idx] ?? null;
+        focusKind = activeEl.classList?.contains?.('close-tab-btn') ? 'close' : 'name';
+      }
+    }
     container.textContent = '';
 
     editorState.openTabs.forEach((pathVal) => {
@@ -86,6 +104,14 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
 
       container.appendChild(tabEl);
     });
+
+    if (focusPath !== null && editorState.openTabs.length > 0) {
+      const targetIdx = editorState.openTabs.indexOf(focusPath);
+      const useIdx = targetIdx >= 0 ? targetIdx : Math.min(focusIndex, editorState.openTabs.length - 1);
+      const tabEl = container.children?.[useIdx];
+      const btn = tabEl?.querySelector?.(focusKind === 'close' ? '.close-tab-btn' : '.editor-tab-button');
+      btn?.focus?.();
+    }
   }
 
   function resetEditorToBlank({ bumpSeq = true } = {}) {
@@ -248,8 +274,15 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
 
         const model = editorManager.getOrCreateModel(filePath, data.content);
         editorManager.instance.setModel(model);
-        editorManager.markClean(filePath);
-        editorState.readOnlyFiles[filePath] = data.writable === false;
+        if (editorManager.isDirty?.(filePath) && model.getValue() !== data.content) {
+          // Reload was skipped to preserve unsaved edits (see
+          // getOrCreateModel): keep the buffer dirty and warn, instead of
+          // marking clean over content that never reached disk.
+          toast.warning(t('file_dirty_reload_skipped', { file: filePath.split(/[\\/]/).pop() || filePath }));
+        } else {
+          editorManager.markClean(filePath);
+          editorState.readOnlyFiles[filePath] = data.writable === false;
+        }
 
         if (!editorState.openTabs.includes(filePath)) {
           editorState.openTabs.push(filePath);
@@ -410,9 +443,11 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       }
 
       const wasDirty = editorManager.isDirty?.(tabPath) || false;
+      const destWasDirty = editorManager.isDirty?.(updatedPath) || false;
       const hasMonaco = typeof monaco !== 'undefined' && monaco?.Uri && monaco?.editor;
       let newModel = null;
       let oldModel = null;
+      let destPreservedDirty = false;
       if (hasMonaco) {
         const oldUri = monaco.Uri.file(tabPath);
         oldModel = monaco.editor.getModel(oldUri);
@@ -421,7 +456,10 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
           newModel = editorManager.getOrCreateModel
             ? editorManager.getOrCreateModel(updatedPath, content)
             : monaco.editor.createModel(content, undefined, monaco.Uri.file(updatedPath));
-          if (newModel && newModel !== oldModel && newModel.getValue?.() !== content) {
+          destPreservedDirty = Boolean(
+            destWasDirty && newModel && newModel !== oldModel && newModel.getValue?.() !== content,
+          );
+          if (newModel && newModel !== oldModel && newModel.getValue?.() !== content && !destPreservedDirty) {
             newModel.setValue(content);
           }
         }
@@ -445,7 +483,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       if (wasDirty && newModel) {
         editorState.originalVersions ||= {};
         editorState.originalVersions[updatedPath] = -1;
-      } else if (!wasDirty && newModel) {
+      } else if (!wasDirty && newModel && !destPreservedDirty) {
         editorManager.markClean?.(updatedPath);
       }
     }

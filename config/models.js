@@ -11,7 +11,22 @@ import logger from '../utils/logger.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODELS_JSON_PATH = path.join(__dirname, 'models.json');
 
-const raw = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, 'utf-8'));
+// A corrupt or hand-edited fallback catalog must not take the whole server
+// down at import time: degrade to empty built-in lists (dynamic sync can
+// still populate the catalogs once a provider key is configured).
+let raw = {};
+try {
+  const parsedRaw = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, 'utf-8'));
+  if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+    raw = parsedRaw;
+  } else {
+    logger.warn('config/models.json did not contain a JSON object; starting with empty fallback catalogs');
+  }
+} catch (err) {
+  logger.warn('Failed to load config/models.json; starting with empty fallback catalogs', {
+    error: err?.message || String(err),
+  });
+}
 
 const MODEL_FEATURES = Object.freeze({
   chat: 'UNIFY_CHAT_WITH_AI',
@@ -179,7 +194,19 @@ function normalizeModel(model, { feature } = {}) {
 
   const normalized = { id, label, provider, tags };
   if (modelRecord.meta && typeof modelRecord.meta === 'object' && !Array.isArray(modelRecord.meta)) {
-    normalized.meta = modelRecord.meta;
+    // Retain a bounded deep clone instead of the upstream object reference:
+    // an oversized meta would otherwise live in the process-wide catalog and
+    // be re-served on every models request.
+    try {
+      const serializedMeta = JSON.stringify(modelRecord.meta);
+      if (serializedMeta.length <= 16384) {
+        normalized.meta = JSON.parse(serializedMeta);
+      } else {
+        logger.warn('Dropping oversized model meta from catalog entry', { id });
+      }
+    } catch {
+      // Unserializable meta is dropped rather than retained by reference.
+    }
   }
   return normalized;
 }
