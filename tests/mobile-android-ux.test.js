@@ -221,7 +221,7 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
         fs.readFile(new URL('../scripts/sync-image-specs.js', import.meta.url), 'utf8'),
       ]);
 
-      expect(androidBuildSrc).toMatch(/spawnSync\([^)]*'gradlew\.bat'/);
+      expect(androidBuildSrc).toMatch(/spawnSync\([^)]*'\.\\\\gradlew\.bat'/);
       expect(copyVendorSrc).toContain('renameSync');
       expect(copyVendorSrc).toContain('unlinkSync');
       expect(syncSpecsSrc).toMatch(

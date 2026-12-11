@@ -25,7 +25,7 @@ const extraArgs = process.argv.slice(2);
 const gradleArgs = extraArgs.length > 0 ? extraArgs : ['assembleDebug'];
 
 const result = isWindows
-  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'gradlew.bat', ...gradleArgs], {
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '.\\gradlew.bat', ...gradleArgs], {
       cwd: androidDir,
       stdio: 'inherit',
       shell: false,
