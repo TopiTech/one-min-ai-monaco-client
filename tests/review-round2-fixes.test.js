@@ -665,6 +665,21 @@ describe('inline chat widget lifecycle', () => {
     expect(toastMock.warning).toHaveBeenCalled();
     expect(instance.executeEdits).not.toHaveBeenCalled();
   });
+
+  test('submits cleanly when dom.codeModel is omitted', async () => {
+    jest.clearAllMocks();
+    const { editorState, instance } = setup();
+    const partialManager = createInlineChatManager(editorState, { instance }, {});
+    const input = editorState.inlineChatDom.querySelector('#inlineChatPrompt');
+    partialManager.toggleInlineChat();
+    input.value = 'add comment';
+    apiMock.mockImplementationOnce(async () => ({ code: '// ok' }));
+
+    await expect(partialManager.submitInlineChat()).resolves.toBeUndefined();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(apiMock.mock.calls[0][1].body);
+    expect(body.model).toBe('');
+  });
 });
 
 describe('chat attachment retention on abort', () => {

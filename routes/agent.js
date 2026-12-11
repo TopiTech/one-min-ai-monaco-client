@@ -238,6 +238,14 @@ function createDebouncedFileWriter(filePath, serialize, { delayMs = 50, label = 
         const tmpFile = `${filePath}.${suffix}.tmp`;
         try {
           await fs.writeFile(tmpFile, data, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+          try {
+            const existingStat = await fs.lstat(filePath);
+            if (existingStat.isSymbolicLink()) {
+              throw new Error(`Target ${label} store path is a symbolic link, writing blocked`);
+            }
+          } catch (statErr) {
+            if (statErr?.code !== 'ENOENT') throw statErr;
+          }
           await fs.rename(tmpFile, filePath);
         } catch (writeErr) {
           await fs.unlink(tmpFile).catch(() => {});
@@ -1658,19 +1666,38 @@ router.get('/sessions/:id/search', async (req, res, next) => {
  * Sequential processing prevents race conditions on the shared `results` array
  * while still being fast enough for local filesystem searches.
  */
-async function searchInDirectory(dir, query, results, maxResults, depth = 0, signal = undefined) {
-  if (signal?.aborted || results.length >= maxResults || depth > 8) return;
+const MAX_SEARCH_VISITED = 50_000;
+
+async function searchInDirectory(
+  dir,
+  query,
+  results,
+  maxResults,
+  depth = 0,
+  signal = undefined,
+  visited = new Set(),
+  state = { count: 0 },
+) {
+  if (signal?.aborted || results.length >= maxResults || depth > 8 || state.count >= MAX_SEARCH_VISITED) {
+    return;
+  }
+
+  const rootVisitKey = process.platform === 'win32' ? dir.toLowerCase() : dir;
+  if (depth === 0 && !visited.has(rootVisitKey)) {
+    visited.add(rootVisitKey);
+  }
 
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     const lowerQuery = query.toLowerCase();
 
     for (const entry of entries) {
-      if (signal?.aborted || results.length >= maxResults) break;
+      if (signal?.aborted || results.length >= maxResults || state.count >= MAX_SEARCH_VISITED) break;
 
-      if (SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) {
+      if (entry.isSymbolicLink() || SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) {
         continue;
       }
+      state.count++;
 
       const fullPath = path.join(dir, entry.name);
 
@@ -1685,7 +1712,19 @@ async function searchInDirectory(dir, query, results, maxResults, depth = 0, sig
         try {
           const revalidatedDir = revalidateRealPath(fullPath);
           assertNotProtectedPath(revalidatedDir);
-          await searchInDirectory(revalidatedDir, query, results, maxResults, depth + 1, signal);
+          const visitKey = process.platform === 'win32' ? revalidatedDir.toLowerCase() : revalidatedDir;
+          if (visited.has(visitKey)) continue;
+          visited.add(visitKey);
+          await searchInDirectory(
+            revalidatedDir,
+            query,
+            results,
+            maxResults,
+            depth + 1,
+            signal,
+            visited,
+            state,
+          );
         } catch {
           // Skip directories that fail re-validation or are protected
         }
@@ -1901,6 +1940,10 @@ async function findFilesRecursively(
   if (signal?.aborted || depth > 10 || maxResults <= 0 || state.count >= MAX_FIND_FILES_VISITED) {
     return [];
   }
+  const rootVisitKey = process.platform === 'win32' ? dir.toLowerCase() : dir;
+  if (depth === 0 && !visited.has(rootVisitKey)) {
+    visited.add(rootVisitKey);
+  }
   const results = [];
   const patternHasSlash = Boolean(pattern && pattern.includes('/'));
   try {
@@ -1911,7 +1954,7 @@ async function findFilesRecursively(
       if (signal?.aborted || results.length >= maxResults || state.count >= MAX_FIND_FILES_VISITED) {
         break;
       }
-      if (SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink() || SKIPPED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
       state.count++;
 
       const fullPath = path.join(dir, entry.name);
@@ -1921,8 +1964,9 @@ async function findFilesRecursively(
         try {
           const revalidated = revalidateRealPath(fullPath);
           assertNotProtectedPath(revalidated);
-          if (visited.has(revalidated)) continue;
-          visited.add(revalidated);
+          const visitKey = process.platform === 'win32' ? revalidated.toLowerCase() : revalidated;
+          if (visited.has(visitKey)) continue;
+          visited.add(visitKey);
           const sub = await findFilesRecursively(
             revalidated,
             pattern,

@@ -3304,4 +3304,78 @@ describe('Objective code review batch 3 and 4 regressions', () => {
       global.fetch = prevFetch;
     }
   });
+
+  test('fitAgentMessagesToBudget enforces agent-chat.js 200k wire budget and preserves schema validity', async () => {
+    const { fitAgentMessagesToBudget, estimateAgentFlattenedLength, createAgentRuntime } =
+      await import('../public/js/agent-core.js');
+    const { agentChatSchema, MAX_AGENT_PROMPT_CHARS, MAX_AGENT_MESSAGES } =
+      await import('../routes/agent-chat.js');
+
+    // 1. Direct fitAgentMessagesToBudget test with near-190k history, large system prompt, and CDATA ]]> overhead
+    const sysInstructions = { role: 'system', content: 'S'.repeat(5000) };
+    const freshSys = { role: 'system', content: 'W'.repeat(40000) };
+    const history = [
+      { role: 'user', content: 'Initial task prompt' },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 === 0 ? 'assistant' : 'user',
+        content: `]]>step-${i}-` + 'x'.repeat(16000),
+      })),
+      { role: 'user', content: 'Latest tool output: ' + ']]>'.repeat(100) },
+    ];
+
+    const fitted = fitAgentMessagesToBudget([sysInstructions, freshSys], history);
+    expect(fitted.length).toBeLessThanOrEqual(MAX_AGENT_MESSAGES);
+    expect(estimateAgentFlattenedLength(fitted)).toBeLessThanOrEqual(MAX_AGENT_PROMPT_CHARS);
+    expect(fitted[2].content).toBe('Initial task prompt');
+    expect(fitted.at(-1).content).toContain('Latest tool output');
+    const parsed = agentChatSchema.safeParse({ messages: fitted });
+    expect(parsed.success).toBe(true);
+
+    // 2. Worst-case pathological ']]>' expansion still fits under 200k wire budget
+    const cdataHistory = [
+      { role: 'user', content: ']]>'.repeat(16000) },
+      { role: 'assistant', content: ']]>'.repeat(16000) },
+    ];
+    const cdataFitted = fitAgentMessagesToBudget([sysInstructions, freshSys], cdataHistory);
+    expect(agentChatSchema.safeParse({ messages: cdataFitted }).success).toBe(true);
+
+    // 3. Turn-1 oversized initialInstruction (>50k) is capped cleanly before /api/agent/chat
+    const chatPayloads = [];
+    const runtime = createAgentRuntime({
+      dom: {
+        explorerPath: { value: '/ws' },
+        codeModel: { value: 'gpt-4o' },
+        startAgentBtn: makeElement('button'),
+        sendAgentFeedbackBtn: makeElement('button'),
+        stopAgentBtn: makeElement('button'),
+        resetAgentBtn: makeElement('button'),
+        agentInstruction: makeElement('textarea'),
+        agentStatus: makeElement('span'),
+      },
+      state: {
+        agent: { active: true, sessionId: null, history: [], abortController: null },
+        editor: {},
+      },
+      api: async (url, opts) => {
+        if (url === '/api/agent/sessions') return { session: { id: 's-budget-1' } };
+        if (url === '/api/agent/config') return { maxLoops: 1, maxParseFailures: 1 };
+        if (url.endsWith('/project-info')) return { project: null };
+        if (url.startsWith('/api/fs/list')) return { dir: '/ws', items: [] };
+        if (url === '/api/agent/chat') {
+          chatPayloads.push(JSON.parse(opts.body));
+          return { text: '<finish>done</finish>' };
+        }
+        return {};
+      },
+      t: (k) => k,
+      parseXMLTags: (txt) => (txt.includes('<finish>') ? { finish: 'done' } : {}),
+      setAgentStatus: () => {},
+      addAgentTimelineStep: () => {},
+      addAgentApprovalStep: () => {},
+    });
+
+    await runtime.runAgentLoop('A'.repeat(60000));
+    expect(chatPayloads).toHaveLength(1);
+    expect(agentChatSchema.safeParse({ messages: chatPayloads[0].messages }).success).toBe(true);
+  });
 });

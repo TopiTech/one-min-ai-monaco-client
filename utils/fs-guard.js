@@ -132,8 +132,33 @@ function globToRegExp(glob) {
   return new RegExp('^' + regex + '$', 'i');
 }
 
+function normalizeRootKey(targetPath) {
+  const resolved = path.resolve(targetPath);
+  if (process.platform === 'win32' || /^[a-zA-Z]:(?:[\\/]|$)/.test(resolved)) {
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
+function isSameRootPath(a, b) {
+  if (!a || !b) return false;
+  return normalizeRootKey(a) === normalizeRootKey(b);
+}
+
 function uniquePaths(paths) {
-  return [...new Set(paths.map((p) => path.resolve(p)).filter(Boolean))];
+  const seen = new Set();
+  const result = [];
+  for (const p of paths) {
+    if (!p) continue;
+    const resolved = path.resolve(p);
+    if (!resolved) continue;
+    const key = normalizeRootKey(resolved);
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(resolved);
+    }
+  }
+  return result;
 }
 
 function getDefaultAllowedRoots() {
@@ -188,12 +213,16 @@ export function getAllowedRoots() {
     _cachedRealAllowedRootsRaw = null;
     return [..._cachedAllowedRoots];
   }
-  const roots = raw
+  const parsedRoots = raw
     .split(',')
     .map((s) => s.trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean)
-    .map((r) => path.resolve(r));
-  if (!roots.includes(PROJECT_ROOT)) {
+    .map((r) => {
+      const resolved = path.resolve(r);
+      return isSameRootPath(resolved, PROJECT_ROOT) ? PROJECT_ROOT : resolved;
+    });
+  const roots = uniquePaths(parsedRoots);
+  if (!roots.some((r) => isSameRootPath(r, PROJECT_ROOT))) {
     roots.unshift(PROJECT_ROOT);
   }
   _cachedAllowedRoots = roots;
@@ -797,7 +826,7 @@ export function getDefaultRoot() {
   }
 
   const roots = getAllowedRoots();
-  const customRoots = roots.filter((r) => r !== PROJECT_ROOT);
+  const customRoots = roots.filter((r) => !isSameRootPath(r, PROJECT_ROOT));
   return customRoots.length > 0 ? customRoots[0] : PROJECT_ROOT;
 }
 

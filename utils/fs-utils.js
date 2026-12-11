@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import readline from 'readline';
-import { createReadStream, renameSync } from 'fs';
+import { createReadStream, lstatSync, renameSync } from 'fs';
 import { validatePath, assertNotWriteProtectedPath } from './fs-guard.js';
 import { BadRequestError, ForbiddenError } from './errors.js';
 
@@ -55,6 +55,8 @@ export async function readHeadBytes(filePath, maxBytes) {
 export async function quarantineCorruptFile(filePath, { now = Date.now() } = {}) {
   const target = buildQuarantinePath(filePath, now);
   try {
+    const stat = await fs.lstat(filePath);
+    if (stat.isSymbolicLink()) return null;
     await fs.rename(filePath, target);
     return target;
   } catch {
@@ -74,6 +76,8 @@ export async function quarantineCorruptFile(filePath, { now = Date.now() } = {})
 export function quarantineCorruptFileSync(filePath, { now = Date.now() } = {}) {
   const target = buildQuarantinePath(filePath, now);
   try {
+    const stat = lstatSync(filePath);
+    if (stat.isSymbolicLink()) return null;
     renameSync(filePath, target);
     return target;
   } catch {
@@ -103,6 +107,17 @@ function buildQuarantinePath(filePath, now) {
  * >}
  */
 export async function readJsonStoreFile(filePath, { now = Date.now() } = {}) {
+  let stat;
+  try {
+    stat = await fs.lstat(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { data: null, reason: 'missing' };
+    return { data: null, reason: 'error', error: err };
+  }
+  if (stat.isSymbolicLink()) {
+    return { data: null, reason: 'error', error: new Error('Refusing to read symbolic link JSON store') };
+  }
+
   let raw;
   try {
     raw = await fs.readFile(filePath, 'utf-8');

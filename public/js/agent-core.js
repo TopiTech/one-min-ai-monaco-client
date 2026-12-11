@@ -205,7 +205,115 @@ async function estimateTokensBatch(apiFn, texts, signal) {
 const MAX_AGENT_HISTORY_MESSAGE_CHARS = 48000;
 const MAX_AGENT_HISTORY_MESSAGES = 98;
 const MAX_AGENT_HISTORY_TOTAL_CHARS = 190000;
+const MAX_AGENT_PROMPT_CHARS = 200000;
+const MAX_AGENT_WIRE_MESSAGES = 100;
 const MAX_COMMAND_STREAM_VISIBLE_CHARS = 10000;
+const XML_MESSAGE_WRAPPER_OVERHEAD = '<message role=""><![CDATA[\n\n]]></message>'.length;
+
+export function estimateAgentFlattenedLength(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  let total = (messages.length - 1) * 2; // '\n\n' separators
+  for (const m of messages) {
+    const rawRole = String(m?.role || 'user').toLowerCase();
+    const role = rawRole.replace(/[^a-z0-9_-]/g, '').slice(0, 50) || 'user';
+    const content = typeof m?.content === 'string' ? m.content : '';
+    const escapedCdataCount = (content.match(/\]\]>/g) || []).length;
+    total += XML_MESSAGE_WRAPPER_OVERHEAD + role.length + content.length + escapedCdataCount * 12;
+  }
+  return total;
+}
+
+/**
+ * Fits `[...systemMessages, ...history]` within routes/agent-chat.js wire limits
+ * (`MAX_AGENT_PROMPT_CHARS`, `MAX_AGENT_MESSAGES`, per-message limit), accounting
+ * for system messages and `<message role="..."><![CDATA[...]]></message>` XML framing.
+ */
+export function fitAgentMessagesToBudget(
+  systemMessages,
+  history,
+  {
+    omissionTextFn = (count) => `【過去の経緯省略 (${count}件のステップを圧縮)】`,
+    maxPromptChars = MAX_AGENT_PROMPT_CHARS,
+    maxMessages = MAX_AGENT_WIRE_MESSAGES,
+    maxMessageChars = MAX_AGENT_HISTORY_MESSAGE_CHARS,
+  } = {},
+) {
+  const sys = (Array.isArray(systemMessages) ? systemMessages : []).map((m) => ({
+    role: m?.role || 'system',
+    content: capAgentMessageContent(String(m?.content || ''), maxMessageChars),
+  }));
+  const hist = Array.isArray(history) ? history.map((m) => ({ ...m })) : [];
+
+  for (let i = 0; i < hist.length; i++) {
+    const raw = typeof hist[i]?.content === 'string' ? hist[i].content : String(hist[i]?.content ?? '');
+    if (raw.length > maxMessageChars) {
+      hist[i] = { ...hist[i], content: capAgentMessageContent(raw, maxMessageChars) };
+    }
+  }
+
+  const maxHistoryCount = Math.max(2, maxMessages - sys.length);
+  if (hist.length > maxHistoryCount && hist.length > 2) {
+    const removeCount = hist.length - maxHistoryCount + 1;
+    const removed = hist.splice(1, removeCount);
+    hist.splice(1, 0, {
+      role: 'user',
+      content: omissionTextFn(removed.length),
+    });
+  }
+
+  while (hist.length > 2 && estimateAgentFlattenedLength([...sys, ...hist]) > maxPromptChars) {
+    if (hist.length === 3) {
+      hist.splice(1, 1);
+      break;
+    }
+    const middleEnd = hist.length - 1;
+    let removeCount = 1;
+    while (1 + removeCount < middleEnd) {
+      const candidate = [
+        ...sys,
+        hist[0],
+        { role: 'user', content: omissionTextFn(removeCount) },
+        ...hist.slice(1 + removeCount),
+      ];
+      if (estimateAgentFlattenedLength(candidate) <= maxPromptChars) break;
+      removeCount++;
+    }
+    const removed = hist.splice(1, removeCount);
+    hist.splice(1, 0, {
+      role: 'user',
+      content: omissionTextFn(removed.length),
+    });
+    if (hist.length === 3 && estimateAgentFlattenedLength([...sys, ...hist]) > maxPromptChars) {
+      hist.splice(1, 1);
+      break;
+    }
+  }
+
+  // Last-resort safeguard if sys + <=2 history messages alone still exceed maxPromptChars
+  const combined = [...sys, ...hist];
+  let safetyPass = 0;
+  while (estimateAgentFlattenedLength(combined) > maxPromptChars && safetyPass < 8) {
+    safetyPass++;
+    const overage = estimateAgentFlattenedLength(combined) - maxPromptChars;
+    let longestIdx = -1;
+    let longestLen = 400;
+    for (let i = 0; i < combined.length; i++) {
+      const len = String(combined[i]?.content || '').length;
+      if (len > longestLen) {
+        longestLen = len;
+        longestIdx = i;
+      }
+    }
+    if (longestIdx === -1) break;
+    const nextCap = Math.max(200, longestLen - Math.max(overage, Math.floor(longestLen * 0.2)));
+    combined[longestIdx] = {
+      ...combined[longestIdx],
+      content: capAgentMessageContent(combined[longestIdx].content, nextCap),
+    };
+  }
+
+  return combined;
+}
 
 function capAgentMessageContent(content, maxChars = MAX_AGENT_HISTORY_MESSAGE_CHARS) {
   if (typeof content !== 'string' || content.length <= maxChars) {
@@ -980,11 +1088,11 @@ export function createAgentRuntime({
       if (state.agent.history.length === 0) {
         // System prompt is now injected fresh on each loop iteration,
         // so we only store the user instruction in history.
-        state.agent.history = [{ role: 'user', content: initialInstruction }];
+        state.agent.history = [{ role: 'user', content: capAgentMessageContent(initialInstruction) }];
       } else {
         state.agent.history.push({
           role: 'user',
-          content: `【ユーザーからの追加指示】\n${initialInstruction}`,
+          content: capAgentMessageContent(`【ユーザーからの追加指示】\n${initialInstruction}`),
         });
         await trimHistory(state.agent.history, undefined, loopSignal);
       }
@@ -1074,12 +1182,19 @@ export function createAgentRuntime({
           projectInfoText,
         });
 
-        // Prepend fresh system prompt before the conversation history
-        const messagesForApi = [
-          { role: 'system', content: buildAgentPromptInstructions(useWebSearch) },
-          { role: 'system', content: freshSysPrompt },
-          ...state.agent.history,
-        ];
+        // Prepend fresh system prompt before the conversation history and enforce
+        // total serialized prompt limits (system prompts + history + XML wrappers).
+        const messagesForApi = fitAgentMessagesToBudget(
+          [
+            { role: 'system', content: buildAgentPromptInstructions(useWebSearch) },
+            { role: 'system', content: freshSysPrompt },
+          ],
+          state.agent.history,
+          {
+            omissionTextFn: (count) =>
+              t('context_omitted', { count }) || `【過去の経緯省略 (${count}件のステップを圧縮)】`,
+          },
+        );
 
         let chatRes;
         let networkRetryCount = 0;
@@ -1293,8 +1408,11 @@ export function createAgentRuntime({
             cleanedAiText,
           );
 
-          state.agent.history.push({ role: 'assistant', content: cleanedAiText });
-          state.agent.history.push({ role: 'user', content: shouldRetryRepair ? repairPrompt : errMsg });
+          state.agent.history.push({ role: 'assistant', content: capAgentMessageContent(cleanedAiText) });
+          state.agent.history.push({
+            role: 'user',
+            content: capAgentMessageContent(shouldRetryRepair ? repairPrompt : errMsg),
+          });
           await trimHistory(state.agent.history, undefined, loopSignal);
 
           if (shouldRetryRepair) {

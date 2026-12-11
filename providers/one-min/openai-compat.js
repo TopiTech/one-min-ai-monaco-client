@@ -112,12 +112,22 @@ export function supportsSamplingControls(model) {
 /**
  * Determines whether a 1min.ai Code / Agent request should route through
  * /openai/v1/chat/completions (Hybrid Q2) or legacy /api/features CODE_GENERATOR.
+ * @param {{
+ *   model?: string,
+ *   webSearch?: boolean,
+ *   messages?: any[],
+ *   prompt?: string,
+ *   systemPrompt?: string,
+ *   useOpenAiCompat?: boolean,
+ *   isMockedCallOneMin?: boolean,
+ * }} params
  */
 export function shouldUseOneMinOpenAiCompat({
   model,
   webSearch = false,
   messages,
   prompt,
+  systemPrompt,
   useOpenAiCompat,
   isMockedCallOneMin = false,
 }) {
@@ -125,7 +135,9 @@ export function shouldUseOneMinOpenAiCompat({
   if (mode === 'off' || useOpenAiCompat === false) return false;
   if (webSearch) return false;
 
-  const msgCount = Array.isArray(messages) ? messages.length : 1;
+  const hasSystemPrompt = typeof systemPrompt === 'string' && systemPrompt.length > 0;
+  const baseMsgCount = Array.isArray(messages) ? messages.length || 1 : 1;
+  const msgCount = baseMsgCount + (hasSystemPrompt ? 1 : 0);
   if (msgCount > 200) return false;
 
   const hasNonSystemMessage =
@@ -133,8 +145,9 @@ export function shouldUseOneMinOpenAiCompat({
   const messagesChars = Array.isArray(messages)
     ? messages.reduce((sum, m) => sum + String(m?.content || '').length, 0)
     : 0;
+  const systemPromptChars = hasSystemPrompt ? systemPrompt.length : 0;
   const promptChars = hasNonSystemMessage ? 0 : String(prompt || '').length;
-  const totalChars = messagesChars + promptChars;
+  const totalChars = messagesChars + systemPromptChars + promptChars;
   if (totalChars > 100_000) return false;
 
   if (useOpenAiCompat === true || mode === 'force') return true;

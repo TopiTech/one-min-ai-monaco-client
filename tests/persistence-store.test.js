@@ -86,4 +86,30 @@ describe('persisted JSON store recovery', () => {
     expect(await fs.readFile(preservedAs, 'utf8')).toBe('{"1min":');
     expect(quarantineCorruptFileSync(file)).toBeNull();
   });
+
+  test('refuses to read or quarantine symbolic link store files', async () => {
+    const targetFile = path.join(dir, 'outside-secret.json');
+    const linkFile = path.join(dir, 'agent_sessions.json');
+    await fs.writeFile(targetFile, '{"secret": true}', 'utf8');
+
+    let symlinkCreated = true;
+    try {
+      await fs.symlink(targetFile, linkFile);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+        symlinkCreated = false;
+      } else {
+        throw err;
+      }
+    }
+
+    if (symlinkCreated) {
+      const readRes = await readJsonStoreFile(linkFile);
+      expect(readRes.reason).toBe('error');
+      expect(readRes.data).toBeNull();
+      expect(await quarantineCorruptFile(linkFile)).toBeNull();
+      expect(quarantineCorruptFileSync(linkFile)).toBeNull();
+      expect(await fs.readFile(targetFile, 'utf8')).toBe('{"secret": true}');
+    }
+  });
 });

@@ -177,9 +177,11 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     if (!prompt) return;
 
     _isSubmitting = true;
-    statusDiv.classList.add('is-shown');
-    statusDiv.className = 'inline-chat-status is-shown loading';
-    input.disabled = true;
+    if (statusDiv) {
+      statusDiv.classList.add('is-shown');
+      statusDiv.className = 'inline-chat-status is-shown loading';
+    }
+    if (input) input.disabled = true;
 
     const abortController = new AbortController();
     _submitAbortController = abortController;
@@ -210,7 +212,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           column: slicedPayload.column,
           fileName,
           language,
-          model: dom.codeModel.value,
+          model: dom.codeModel?.value || '',
           webSearch: useWebSearch,
           ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
           ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
@@ -285,16 +287,18 @@ export function createInlineChatManager(editorState, editorManager, dom) {
         // The widget DOM node is reused across opens, so its busy state must be
         // cleared even when the widget was closed (or reopened) meanwhile;
         // otherwise the next open shows a disabled input and a stuck spinner.
-        statusDiv.className = 'inline-chat-status';
-        statusDiv.classList.remove('is-shown', 'loading');
-        input.disabled = false;
+        if (statusDiv) {
+          statusDiv.className = 'inline-chat-status';
+          statusDiv.classList.remove('is-shown', 'loading');
+        }
+        if (input) input.disabled = false;
       }
       if (sessionAtSubmit === widgetSession) {
         if (!failed) {
-          input.value = '';
+          if (input) input.value = '';
           closeInlineChat();
         } else {
-          input.focus();
+          input?.focus();
         }
       }
     }

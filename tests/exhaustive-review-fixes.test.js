@@ -1277,12 +1277,19 @@ describe('Exhaustive code review regression fixes', () => {
 
       try {
         installPhase4ModuleMocks();
-        let resolveUpload;
-        activeApiImpl = jest.fn((url) => {
+        const uploadRequests = [];
+        activeApiImpl = jest.fn((url, opts) => {
           if (String(url).includes('/api/assets/upload')) {
-            return new Promise((resolve) => {
-              resolveUpload = () => resolve({ key: 'asset-stale-key' });
+            let resolveFn;
+            const promise = new Promise((resolve) => {
+              resolveFn = resolve;
             });
+            uploadRequests.push({
+              url: String(url),
+              signal: opts?.signal,
+              resolve: resolveFn,
+            });
+            return promise;
           }
           return Promise.resolve({
             capabilities: { referenceImages: { supported: true, max: 3 } },
@@ -1296,6 +1303,8 @@ describe('Exhaustive code review regression fixes', () => {
         const refInput = makeNode('input', 'referenceImageInput');
         const refList = makeNode('div', 'referenceImageList');
         const refSection = makeNode('div', 'referenceImagesSection');
+        const assetInput = makeNode('input', 'assetInput');
+        const uploadAssetBtn = makeNode('button', 'uploadAsset');
         const modal = makeNode('div', 'mediaLightboxModal');
         modal.classList.add('u-hidden');
         const imgEl = makeNode('img', 'mediaLightboxImage');
@@ -1303,20 +1312,23 @@ describe('Exhaustive code review regression fixes', () => {
         doc.body.appendChild(refInput);
         doc.body.appendChild(refList);
         doc.body.appendChild(refSection);
+        doc.body.appendChild(assetInput);
+        doc.body.appendChild(uploadAssetBtn);
         doc.body.appendChild(modal);
         doc.body.appendChild(imgEl);
         doc.body.appendChild(vidEl);
 
         const generateImageBtn = makeNode('button', 'generateImage');
         const imageGallery = makeNode('div', 'imageGallery');
+        const editorImageUrl = makeNode('input', 'editorImageUrl');
         const mgr = createImageManager({
           imageGallery,
-          editorImageUrl: makeNode('input', 'editorImageUrl'),
+          editorImageUrl,
           imagePrompt: makeNode('textarea', 'imagePrompt'),
           imageModel: makeNode('input', 'imageModel'),
           imageModelLabel: makeNode('span', 'imageModelLabel'),
           generateImage: generateImageBtn,
-          uploadAsset: makeNode('button', 'uploadAsset'),
+          uploadAsset: uploadAssetBtn,
           clearImageBtn: makeNode('button', 'clearImageBtn'),
           assetResult: makeNode('pre', 'assetResult'),
         });
@@ -1333,18 +1345,53 @@ describe('Exhaustive code review regression fixes', () => {
         expect(modal.classList.contains('u-hidden')).toBe(true);
         expect((docListeners.get('keydown') || []).length).toBe(0);
 
-        // Start reference upload, switch provider mid-upload, then resolve upload
+        // Start reference upload, switch provider mid-upload -> aborts upload immediately
         refInput.files = [{ name: 'ref.png', size: 100 }];
         refInput.dispatchEvent({ type: 'change' });
         expect(generateImageBtn.disabled).toBe(true);
+        expect(uploadRequests).toHaveLength(1);
+        expect(uploadRequests[0].signal?.aborted).toBe(false);
 
         provider = '1forall';
         win.dispatchEvent({ type: 'provider-changed' });
-        resolveUpload();
+        expect(uploadRequests[0].signal?.aborted).toBe(true);
+        expect(generateImageBtn.disabled).toBe(false);
+        uploadRequests[0].resolve({ key: 'asset-stale-key' });
         await new Promise((r) => setTimeout(r, 25));
 
         expect(generateImageBtn.disabled).toBe(false);
         expect(refList.children).toHaveLength(0);
+
+        // Start performAssetUpload, switch provider mid-upload, then immediately start a new upload
+        const firstUploadPromise = mgr.performAssetUpload({ name: 'first.png', size: 100 });
+        expect(uploadRequests).toHaveLength(2);
+        expect(uploadRequests[1].signal?.aborted).toBe(false);
+        expect(uploadAssetBtn.disabled).toBe(true);
+        expect(generateImageBtn.disabled).toBe(true);
+
+        provider = '1min';
+        win.dispatchEvent({ type: 'provider-changed' });
+        expect(uploadRequests[1].signal?.aborted).toBe(true);
+        expect(uploadAssetBtn.disabled).toBe(false);
+        expect(generateImageBtn.disabled).toBe(false);
+
+        // A new upload on the switched provider starts right away without being blocked or clobbered
+        const secondUploadPromise = mgr.performAssetUpload({ name: 'second.png', size: 100 });
+        expect(uploadRequests).toHaveLength(3);
+        expect(uploadRequests[2].url).toContain('provider=1min');
+        expect(uploadAssetBtn.disabled).toBe(true);
+
+        // Stale first upload resolves later; must not clobber the second upload's UI state
+        uploadRequests[1].resolve({ key: 'stale-editor-key' });
+        await firstUploadPromise;
+        expect(uploadAssetBtn.disabled).toBe(true);
+        expect(editorImageUrl.value).toBe('');
+
+        uploadRequests[2].resolve({ key: 'fresh-editor-key' });
+        await secondUploadPromise;
+        expect(uploadAssetBtn.disabled).toBe(false);
+        expect(generateImageBtn.disabled).toBe(false);
+        expect(editorImageUrl.value).toContain('fresh-editor-key');
       } finally {
         global.document = prevDoc;
         global.window = prevWin;

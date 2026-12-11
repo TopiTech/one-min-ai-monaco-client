@@ -297,9 +297,46 @@ describe('known-issues.md regression fixes', () => {
       // pattern is now only used in MAX_AGENT_READ_SIZE, not in searchInDirectory)
       const searchFunc = src.slice(
         src.indexOf('async function searchInDirectory'),
-        src.indexOf('router.get("/sessions/:id/dir"'),
+        src.indexOf("router.get('/sessions/:id/dir'"),
       );
       expect(searchFunc).not.toMatch(/1024\s*\*\s*1024/);
+      expect(searchFunc).toContain('visited.has(visitKey)');
+      expect(searchFunc).toContain('MAX_SEARCH_VISITED');
+    });
+
+    test('searchInDirectory skips symlinked directory cycles cleanly without looping', async () => {
+      const app = createApp({ requireLocalAuth: false, enableRateLimit: false });
+      const sessionRes = await request(app)
+        .post('/api/agent/sessions')
+        .send({ cwd: tmpDir, task: 'cycle search' });
+      const sessionId = sessionRes.body.session.id;
+
+      const subDir = path.join(tmpDir, 'sub');
+      await fs.mkdir(subDir, { recursive: true });
+      await fs.writeFile(path.join(subDir, 'match.txt'), 'cycle-needle-here');
+
+      let linkCreated = true;
+      try {
+        await fs.symlink(
+          tmpDir,
+          path.join(subDir, 'loop-back'),
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch (err) {
+        if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+          linkCreated = false;
+        } else {
+          throw err;
+        }
+      }
+
+      const res = await request(app)
+        .get(`/api/agent/sessions/${sessionId}/search`)
+        .query({ query: 'cycle-needle-here' });
+      expect(res.status).toBe(200);
+      expect(res.body.results.length).toBe(1);
+      expect(res.body.results[0].file).toMatch(/match\.txt$/);
+      expect(typeof linkCreated).toBe('boolean');
     });
   });
 

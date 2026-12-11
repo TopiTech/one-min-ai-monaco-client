@@ -146,6 +146,25 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
         prompt: 'x'.repeat(100_001),
       }),
     ).toBe(false);
+
+    // systemPrompt length and slot must also count against OpenAI-compat limits
+    expect(
+      shouldUseOneMinOpenAiCompat({
+        model: 'gpt-4.1-mini',
+        webSearch: false,
+        systemPrompt: 's'.repeat(90_000),
+        prompt: 'x'.repeat(10_001),
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldUseOneMinOpenAiCompat({
+        model: 'gpt-4.1-mini',
+        webSearch: false,
+        systemPrompt: 'sys',
+        messages: Array.from({ length: 200 }, (_, i) => ({ role: 'user', content: `m${i}` })),
+      }),
+    ).toBe(false);
   });
 
   test('buildOneMinOpenAiChatPayload clamps max_completion_tokens and preserves messages', () => {

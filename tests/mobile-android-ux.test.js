@@ -303,6 +303,8 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
         'assertEquals("com.topitech.oneminai", appContext.getPackageName())',
       );
       expect(mainActivity).toContain('long contentLength = conn.getContentLengthLong()');
+      expect(mainActivity).toContain('File outFile = resolveUniqueTargetFile(targetDir, safeName)');
+      expect(mainActivity).toContain('return new SaveResult(outFile.getName(), outFile.getAbsolutePath())');
     });
   });
 });

@@ -217,8 +217,10 @@ export function createImageManager(dom, options = {}) {
   let _isGenerating = false;
   let _isUploading = false;
   let _assetUploadEpoch = 0;
+  let _assetUploadController = null;
   let _referenceUploadCount = 0;
   let _referenceUploadEpoch = 0;
+  const _referenceUploadControllers = new Set();
   let _lightboxKeyHandler = null;
   /** @type {string[]} Asset keys or URLs attached as reference images. */
   let _referenceImages = [];
@@ -570,13 +572,19 @@ export function createImageManager(dom, options = {}) {
 
     const provider = getActiveProvider();
     const uploadEpoch = _referenceUploadEpoch;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (controller) _referenceUploadControllers.add(controller);
     const generateBtn = dom.generateImage;
     _referenceUploadCount++;
     if (generateBtn) generateBtn.disabled = true;
 
     try {
       for (const file of fileList) {
-        if (_referenceUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+        if (
+          _referenceUploadEpoch !== uploadEpoch ||
+          getActiveProvider() !== provider ||
+          controller?.signal?.aborted
+        ) {
           break;
         }
         if (_referenceImages.length >= _referenceSupport.max) {
@@ -589,27 +597,40 @@ export function createImageManager(dom, options = {}) {
           const data = await api(`/api/assets/upload?provider=${encodeURIComponent(provider)}`, {
             method: 'POST',
             body: formData,
+            signal: controller?.signal,
           });
-          if (_referenceUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+          if (
+            _referenceUploadEpoch !== uploadEpoch ||
+            getActiveProvider() !== provider ||
+            controller?.signal?.aborted
+          ) {
             break;
           }
           const value = uploadedAssetValue(data);
           if (!value) throw new Error(t('img_upload_failed', { error: 'no asset key returned' }));
           addReferenceImage(value);
         } catch (err) {
-          if (_referenceUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+          if (
+            _referenceUploadEpoch !== uploadEpoch ||
+            getActiveProvider() !== provider ||
+            controller?.signal?.aborted ||
+            err?.name === 'AbortError'
+          ) {
             break;
           }
           toast.error(t('img_upload_failed', { error: err?.message || err }));
         }
       }
     } finally {
-      _referenceUploadCount = Math.max(0, _referenceUploadCount - 1);
-      if (generateBtn) {
-        generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
+      if (controller) _referenceUploadControllers.delete(controller);
+      if (_referenceUploadEpoch === uploadEpoch) {
+        _referenceUploadCount = Math.max(0, _referenceUploadCount - 1);
+        if (generateBtn) {
+          generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
+        }
+        const input = document.getElementById('referenceImageInput');
+        if (input) input.value = '';
       }
-      const input = document.getElementById('referenceImageInput');
-      if (input) input.value = '';
     }
   }
 
@@ -907,6 +928,27 @@ export function createImageManager(dom, options = {}) {
       window.addEventListener('provider-changed', () => {
         ++_assetUploadEpoch;
         ++_referenceUploadEpoch;
+        if (_assetUploadController) {
+          _assetUploadController.abort();
+          _assetUploadController = null;
+        }
+        for (const ctrl of _referenceUploadControllers) {
+          ctrl.abort();
+        }
+        _referenceUploadControllers.clear();
+        _isUploading = false;
+        _referenceUploadCount = 0;
+        if (dom.generateImage) dom.generateImage.disabled = _isGenerating;
+        if (dom.uploadAsset) dom.uploadAsset.disabled = false;
+        if (typeof document !== 'undefined') {
+          const assetInput = document.getElementById('assetInput');
+          if (assetInput) {
+            assetInput.disabled = false;
+            assetInput.value = '';
+          }
+          const refInput = document.getElementById('referenceImageInput');
+          if (refInput) refInput.value = '';
+        }
         if (_referenceImages.length > 0) {
           _referenceImages = [];
           renderReferenceImages();
@@ -1753,6 +1795,8 @@ export function createImageManager(dom, options = {}) {
     const assetInput = typeof document !== 'undefined' ? document.getElementById('assetInput') : null;
     const provider = getActiveProvider();
     const uploadEpoch = _assetUploadEpoch;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    _assetUploadController = controller;
 
     if (generateBtn) generateBtn.disabled = true;
     if (uploadBtn) uploadBtn.disabled = true;
@@ -1765,8 +1809,13 @@ export function createImageManager(dom, options = {}) {
       const data = await api(`/api/assets/upload?provider=${encodeURIComponent(provider)}`, {
         method: 'POST',
         body: fd,
+        signal: controller?.signal,
       });
-      if (_assetUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+      if (
+        _assetUploadEpoch !== uploadEpoch ||
+        getActiveProvider() !== provider ||
+        controller?.signal?.aborted
+      ) {
         return;
       }
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
@@ -1779,19 +1828,29 @@ export function createImageManager(dom, options = {}) {
       }
       toast.success(t('img_upload_complete'));
     } catch (e) {
-      if (_assetUploadEpoch !== uploadEpoch || getActiveProvider() !== provider) {
+      if (
+        _assetUploadEpoch !== uploadEpoch ||
+        getActiveProvider() !== provider ||
+        controller?.signal?.aborted ||
+        e?.name === 'AbortError'
+      ) {
         return;
       }
       toast.error(t('img_upload_failed', { error: e.message }));
     } finally {
-      _isUploading = false;
-      if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
-      if (uploadBtn) uploadBtn.disabled = false;
-      if (assetInput) {
-        assetInput.disabled = false;
-        assetInput.value = '';
+      if (_assetUploadController === controller) {
+        _assetUploadController = null;
       }
-      if (onStatusChange) onStatusChange(t('status_ready'), 'ok');
+      if (_assetUploadEpoch === uploadEpoch) {
+        _isUploading = false;
+        if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
+        if (uploadBtn) uploadBtn.disabled = false;
+        if (assetInput) {
+          assetInput.disabled = false;
+          assetInput.value = '';
+        }
+        if (onStatusChange) onStatusChange(t('status_ready'), 'ok');
+      }
     }
   }
 

@@ -31,7 +31,7 @@ function isValidPortString(portStr) {
 }
 
 export function isAllowedHostHeader(hostStr) {
-  const localHostMatch = /^(?:127\.0\.0\.1|localhost)(?::(\d+))?$/i.exec(hostStr || '');
+  const localHostMatch = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i.exec(hostStr || '');
   if (localHostMatch) return isValidPortString(localHostMatch[1]);
   const normalizedHost = String(hostStr).toLowerCase();
   for (const o of customOrigins) {
@@ -46,7 +46,7 @@ export function isAllowedHostHeader(hostStr) {
 
 export function isAllowedOriginStr(originStr) {
   if (!originStr || typeof originStr !== 'string') return false;
-  const localOriginMatch = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::(\d+))?$/i.exec(originStr);
+  const localOriginMatch = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i.exec(originStr);
   if (localOriginMatch) return isValidPortString(localOriginMatch[1]);
   if (/^https?:\/\//i.test(originStr)) {
     try {

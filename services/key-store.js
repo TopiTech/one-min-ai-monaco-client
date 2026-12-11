@@ -170,9 +170,18 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
   }
   isLoadingStoredKeys = true;
   try {
-    if (!fs.existsSync(filePath)) {
-      memoryKeysCache = {};
-      return memoryKeysCache;
+    let stat;
+    try {
+      stat = fs.lstatSync(filePath);
+    } catch (statErr) {
+      if (statErr?.code === 'ENOENT') {
+        memoryKeysCache = {};
+        return memoryKeysCache;
+      }
+      throw statErr;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('Target API key file is a symbolic link, reading blocked');
     }
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);

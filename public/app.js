@@ -645,6 +645,18 @@ if (typeof imageManager.refreshCapabilities === 'function') {
 }
 
 let _assetUploadInFlight = false;
+let _assetUploadAppEpoch = 0;
+let _assetUploadBtnOriginalText = null;
+window.addEventListener?.('provider-changed', () => {
+  ++_assetUploadAppEpoch;
+  _assetUploadInFlight = false;
+  if (dom.uploadAsset) {
+    dom.uploadAsset.disabled = false;
+    if (_assetUploadBtnOriginalText !== null) {
+      dom.uploadAsset.textContent = _assetUploadBtnOriginalText;
+    }
+  }
+});
 async function handleAssetUpload(file) {
   if (!file) {
     toast.warning(t('select_image_file'));
@@ -652,8 +664,10 @@ async function handleAssetUpload(file) {
   }
   if (_assetUploadInFlight) return;
   _assetUploadInFlight = true;
+  const uploadEpoch = _assetUploadAppEpoch;
   const btn = dom.uploadAsset;
   const originalText = btn?.textContent;
+  _assetUploadBtnOriginalText = originalText ?? null;
   if (btn) {
     btn.disabled = true;
     btn.textContent = t('uploading');
@@ -661,10 +675,13 @@ async function handleAssetUpload(file) {
   try {
     await imageManager.performAssetUpload(file, setStatus);
   } finally {
-    _assetUploadInFlight = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = originalText;
+    if (uploadEpoch === _assetUploadAppEpoch) {
+      _assetUploadInFlight = false;
+      _assetUploadBtnOriginalText = null;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
     }
   }
 }

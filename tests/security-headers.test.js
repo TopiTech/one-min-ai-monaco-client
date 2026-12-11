@@ -87,6 +87,17 @@ describe('security header regression', () => {
       expect(isAllowedHostHeader('localhost:99999')).toBe(false);
       expect(isAllowedOriginStr('http://localhost:99999')).toBe(false);
       expect(isAllowedOriginStr('http://localhost:38517')).toBe(true);
+
+      // IPv6 loopback [::1] must match isLocalRequest() in utils/errors.js
+      expect(isAllowedHostHeader('[::1]')).toBe(true);
+      expect(isAllowedHostHeader('[::1]:3000')).toBe(true);
+      expect(isAllowedHostHeader('[::1]:99999')).toBe(false);
+      expect(isAllowedHostHeader('[::1]:')).toBe(false);
+      expect(isAllowedOriginStr('http://[::1]')).toBe(true);
+      expect(isAllowedOriginStr('http://[::1]:3000')).toBe(true);
+      expect(isAllowedOriginStr('https://[::1]:8443')).toBe(true);
+      expect(isAllowedOriginStr('http://[::1]:99999')).toBe(false);
+      expect(isAllowedOriginStr('http://[::1]:3000/path')).toBe(false);
     } finally {
       process.env.NODE_ENV = prevEnv;
     }

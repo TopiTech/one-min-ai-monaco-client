@@ -64,6 +64,19 @@ describe('fs-guard', () => {
       const roots = getAllowedRoots();
       expect(roots[0]).toBe(PROJECT_ROOT);
     });
+
+    test('deduplicates duplicate roots including Windows case-insensitive PROJECT_ROOT variants', () => {
+      const altProjectRoot =
+        process.platform === 'win32'
+          ? `${PROJECT_ROOT[0] === PROJECT_ROOT[0].toLowerCase() ? PROJECT_ROOT[0].toUpperCase() : PROJECT_ROOT[0].toLowerCase()}${PROJECT_ROOT.slice(1)}`
+          : PROJECT_ROOT;
+      const customA = path.resolve('/custom/root-a');
+      const customADup =
+        process.platform === 'win32' ? `${customA[0].toLowerCase()}${customA.slice(1)}` : customA;
+      process.env.ALLOWED_ROOTS = `${altProjectRoot},${customA},${customADup}`;
+      const roots = getAllowedRoots();
+      expect(roots).toEqual([PROJECT_ROOT, customA]);
+    });
   });
 
   describe('getDefaultRoot', () => {
@@ -86,6 +99,18 @@ describe('fs-guard', () => {
     test('should return first custom root when set', () => {
       process.env.ALLOWED_ROOTS = '/custom/root';
       expect(getDefaultRoot()).toBe(path.resolve('/custom/root'));
+    });
+
+    test('skips Windows case-variant of PROJECT_ROOT when picking default root', () => {
+      const altProjectRoot =
+        process.platform === 'win32'
+          ? `${PROJECT_ROOT[0] === PROJECT_ROOT[0].toLowerCase() ? PROJECT_ROOT[0].toUpperCase() : PROJECT_ROOT[0].toLowerCase()}${PROJECT_ROOT.slice(1)}`
+          : PROJECT_ROOT;
+      process.env.ALLOWED_ROOTS = `${altProjectRoot},/custom/next`;
+      expect(getDefaultRoot()).toBe(path.resolve('/custom/next'));
+
+      process.env.ALLOWED_ROOTS = altProjectRoot;
+      expect(getDefaultRoot()).toBe(PROJECT_ROOT);
     });
   });
 

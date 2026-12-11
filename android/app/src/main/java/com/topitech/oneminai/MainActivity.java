@@ -1054,12 +1054,33 @@ public class MainActivity extends BridgeActivity {
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             throw new IOException("Failed to create downloads directory");
         }
-        File outFile = new File(targetDir, safeName);
+        File outFile = resolveUniqueTargetFile(targetDir, safeName);
         try (OutputStream out = new FileOutputStream(outFile)) {
             out.write(data);
             out.flush();
         }
-        return new SaveResult(safeName, outFile.getAbsolutePath());
+        return new SaveResult(outFile.getName(), outFile.getAbsolutePath());
+    }
+
+    private static File resolveUniqueTargetFile(File targetDir, String safeName) {
+        File candidate = new File(targetDir, safeName);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        int dotIdx = safeName.lastIndexOf('.');
+        String stem = (dotIdx > 0 && dotIdx < safeName.length() - 1)
+            ? safeName.substring(0, dotIdx)
+            : safeName;
+        String ext = (dotIdx > 0 && dotIdx < safeName.length() - 1)
+            ? safeName.substring(dotIdx)
+            : "";
+        for (int i = 1; i <= 1000; i++) {
+            File numbered = new File(targetDir, stem + " (" + i + ")" + ext);
+            if (!numbered.exists()) {
+                return numbered;
+            }
+        }
+        return new File(targetDir, stem + "-" + UUID.randomUUID().toString() + ext);
     }
 
     private static byte[] decodeBase64Payload(String base64Input) throws IOException {

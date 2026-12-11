@@ -164,4 +164,26 @@ describe('services/key-store.js', () => {
     expect(getApiKey('constructor')).toBe('');
     expect(getApiKeySource('toString')).toBe('none');
   });
+
+  test('refuses to read stored API keys through a symbolic link', () => {
+    const outsideTarget = path.join(path.dirname(tmpKeyFile), 'outside.json');
+    fs.writeFileSync(outsideTarget, JSON.stringify({ '1min': 'should_not_be_loaded' }), 'utf8');
+
+    let symlinkCreated = true;
+    try {
+      fs.symlinkSync(outsideTarget, tmpKeyFile);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+        symlinkCreated = false;
+      } else {
+        throw err;
+      }
+    }
+
+    if (symlinkCreated) {
+      resetKeyStoreCache();
+      expect(getApiKey('1min')).toBe('');
+      expect(getApiKeySource('1min')).toBe('none');
+    }
+  });
 });
