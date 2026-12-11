@@ -58,6 +58,80 @@ export class GatewayTimeoutError extends HttpError {
   }
 }
 
+const STATUS_ERROR_CODES = Object.freeze({
+  400: 'INVALID_REQUEST',
+  401: 'UNAUTHORIZED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  408: 'REQUEST_TIMEOUT',
+  409: 'CONFLICT',
+  413: 'PAYLOAD_TOO_LARGE',
+  415: 'UNSUPPORTED_MEDIA_TYPE',
+  422: 'UNPROCESSABLE_ENTITY',
+  429: 'TOO_MANY_REQUESTS',
+  499: 'CLIENT_CLOSED_REQUEST',
+  500: 'INTERNAL_ERROR',
+  501: 'NOT_IMPLEMENTED',
+  502: 'BAD_GATEWAY',
+  503: 'SERVICE_UNAVAILABLE',
+  504: 'GATEWAY_TIMEOUT',
+});
+
+/**
+ * Default machine-readable code for an HTTP status. Every JSON error body the
+ * API returns carries a `code`, so callers can branch on it without parsing
+ * message text; this keeps that guarantee for call sites that have no more
+ * specific code.
+ *
+ * @param {number} status
+ * @returns {string}
+ */
+export function defaultErrorCodeForStatus(status) {
+  const numericStatus = Number(status);
+  if (STATUS_ERROR_CODES[numericStatus]) return STATUS_ERROR_CODES[numericStatus];
+  return numericStatus >= 500 ? 'INTERNAL_ERROR' : 'UNKNOWN_ERROR';
+}
+
+/**
+ * Builds the canonical JSON error body: `{ error, code }` plus optional extra
+ * fields (e.g. `details`, `hint`).
+ *
+ * @param {string} message
+ * @param {string} [code]
+ * @param {Record<string, unknown>} [extra]
+ * @returns {{ error: string, code: string } & Record<string, unknown>}
+ */
+export function buildErrorBody(message, code, extra) {
+  /** @type {{ error: string, code: string } & Record<string, unknown>} */
+  const body = {
+    error: typeof message === 'string' && message ? message : 'Internal Server Error',
+    code: typeof code === 'string' && code ? code : 'UNKNOWN_ERROR',
+  };
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    Object.assign(body, extra);
+  }
+  return body;
+}
+
+/**
+ * Sends the canonical JSON error body. Hand-rolled `res.status().json({ error })`
+ * responses used to omit `code`, which made the API contract depend on which
+ * layer produced the failure.
+ *
+ * @param {import('express').Response} res
+ * @param {number} status
+ * @param {string} message
+ * @param {string} [code]
+ * @param {Record<string, unknown>} [extra]
+ */
+export function sendJsonError(res, status, message, code, extra) {
+  const numericStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
+  res
+    .status(numericStatus)
+    .json(buildErrorBody(message, code || defaultErrorCodeForStatus(numericStatus), extra));
+  return res;
+}
+
 /**
  * Builds a 400 error for request validation failures. The message is repeated
  * inside `payload` because the global error handler prefers `payload.message`

@@ -29,6 +29,7 @@ import {
   readSpecificLines,
   readHeadBytes,
   readJsonStoreFile,
+  classifyDirectoryEntry,
 } from '../utils/fs-utils.js';
 import { countTokensMultiple } from '../utils/tokenizer.js';
 import { validateCodeSyntaxAsync, extractSymbols, getProjectMetadata } from '../services/code-analyzer.js';
@@ -37,6 +38,8 @@ import {
   ForbiddenError,
   HttpError,
   NotFoundError,
+  defaultErrorCodeForStatus,
+  sendJsonError,
   shouldExposeErrorText,
 } from '../utils/errors.js';
 import { redactSecrets, sanitizeLogText } from '../utils/sanitize.js';
@@ -737,7 +740,12 @@ router.post('/sessions', async (req, res, next) => {
       try {
         validatedCwd = await resolveValidatedAgentDirectory(validatePath(cwd));
       } catch (err) {
-        return res.status(err.status || 400).json({ error: `Invalid working directory: ${err.message}` });
+        return sendJsonError(
+          res,
+          err.status || 400,
+          `Invalid working directory: ${err.message}`,
+          'INVALID_WORKING_DIR',
+        );
       }
     } else {
       validatedCwd = getDefaultRoot();
@@ -755,7 +763,7 @@ router.post('/sessions', async (req, res, next) => {
 
     const creationOutcome = await sessionLock.acquire('system:sessions-create', async () => {
       if (sessions.has(sessionId)) {
-        return { errorStatus: 409, error: 'Session ID already exists' };
+        return { errorStatus: 409, errorCode: 'SESSION_EXISTS', error: 'Session ID already exists' };
       }
 
       const maxSessions = serverConfig.agentMaxSessions;
@@ -787,6 +795,7 @@ router.post('/sessions', async (req, res, next) => {
         if (sessions.size >= maxSessions) {
           return {
             errorStatus: 503,
+            errorCode: 'MAX_SESSIONS_REACHED',
             error:
               'Maximum concurrent sessions reached and all sessions are currently running. Try again later.',
           };
@@ -798,7 +807,12 @@ router.post('/sessions', async (req, res, next) => {
     });
 
     if (creationOutcome.errorStatus) {
-      return res.status(creationOutcome.errorStatus).json({ error: creationOutcome.error });
+      return sendJsonError(
+        res,
+        creationOutcome.errorStatus,
+        creationOutcome.error,
+        creationOutcome.errorCode,
+      );
     }
     if (creationOutcome.evictedPending) {
       savePendingCommands();
@@ -853,9 +867,12 @@ router.post('/tokenize', (req, res, next) => {
     const texts = parsed.data.texts !== undefined ? parsed.data.texts : [parsed.data.text ?? ''];
     const totalChars = texts.reduce((sum, item) => sum + item.length, 0);
     if (totalChars > MAX_TOKENIZE_TOTAL_CHARS) {
-      return res
-        .status(400)
-        .json({ error: `Total tokenize input exceeds ${MAX_TOKENIZE_TOTAL_CHARS} characters` });
+      return sendJsonError(
+        res,
+        400,
+        `Total tokenize input exceeds ${MAX_TOKENIZE_TOTAL_CHARS} characters`,
+        'INVALID_REQUEST',
+      );
     }
     const counts = countTokensMultiple(texts);
     res.json({ counts, total: counts.reduce((a, b) => a + b, 0) });
@@ -973,10 +990,14 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
     if (effectiveRequireApproval) {
       const approvalOutcome = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
         if (sessions.get(session.id) !== session) {
-          return { errorStatus: 404, error: 'Session not found' };
+          return { errorStatus: 404, errorCode: 'SESSION_NOT_FOUND', error: 'Session not found' };
         }
         if (session.status === 'running') {
-          return { errorStatus: 409, error: 'A command is already running in this session.' };
+          return {
+            errorStatus: 409,
+            errorCode: 'COMMAND_ALREADY_RUNNING',
+            error: 'A command is already running in this session.',
+          };
         }
         if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) {
           return { aborted: true };
@@ -1002,7 +1023,12 @@ router.post('/sessions/:id/commands', async (req, res, next) => {
         return;
       }
       if (approvalOutcome.errorStatus) {
-        return res.status(approvalOutcome.errorStatus).json({ error: approvalOutcome.error });
+        return sendJsonError(
+          res,
+          approvalOutcome.errorStatus,
+          approvalOutcome.error,
+          approvalOutcome.errorCode,
+        );
       }
       savePendingCommands();
 
@@ -1883,9 +1909,11 @@ router.get('/sessions/:id/dir', async (req, res, next) => {
       if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.venv') continue;
       const itemPath = path.join(realPath, entry.name);
       if (isProtectedPathForListing(itemPath)) continue;
+      const entryType = await classifyDirectoryEntry(itemPath, entry);
+      if (entryType === 'skip') continue;
       listable.push({
         name: entry.name,
-        isDirectory: entry.isDirectory(),
+        isDirectory: entryType === 'directory',
         path: itemPath,
       });
       // Read one entry past the cap so truncation is reported accurately.
@@ -2730,7 +2758,13 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
     });
 
     if (!res.writableEnded && !res.destroyed) {
-      res.status(responsePayload.status).json(responsePayload.body);
+      const body = { ...responsePayload.body };
+      // Keep the diff route on the same error envelope as every other API
+      // failure: `code` must be present whenever the request failed.
+      if (responsePayload.status >= 400 && typeof body.code !== 'string') {
+        body.code = defaultErrorCodeForStatus(responsePayload.status);
+      }
+      res.status(responsePayload.status).json(body);
     }
   } catch (err) {
     next(err);

@@ -1,6 +1,7 @@
 import helmet from 'helmet';
 import crypto from 'crypto';
 import logger from '../utils/logger.js';
+import { sendJsonError } from '../utils/errors.js';
 import { isAndroidPlatform } from '../config/server.js';
 
 const customOrigins = (process.env.ALLOWED_CORS_ORIGINS || '')
@@ -76,11 +77,11 @@ export function isAllowedOriginStr(originStr) {
 export function hostHeaderValidation(req, res, next) {
   const host = req.get('host');
   if (!host) {
-    return res.status(400).json({ error: 'Host header is required' });
+    return sendJsonError(res, 400, 'Host header is required', 'MISSING_HOST_HEADER');
   }
   if (!isAllowedHostHeader(host)) {
     logger.warn('Blocked request with suspicious Host header', { host });
-    return res.status(403).json({ error: 'Access denied: Invalid Host header' });
+    return sendJsonError(res, 403, 'Access denied: Invalid Host header', 'INVALID_HOST_HEADER');
   }
   next();
 }
@@ -153,7 +154,7 @@ export function corsHeaders(req, res, next) {
       res.setHeader('Access-Control-Max-Age', '86400');
     } else {
       logger.warn('CORS request blocked from origin', { origin });
-      return res.status(403).json({ error: 'CORS request blocked: Origin not allowed' });
+      return sendJsonError(res, 403, 'CORS request blocked: Origin not allowed', 'CORS_ORIGIN_NOT_ALLOWED');
     }
   }
   if (req.method === 'OPTIONS') {

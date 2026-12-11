@@ -6,7 +6,7 @@ import {
   extractFailureMessage,
   parseResponsePayload,
 } from '../../utils/api-client.js';
-import { HttpError, shouldExposeErrorText } from '../../utils/errors.js';
+import { HttpError, sendJsonError, shouldExposeErrorText } from '../../utils/errors.js';
 import logger from '../../utils/logger.js';
 import { serverConfig } from '../../config/server.js';
 import { redactSecrets, sanitizeLogText } from '../../utils/sanitize.js';
@@ -452,10 +452,13 @@ router.post('/stream', async (req, res, next) => {
       const exposeErrorText = shouldExposeErrorText(response.status, req);
       const rawDetail = errorPayload?.error?.message || errorPayload?.message || 'Upstream API Error';
       const safeDetail = sanitizeLogText(redactSecrets(String(rawDetail)), 1000);
-      return res.status(response.status).json({
-        error: `1min.ai API error: ${response.status}`,
-        details: exposeErrorText ? safeDetail : 'Upstream API Error',
-      });
+      return sendJsonError(
+        res,
+        response.status,
+        `1min.ai API error: ${response.status}`,
+        'UPSTREAM_API_ERROR',
+        { details: exposeErrorText ? safeDetail : 'Upstream API Error' },
+      );
     }
 
     const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();

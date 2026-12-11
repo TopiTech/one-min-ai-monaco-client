@@ -41,6 +41,33 @@ export async function readHeadBytes(filePath, maxBytes) {
 }
 
 /**
+ * Classifies a directory entry for listings.
+ *
+ * `Dirent.isDirectory()` is false for every symbolic link and Windows junction,
+ * so a linked directory would be listed as a file: the explorer then tried to
+ * open it as text and the request failed with "not a regular file". Resolve the
+ * link target instead, and skip entries whose target no longer exists.
+ *
+ * @param {string} fullPath Absolute path of the entry.
+ * @param {import('fs').Dirent} entry
+ * @returns {Promise<'directory'|'file'|'skip'>}
+ */
+export async function classifyDirectoryEntry(fullPath, entry) {
+  if (!entry || typeof entry.name !== 'string') return 'skip';
+  if (typeof entry.isSymbolicLink !== 'function' || !entry.isSymbolicLink()) {
+    return typeof entry.isDirectory === 'function' && entry.isDirectory() ? 'directory' : 'file';
+  }
+  try {
+    const stat = await fs.stat(fullPath);
+    return stat.isDirectory() ? 'directory' : 'file';
+  } catch {
+    // Broken or unreadable link: keep it out of the listing instead of
+    // advertising an entry that can never be opened.
+    return 'skip';
+  }
+}
+
+/**
  * Moves a persisted JSON store that can no longer be parsed out of the way.
  *
  * A truncated or hand-edited store otherwise looks like "no data": the caller

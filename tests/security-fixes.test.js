@@ -623,7 +623,10 @@ describe('Security fixes regression', () => {
 
         await assetProxyHandler(req, res, next);
         expect(status).toHaveBeenCalledWith(403);
-        expect(json).toHaveBeenCalledWith({ error: 'Unsupported content type from upstream' });
+        expect(json).toHaveBeenCalledWith({
+          error: 'Unsupported content type from upstream',
+          code: 'UNSUPPORTED_ASSET_CONTENT_TYPE',
+        });
         expect(next).not.toHaveBeenCalled();
       } finally {
         globalThis.fetch = prevFetch;
@@ -714,7 +717,10 @@ describe('Security fixes regression', () => {
 
         await assetProxyHandler(req, res, next);
         expect(status).toHaveBeenCalledWith(413);
-        expect(json).toHaveBeenCalledWith({ error: 'Asset proxy response too large' });
+        expect(json).toHaveBeenCalledWith({
+          error: 'Asset proxy response too large',
+          code: 'ASSET_PROXY_RESPONSE_TOO_LARGE',
+        });
         expect(next).not.toHaveBeenCalled();
       } finally {
         serverConfig.assetProxyMaxSize = prevMax;

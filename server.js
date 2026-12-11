@@ -29,6 +29,7 @@ import {
   HttpError,
   ForbiddenError,
   BadRequestError,
+  buildErrorBody,
   isLocalRequest,
   shouldExposeErrorText,
 } from './utils/errors.js';
@@ -75,7 +76,7 @@ function buildRateLimit(overrides = {}) {
   return rateLimit({
     windowMs: serverConfig.rateLimitWindowMs,
     max: serverConfig.rateLimitMax,
-    message: { error: 'Too many requests, please try again later.' },
+    message: { error: 'Too many requests, please try again later.', code: 'TOO_MANY_REQUESTS' },
     standardHeaders: true,
     legacyHeaders: false,
     ...overrides,
@@ -581,7 +582,7 @@ export function createApp(options = {}) {
   // failure instead of falling through to Express' default HTML 404 page,
   // which callers cannot parse.
   app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'Not Found', code: 'NOT_FOUND' });
+    res.status(404).json(buildErrorBody('Not Found', 'NOT_FOUND'));
   });
 
   app.use((err, req, res, next) => {

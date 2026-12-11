@@ -15,7 +15,12 @@ import {
   isProtectedPathForListing,
 } from '../utils/fs-guard.js';
 import { detectBinaryContent, isValidUtf8 } from '../utils/mime-guard.js';
-import { atomicWriteTextFile, readSpecificLines, readHeadBytes } from '../utils/fs-utils.js';
+import {
+  atomicWriteTextFile,
+  readSpecificLines,
+  readHeadBytes,
+  classifyDirectoryEntry,
+} from '../utils/fs-utils.js';
 import { serverConfig } from '../config/server.js';
 import { BadRequestError, ForbiddenError, HttpError, NotFoundError } from '../utils/errors.js';
 
@@ -269,10 +274,14 @@ router.get('/list', async (req, res, next) => {
         if (isProtectedPathForListing(fullPath)) {
           continue;
         }
+        const entryType = await classifyDirectoryEntry(fullPath, entry);
+        if (entryType === 'skip') {
+          continue;
+        }
         items.push({
           name: entry.name,
           path: fullPath,
-          isDirectory: entry.isDirectory(),
+          isDirectory: entryType === 'directory',
         });
         if (items.length >= maxListEntries) {
           // Peek ahead for any non-protected entry to determine if truncation occurred.

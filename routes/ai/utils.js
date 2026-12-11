@@ -1,4 +1,5 @@
 import { serverConfig } from '../../config/server.js';
+import { sendJsonError } from '../../utils/errors.js';
 import { z } from 'zod';
 
 export function getDefaultModel(type) {
@@ -104,7 +105,7 @@ export function bindRequestAbortSignal(res) {
 export function handleAbortedOrNext(err, controller, res, next) {
   if (controller.signal.aborted && (res.writableEnded || res.destroyed)) return;
   if (controller.signal.aborted && !res.headersSent) {
-    res.status(499).json({ error: 'Client Closed Request' });
+    sendJsonError(res, 499, 'Client Closed Request', 'CLIENT_CLOSED_REQUEST');
     return;
   }
   next(err);

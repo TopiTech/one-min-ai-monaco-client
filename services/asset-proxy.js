@@ -1,5 +1,6 @@
 import { serverConfig } from '../config/server.js';
 import { isS3BucketUrl } from '../utils/asset-utils.js';
+import { sendJsonError } from '../utils/errors.js';
 
 export class ProxySizeLimitError extends Error {
   constructor(limitBytes) {
@@ -105,18 +106,18 @@ export async function assetProxyHandler(req, res, next) {
       (rawUrl !== undefined && typeof rawUrl !== 'string') ||
       (rawKey !== undefined && typeof rawKey !== 'string')
     ) {
-      return res.status(400).json({ error: 'url and key must be strings' });
+      return sendJsonError(res, 400, 'url and key must be strings', 'INVALID_ASSET_QUERY');
     }
     const url = typeof rawUrl === 'string' ? rawUrl : '';
     const key = typeof rawKey === 'string' ? rawKey : '';
     if (!url && !key) {
-      return res.status(400).json({ error: 'url or key is required' });
+      return sendJsonError(res, 400, 'url or key is required', 'INVALID_ASSET_QUERY');
     }
 
     let targetUrl = url;
     if (!targetUrl && key) {
       if (!isSafeAssetProxyKey(key)) {
-        return res.status(400).json({ error: 'Invalid asset key' });
+        return sendJsonError(res, 400, 'Invalid asset key', 'INVALID_ASSET_KEY');
       }
       targetUrl = `${serverConfig.assetBaseUrl}/${key.replace(/^\//, '')}`;
     }
@@ -125,15 +126,20 @@ export async function assetProxyHandler(req, res, next) {
     try {
       parsed = new URL(targetUrl);
     } catch {
-      return res.status(400).json({ error: 'Invalid URL format' });
+      return sendJsonError(res, 400, 'Invalid URL format', 'INVALID_ASSET_URL');
     }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return res.status(400).json({ error: 'Only http and https protocols are supported' });
+      return sendJsonError(
+        res,
+        400,
+        'Only http and https protocols are supported',
+        'UNSUPPORTED_ASSET_PROTOCOL',
+      );
     }
 
     if (!isTrustedAssetUrl(parsed)) {
-      return res.status(403).json({ error: 'Access denied: Untrusted asset host' });
+      return sendJsonError(res, 403, 'Access denied: Untrusted asset host', 'UNTRUSTED_ASSET_HOST');
     }
 
     abort = buildAssetProxyAbortSignal(serverConfig.assetProxyTimeoutMs);
@@ -164,7 +170,7 @@ export async function assetProxyHandler(req, res, next) {
             return;
           }
           if (err?.name === 'AbortError' || abort.isTimedOut()) {
-            return res.status(504).json({ error: 'Asset proxy request timed out' });
+            return sendJsonError(res, 504, 'Asset proxy request timed out', 'ASSET_PROXY_TIMEOUT');
           }
           throw err;
         }
@@ -174,16 +180,31 @@ export async function assetProxyHandler(req, res, next) {
           await response.body?.cancel?.().catch(() => {});
           redirectCount++;
           if (redirectCount > MAX_REDIRECTS) {
-            return res.status(502).json({ error: 'Too many redirects from upstream asset host' });
+            return sendJsonError(
+              res,
+              502,
+              'Too many redirects from upstream asset host',
+              'ASSET_PROXY_TOO_MANY_REDIRECTS',
+            );
           }
           let redirectTarget;
           try {
             redirectTarget = new URL(locationHeader, currentUrl);
           } catch {
-            return res.status(502).json({ error: 'Invalid redirect location from upstream' });
+            return sendJsonError(
+              res,
+              502,
+              'Invalid redirect location from upstream',
+              'ASSET_PROXY_INVALID_REDIRECT',
+            );
           }
           if (!isTrustedAssetUrl(redirectTarget)) {
-            return res.status(403).json({ error: 'Access denied: Untrusted redirect host' });
+            return sendJsonError(
+              res,
+              403,
+              'Access denied: Untrusted redirect host',
+              'UNTRUSTED_REDIRECT_HOST',
+            );
           }
           currentUrl = redirectTarget.toString();
           continue;
@@ -193,13 +214,18 @@ export async function assetProxyHandler(req, res, next) {
 
       if (!response.ok) {
         await response.body?.cancel?.().catch(() => {});
-        return res.status(response.status).json({ error: `Failed to fetch asset: ${response.statusText}` });
+        return sendJsonError(
+          res,
+          response.status,
+          `Failed to fetch asset: ${response.statusText}`,
+          'ASSET_FETCH_FAILED',
+        );
       }
 
       const contentLength = parseContentLength(response.headers.get('content-length'));
       if (contentLength !== null && contentLength > serverConfig.assetProxyMaxSize) {
         await response.body?.cancel?.().catch(() => {});
-        return res.status(413).json({ error: 'Asset proxy response too large' });
+        return sendJsonError(res, 413, 'Asset proxy response too large', 'ASSET_PROXY_RESPONSE_TOO_LARGE');
       }
 
       const contentType = response.headers.get('content-type') || 'application/octet-stream';
@@ -211,7 +237,12 @@ export async function assetProxyHandler(req, res, next) {
         /\+xml$/i.test(normalizedMime)
       ) {
         await response.body?.cancel?.().catch(() => {});
-        return res.status(403).json({ error: 'Unsupported content type from upstream' });
+        return sendJsonError(
+          res,
+          403,
+          'Unsupported content type from upstream',
+          'UNSUPPORTED_ASSET_CONTENT_TYPE',
+        );
       }
       const isInlineSafeMedia =
         /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/.test(normalizedMime) ||
@@ -323,13 +354,18 @@ export async function assetProxyHandler(req, res, next) {
     }
     if (err?.name === 'ProxySizeLimitError') {
       if (!res.headersSent) {
-        return res.status(err.status).json({ error: 'Asset proxy response too large' });
+        return sendJsonError(
+          res,
+          err.status,
+          'Asset proxy response too large',
+          'ASSET_PROXY_RESPONSE_TOO_LARGE',
+        );
       }
       res.destroy(err);
       return;
     }
     if ((err?.name === 'AbortError' || abort?.isTimedOut?.()) && !res.headersSent) {
-      return res.status(504).json({ error: 'Asset proxy request timed out' });
+      return sendJsonError(res, 504, 'Asset proxy request timed out', 'ASSET_PROXY_TIMEOUT');
     }
     if (res.headersSent) {
       res.destroy(err);
