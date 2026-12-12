@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `/api/health` no longer exposes internal 1min.ai error messages
-  (`models.error` → boolean `syncFailed`).
+- `/api/health` reports per-provider model sync status (`ok`, `lastSync`,
+  `error`, `source`) so the UI can explain why a catalog fell back to the
+  built-in list.
 - Image extraction falls back to `aiRecord.output` to support newer
   1min.ai response shapes.
 - `docs/api-specifications.md` aligned with current 1min.ai field names.

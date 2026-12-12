@@ -681,6 +681,58 @@ function unwrapCdataOrUnescape(val) {
  */
 const FORBIDDEN_TOOL_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * Builds a finder equivalent to `indexOf` that never matches inside a
+ * `<![CDATA[...]]>` span of `haystackLower`.
+ *
+ * CDATA spans are located once and looked up by binary search: the previous
+ * per-call `indexOf('<![cdata[', pos)` re-scanned the whole remainder for
+ * every lookup, which is quadratic when a payload has many parameters and no
+ * CDATA at all.
+ *
+ * @param {string} haystackLower Lower-cased haystack.
+ * @returns {(targetLower: string, fromIdx?: number) => number}
+ */
+function createOutsideCdataFinder(haystackLower) {
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  let scan = haystackLower.indexOf('<![cdata[');
+  while (scan !== -1) {
+    const end = haystackLower.indexOf(']]>', scan + 9);
+    if (end === -1) {
+      spans.push([scan, Infinity]);
+      break;
+    }
+    spans.push([scan, end + 3]);
+    scan = haystackLower.indexOf('<![cdata[', end + 3);
+  }
+
+  const spanContaining = (index) => {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const [start, end] = spans[mid];
+      if (index < start) hi = mid - 1;
+      else if (index >= end) lo = mid + 1;
+      else return spans[mid];
+    }
+    return null;
+  };
+
+  return (targetLower, fromIdx = 0) => {
+    let pos = fromIdx;
+    while (pos < haystackLower.length) {
+      const matchIdx = haystackLower.indexOf(targetLower, pos);
+      if (matchIdx === -1) return -1;
+      const span = spanContaining(matchIdx);
+      if (!span) return matchIdx;
+      pos = span[1];
+    }
+    return -1;
+  };
+}
+
 function sanitizeToolParams(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -739,31 +791,15 @@ export function parseXMLTags(text) {
 
   let toolCall = null;
 
-  const findOutsideCdata = (haystackLower, targetLower, fromIdx = 0) => {
-    let pos = fromIdx;
-    while (pos < haystackLower.length) {
-      const matchIdx = haystackLower.indexOf(targetLower, pos);
-      if (matchIdx === -1) return -1;
-      const cdataIdx = haystackLower.indexOf('<![cdata[', pos);
-      if (cdataIdx !== -1 && cdataIdx < matchIdx) {
-        const cdataEnd = haystackLower.indexOf(']]>', cdataIdx + 9);
-        if (cdataEnd === -1) return -1;
-        pos = cdataEnd + 3;
-        continue;
-      }
-      return matchIdx;
-    }
-    return -1;
-  };
-
   // Custom simple parsing to prevent ReDoS on huge unclosed tags
   const lowerText = normalizedText.toLowerCase();
+  const findOutsideCdata = createOutsideCdataFinder(lowerText);
   const findTag = (tagStr) => {
     const prefix = `<${tagStr}`;
     let searchFrom = 0;
     let startIdx = -1;
     while (searchFrom < lowerText.length) {
-      const idx = findOutsideCdata(lowerText, prefix, searchFrom);
+      const idx = findOutsideCdata(prefix, searchFrom);
       if (idx === -1) return null;
       const boundaryChar = lowerText[idx + prefix.length];
       if (boundaryChar && /[\s>/]/.test(boundaryChar)) {
@@ -779,7 +815,16 @@ export function parseXMLTags(text) {
 
     // Check if it's self-closing
     if (normalizedText[endOfStartIdx - 1] === '/') {
-      return { startIdx, contentStart: endOfStartIdx + 1, content: '', tagEndIdx: endOfStartIdx + 1 };
+      // Keep the return shape identical to the regular branch: callers read
+      // startTagContent unconditionally, and omitting it made a self-closing
+      // <call_tool/> crash the whole agent loop with a TypeError.
+      return {
+        startIdx,
+        contentStart: endOfStartIdx + 1,
+        content: '',
+        tagEndIdx: endOfStartIdx + 1,
+        startTagContent: normalizedText.substring(startIdx + 1, endOfStartIdx),
+      };
     }
 
     // Check attributes (basic)
@@ -789,7 +834,7 @@ export function parseXMLTags(text) {
 
     // Find the close tag (skipping <![CDATA[...]]> spans)
     const closeTag = `</${actualTag.toLowerCase()}>`;
-    let closeIdx = findOutsideCdata(lowerText, closeTag, endOfStartIdx + 1);
+    let closeIdx = findOutsideCdata(closeTag, endOfStartIdx + 1);
     if (closeIdx === -1) {
       // Fallback: till the next <tag> or end of string
       const nextTagMatch = lowerText
@@ -821,63 +866,69 @@ export function parseXMLTags(text) {
    */
   const extractOutsideContainers = (input) => {
     const lower = input.toLowerCase();
-    const containerTags = ['call_tool', 'tool_call', 'artifact'];
-    const allTopTags = ['call_tool', 'tool_call', 'artifact', 'thought', 'thinking', 'think', 'finish'];
+    const containerTags = new Set(['call_tool', 'tool_call', 'artifact']);
+    const allTopTags = ['call_tool', 'tool_call', 'artifact', 'thinking', 'thought', 'think', 'finish'];
+
+    // One pass for openers and one for closers keeps the walk below linear.
+    // The previous implementation re-scanned the remainder of the input for
+    // every unclosed tag, which is quadratic on repeated openers (a runaway
+    // `<thought>` stream froze the UI for seconds at ~180KB).
+    const openings = [];
+    const openerRe = new RegExp(`<(${allTopTags.join('|')})(?=[\\s>/]|$)`, 'g');
+    let match;
+    while ((match = openerRe.exec(lower)) !== null) {
+      openings.push({ index: match.index, tag: match[1], startEnd: lower.indexOf('>', match.index) });
+    }
+    const closePositions = new Map();
+    const closerRe = new RegExp(`</(${allTopTags.join('|')})>`, 'g');
+    while ((match = closerRe.exec(lower)) !== null) {
+      const positions = closePositions.get(match[1]);
+      if (positions) positions.push(match.index);
+      else closePositions.set(match[1], [match.index]);
+    }
+    // `from` only grows per tag (openers are visited in document order), so
+    // the per-tag pointer never rescans a close tag already passed.
+    const closePointers = new Map();
+    const findClose = (tag, from) => {
+      const positions = closePositions.get(tag);
+      if (!positions) return -1;
+      let pointer = closePointers.get(tag) || 0;
+      while (pointer < positions.length && positions[pointer] < from) pointer++;
+      closePointers.set(tag, pointer);
+      return pointer < positions.length ? positions[pointer] : -1;
+    };
+
     let out = '';
     let cursor = 0;
+    let openingIdx = 0;
 
     while (cursor < input.length) {
-      let earliestIdx = -1;
-      let earliestTag = null;
-      for (const tag of allTopTags) {
-        const prefix = `<${tag}`;
-        let pos = cursor;
-        while (pos < lower.length) {
-          const idx = lower.indexOf(prefix, pos);
-          if (idx === -1) break;
-          const boundary = lower[idx + prefix.length];
-          if (boundary && /[\s>/]/.test(boundary)) {
-            if (earliestIdx === -1 || idx < earliestIdx) {
-              earliestIdx = idx;
-              earliestTag = tag;
-            }
-            break;
-          }
-          pos = idx + prefix.length;
-        }
-      }
-
-      if (earliestIdx === -1 || !earliestTag) {
+      while (openingIdx < openings.length && openings[openingIdx].index < cursor) openingIdx++;
+      const opening = openingIdx < openings.length ? openings[openingIdx] : null;
+      if (!opening || opening.startEnd === -1) {
         out += input.slice(cursor);
         break;
       }
+      const endOfStart = opening.startEnd;
+      out += input.slice(cursor, opening.index);
 
-      const endOfStart = lower.indexOf('>', earliestIdx);
-      if (endOfStart === -1) {
-        out += input.slice(cursor);
-        break;
-      }
-
-      out += input.slice(cursor, earliestIdx);
       const isSelfClosing = input[endOfStart - 1] === '/';
-      const closeTag = `</${earliestTag}>`;
-      const closeIdx = isSelfClosing ? endOfStart + 1 : lower.indexOf(closeTag, endOfStart + 1);
+      const closeIdx = isSelfClosing ? endOfStart + 1 : findClose(opening.tag, endOfStart + 1);
       let blockEnd;
       if (closeIdx !== -1) {
-        blockEnd = isSelfClosing ? endOfStart + 1 : closeIdx + closeTag.length;
-      } else if (containerTags.includes(earliestTag)) {
+        blockEnd = isSelfClosing ? endOfStart + 1 : closeIdx + opening.tag.length + 3;
+      } else if (containerTags.has(opening.tag)) {
         blockEnd = input.length;
       } else {
         // Unclosed non-container tag ends before the next top-level tag so a
         // following <call_tool> / <artifact> block still gets excluded.
-        const nextMatch = lower
-          .slice(endOfStart + 1)
-          .search(/<(?:call_tool|tool_call|artifact|thought|thinking|think|finish)(?=[\s>/]|$)/);
-        blockEnd = nextMatch !== -1 ? endOfStart + 1 + nextMatch : input.length;
+        let nextIdx = openingIdx + 1;
+        while (nextIdx < openings.length && openings[nextIdx].index <= endOfStart) nextIdx++;
+        blockEnd = nextIdx < openings.length ? openings[nextIdx].index : input.length;
       }
 
-      if (!containerTags.includes(earliestTag)) {
-        out += input.slice(earliestIdx, blockEnd);
+      if (!containerTags.has(opening.tag)) {
+        out += input.slice(opening.index, blockEnd);
       }
       cursor = blockEnd;
     }
@@ -907,10 +958,11 @@ export function parseXMLTags(text) {
     const toolName = nameMatch ? nameMatch[1] : '';
 
     const lowerInner = innerText.toLowerCase();
+    const findOutsideCdataInInner = createOutsideCdataFinder(lowerInner);
     const matches = [];
     let cursor = 0;
     while (cursor < innerText.length) {
-      const paramStart = findOutsideCdata(lowerInner, '<parameter', cursor);
+      const paramStart = findOutsideCdataInInner('<parameter', cursor);
       if (paramStart === -1) break;
       const tagClose = innerText.indexOf('>', paramStart);
       if (tagClose === -1) break;
@@ -929,7 +981,7 @@ export function parseXMLTags(text) {
     for (let i = 0; i < matches.length; i++) {
       const current = matches[i];
       const next = matches[i + 1];
-      const endTagIdx = findOutsideCdata(lowerInner, '</parameter>', current.contentStart);
+      const endTagIdx = findOutsideCdataInInner('</parameter>', current.contentStart);
       const endBound =
         endTagIdx !== -1 && (!next || endTagIdx < next.startIndex)
           ? endTagIdx

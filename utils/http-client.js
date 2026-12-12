@@ -118,12 +118,12 @@ function resolveTimeoutMs(timeoutMs = serverConfig.apiTimeout) {
  * @returns {{ signal: AbortSignal, cleanup: () => void }}
  */
 function combineSignalsWithCleanup(callerSignal, timeoutSignal) {
-  if (typeof AbortSignal.any === 'function') {
-    return {
-      signal: AbortSignal.any(callerSignal ? [callerSignal, timeoutSignal] : [timeoutSignal]),
-      cleanup: () => {},
-    };
-  }
+  // Deliberately not AbortSignal.any(): its dependent signal stays referenced
+  // by every source signal until one of them aborts, and its internal abort
+  // algorithms cannot be removed. A caller signal reused across many requests
+  // (e.g. one agent run) would retain one dependent per successful request for
+  // its whole lifetime. The manual combiner exposes cleanup() so the listeners
+  // are removed as soon as the request settles.
   return createCombinedSignalWithCleanup(callerSignal, timeoutSignal);
 }
 

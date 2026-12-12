@@ -30,6 +30,7 @@ import {
   ForbiddenError,
   BadRequestError,
   buildErrorBody,
+  defaultErrorCodeForStatus,
   isLocalRequest,
   shouldExposeErrorText,
 } from './utils/errors.js';
@@ -262,6 +263,16 @@ async function handleAssetUpload(req, res, next) {
       filename: safeName,
       signal: controller.signal,
     });
+    if (!normalized.key && !normalized.url) {
+      // The upload endpoint's success contract is `{ key, url }`; a 200 with
+      // neither would make every caller fail later with a misleading client
+      // error, so report the malformed upstream response here instead.
+      throw new HttpError(
+        502,
+        'Asset upload did not return a usable asset key or URL',
+        'UPSTREAM_INVALID_RESPONSE',
+      );
+    }
     if (!normalized.key) {
       logger.warn('Asset upload completed without a usable asset key', {
         provider: providerId,
@@ -620,7 +631,11 @@ export function createApp(options = {}) {
       : 'Internal Server Error';
     res.status(status).json({
       error: rawErrorText,
-      code: err?.code || 'UNKNOWN_ERROR',
+      // Errors without an explicit code (body-parser's SyntaxError/413, plain
+      // Error, fs failures forwarded without a mapping) still get the canonical
+      // code for their status instead of UNKNOWN_ERROR, so callers can branch
+      // on `code` for every failure the API returns.
+      code: err?.code || defaultErrorCodeForStatus(status),
       details: exposeDetails ? sanitizePayload(err?.payload) || null : null,
       stack: exposeDetails ? safeStack : undefined,
     });

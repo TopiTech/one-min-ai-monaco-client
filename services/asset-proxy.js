@@ -31,14 +31,35 @@ export function buildAssetProxyAbortSignal(timeoutMs) {
  * that could escape the asset origin's path space (`.`/`..` segments) or
  * smuggle a query/fragment/backslash into the composed URL. Legitimate
  * 1min.ai asset keys are plain S3-style paths (`images/abc.png`).
+ *
+ * Segments are checked after repeatedly percent-decoding: the WHATWG URL
+ * parser normalizes `%2e%2e` / `%2e` to `..` / `.`, so a literal-only check
+ * would let `images/%2e%2e/%2e%2e/secret` reach `/secret` on the asset host.
+ * A malformed escape sequence is rejected too: the parser keeps it literal,
+ * but deciding which half of a mixed string it decodes is exactly the kind
+ * of ambiguity this guard must not have.
  * @param {unknown} key
  * @returns {boolean}
  */
 export function isSafeAssetProxyKey(key) {
   if (typeof key !== 'string' || !key || key.length > 2048) return false;
-  // eslint-disable-next-line no-control-regex
-  if (/[?#\\\u0000-\u001f\u007f]/.test(key)) return false;
-  return key.split('/').every((segment) => segment !== '..' && segment !== '.');
+  let decoded = key;
+  for (let pass = 0; pass < 4; pass++) {
+    // eslint-disable-next-line no-control-regex
+    if (/[?#\\\u0000-\u001f\u007f]/.test(decoded)) return false;
+    if (decoded.split('/').some((segment) => segment === '..' || segment === '.')) return false;
+    let next;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) return true;
+    decoded = next;
+  }
+  // Still encoded after four passes: refuse rather than guess what a server
+  // further down the chain would decode it to.
+  return false;
 }
 
 export function parseContentLength(value) {

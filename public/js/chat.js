@@ -128,8 +128,12 @@ export function createChatManager(dom, state) {
       // truncate stored message bodies, then evict oldest sessions until
       // the payload fits comfortably under typical localStorage quotas
       // instead of failing setItem forever and silently freezing history.
-      const MAX_STORED_BYTES = 4_000_000;
+      // Quotas are accounted in UTF-16 bytes (2 per code unit in every
+      // mainstream browser), so a character count would let Japanese or
+      // emoji-heavy chats exceed the real 5MB limit and lose persistence.
+      const MAX_STORED_UTF16_BYTES = 4_000_000;
       const MAX_STORED_MESSAGE_CHARS = 16384;
+      const storedByteLength = (value) => value.length * 2;
       let toStore = _sessions.slice(0, MAX_STORED_SESSIONS).map((s) => ({
         ...s,
         messages: (Array.isArray(s.messages) ? s.messages : []).map((m) => ({
@@ -142,7 +146,7 @@ export function createChatManager(dom, state) {
       }));
       let serialized = JSON.stringify(toStore);
       let trimmed = false;
-      while (serialized.length > MAX_STORED_BYTES && toStore.length > 0) {
+      while (storedByteLength(serialized) > MAX_STORED_UTF16_BYTES && toStore.length > 0) {
         toStore = toStore.slice(0, -1);
         trimmed = true;
         serialized = JSON.stringify(toStore);

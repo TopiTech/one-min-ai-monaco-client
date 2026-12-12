@@ -1,4 +1,5 @@
 import { toast } from './toast.js';
+import { detectLanguageFromPath } from './language-detect.js';
 
 const DIFF_MODEL_SCHEME = 'diff-preview';
 const DIFF_LAYOUT_RETRY_COUNT = 8;
@@ -227,9 +228,12 @@ export function createDiffDialog({ t, getThemeName }) {
 
       disposeActiveModels();
       const { originalUri, modifiedUri } = getSafeModelUris(filePath);
-      const originalModel = monaco.editor.createModel(oldContent ?? '', undefined, originalUri);
+      // Monaco does not infer the language from the URI; without this the diff
+      // view of a .js/.json/... file renders as plaintext.
+      const languageId = detectLanguageFromPath(filePath, monaco.languages?.getLanguages?.() || []);
+      const originalModel = monaco.editor.createModel(oldContent ?? '', languageId, originalUri);
       activeModels = { original: originalModel, modified: null };
-      const modifiedModel = monaco.editor.createModel(newContent ?? '', undefined, modifiedUri);
+      const modifiedModel = monaco.editor.createModel(newContent ?? '', languageId, modifiedUri);
       activeModels = { original: originalModel, modified: modifiedModel };
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
 

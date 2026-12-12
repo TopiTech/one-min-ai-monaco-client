@@ -1685,45 +1685,48 @@ export function createImageManager(dom, options = {}) {
     }
     if (_isGenerating) return;
 
-    // Flush any pending editor-image URL sync (250ms debounce in app.js)
-    // before capturing the model: generating within the debounce window
-    // previously used the pre-sync generator model for an edit request.
-    const pendingImageUrl = dom.editorImageUrl?.value?.trim() || '';
-    if (pendingImageUrl) {
-      const modelBeforeSync = dom.imageModel?.value || '';
-      updateEditorImagePreview(pendingImageUrl, { skipCapabilityRefresh: true });
-      if ((dom.imageModel?.value || '') !== modelBeforeSync) {
-        await loadCapabilities({ force: true });
-      }
-    }
-
-    const imageUrl = dom.editorImageUrl?.value?.trim() || '';
-    const prompt = dom.imagePrompt?.value?.trim() || '';
-    const model = dom.imageModel?.value;
-    const provider = getActiveProvider();
-    const feature = currentFeature();
-    const isFeatureMode = isGenericFeatureMode();
-
-    if (!prompt && !isFeatureMode) {
-      toast.warning(t('img_enter_prompt'));
-      return;
-    }
-    if (!prompt && !imageUrl) {
-      toast.warning(t('img_enter_prompt_or_image', 'プロンプトまたは画像を指定してください'));
-      return;
-    }
-
-    const isEditMode = !isFeatureMode && (!!imageUrl || feature === 'IMAGE_EDITOR');
-    if (isEditMode && !imageUrl) {
-      toast.warning(t('img_enter_source_image', '編集する画像を指定してください'));
-      return;
-    }
-
+    // Claim the single-flight slot before the first await below: the pending
+    // editor-image URL sync can await a capability refresh, and a second click
+    // during that window used to start a second (paid) generation.
     const generateBtn = dom.generateImage;
     _isGenerating = true;
     if (generateBtn) generateBtn.disabled = true;
 
     try {
+      // Flush any pending editor-image URL sync (250ms debounce in app.js)
+      // before capturing the model: generating within the debounce window
+      // previously used the pre-sync generator model for an edit request.
+      const pendingImageUrl = dom.editorImageUrl?.value?.trim() || '';
+      if (pendingImageUrl) {
+        const modelBeforeSync = dom.imageModel?.value || '';
+        updateEditorImagePreview(pendingImageUrl, { skipCapabilityRefresh: true });
+        if ((dom.imageModel?.value || '') !== modelBeforeSync) {
+          await loadCapabilities({ force: true });
+        }
+      }
+
+      const imageUrl = dom.editorImageUrl?.value?.trim() || '';
+      const prompt = dom.imagePrompt?.value?.trim() || '';
+      const model = dom.imageModel?.value;
+      const provider = getActiveProvider();
+      const feature = currentFeature();
+      const isFeatureMode = isGenericFeatureMode();
+
+      if (!prompt && !isFeatureMode) {
+        toast.warning(t('img_enter_prompt'));
+        return;
+      }
+      if (!prompt && !imageUrl) {
+        toast.warning(t('img_enter_prompt_or_image', 'プロンプトまたは画像を指定してください'));
+        return;
+      }
+
+      const isEditMode = !isFeatureMode && (!!imageUrl || feature === 'IMAGE_EDITOR');
+      if (isEditMode && !imageUrl) {
+        toast.warning(t('img_enter_source_image', '編集する画像を指定してください'));
+        return;
+      }
+
       const modelParams = collectModelParams();
       const referenceImages = currentReferenceImages();
       let data;

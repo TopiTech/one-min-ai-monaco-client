@@ -5,6 +5,7 @@
 import { api } from './api.js';
 import { isDarkTheme } from './theme.js';
 import { getActiveProvider } from './settings.js';
+import { detectLanguageFromPath } from './language-detect.js';
 
 const MAX_OPEN_MODELS = 20;
 const AUTOCOMPLETE_CONTEXT_BEFORE_LINES = 80;
@@ -270,6 +271,16 @@ export function createEditorManager(state) {
     }
   }
 
+  function getRegisteredLanguages() {
+    try {
+      return typeof monaco !== 'undefined' && typeof monaco?.languages?.getLanguages === 'function'
+        ? monaco.languages.getLanguages()
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
   function getOrCreateModel(filePath, content, language) {
     const fileUri = monaco.Uri.file(filePath);
     let model = monaco.editor.getModel(fileUri);
@@ -281,7 +292,10 @@ export function createEditorManager(state) {
         model.setValue(content);
       }
     } else {
-      model = monaco.editor.createModel(content || '', language, fileUri);
+      // Without an explicit language Monaco creates the model as plaintext;
+      // detect it from the path so opened files keep highlighting/features.
+      const languageId = language || detectLanguageFromPath(filePath, getRegisteredLanguages());
+      model = monaco.editor.createModel(content || '', languageId, fileUri);
     }
     return model;
   }

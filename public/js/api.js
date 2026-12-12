@@ -90,11 +90,6 @@ function createRequestSignal({ timeout, callerSignal }) {
   let didTimeout = false;
   let timeoutId = null;
 
-  const canUseSignalAny =
-    typeof AbortSignal !== 'undefined' &&
-    typeof AbortSignal.any === 'function' &&
-    callerSignal instanceof AbortSignal;
-
   const abortFromCaller = () => {
     if (controller.signal.aborted) return;
     try {
@@ -104,14 +99,17 @@ function createRequestSignal({ timeout, callerSignal }) {
     }
   };
 
-  const canListenToCaller =
-    !canUseSignalAny && callerSignal && typeof callerSignal.addEventListener === 'function';
-  if (!canUseSignalAny) {
-    if (callerSignal?.aborted) {
-      abortFromCaller();
-    } else if (canListenToCaller) {
-      callerSignal.addEventListener('abort', abortFromCaller, { once: true });
-    }
+  // Deliberately not AbortSignal.any(): its dependent signal stays referenced
+  // by the caller signal until one of them aborts, and its internal abort
+  // algorithms cannot be removed, so a caller signal reused across many
+  // requests would retain one dependent per request. Listening manually lets
+  // dispose()/attachRawBodyCleanup() remove the listener as soon as the
+  // request (or, for streams, its body) settles.
+  const canListenToCaller = Boolean(callerSignal && typeof callerSignal.addEventListener === 'function');
+  if (callerSignal?.aborted) {
+    abortFromCaller();
+  } else if (canListenToCaller) {
+    callerSignal.addEventListener('abort', abortFromCaller, { once: true });
   }
 
   if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -123,12 +121,8 @@ function createRequestSignal({ timeout, callerSignal }) {
     }, timeoutMs);
   }
 
-  const combinedSignal = canUseSignalAny
-    ? AbortSignal.any([callerSignal, controller.signal])
-    : controller.signal;
-
   return {
-    signal: combinedSignal,
+    signal: controller.signal,
     didTimeout: () => didTimeout,
     timeoutMs,
     attachRawBodyCleanup(res) {
@@ -275,6 +269,12 @@ function extractImages(data) {
     data?.aiRecord?.aiRecordDetail?.resultObject,
     data?.aiRecord?.output,
     data?.aiRecord?.resultObject,
+    // temporaryUrl is the signed representative asset URL documented as a
+    // primary result source. It is kept after the resultObject paths (which
+    // may hold every image of a multi-image job) but before the generic
+    // text/result fields so a finished asset is never mistaken for JSON.
+    data?.aiRecord?.temporaryUrl,
+    data?.temporaryUrl,
     data?.resultObject,
     data?.result,
     data?.images,
