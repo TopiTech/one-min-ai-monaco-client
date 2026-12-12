@@ -28,7 +28,7 @@ Uses an Express server as a BFF relay so API keys never leak to the frontend, an
 
 ## Requirements
 
-- Node.js 18+
+- Node.js 22+ (`engines` in `package.json` requires `>=22`)
 - 1min.ai API Key and/or 1forall.ai API Key (configured in `.env` or the in-app Settings view)
 - Monaco Editor / marked / DOMPurify are automatically copied to `public/` on `npm start`, so no internet connection is required after `npm install` (except for Google Fonts loading and upstream API calls)
 
@@ -99,7 +99,7 @@ http://localhost:3000
 | `ALLOW_UNSAFE_AGENT_AUTO_APPROVE` | No   | `false`               | Explicit startup flag required in isolated environments when both `ENABLE_COMMAND_EXECUTION=true` and `AGENT_AUTO_APPROVE=true`. |
 | `AGENT_MAX_LOOPS`             | No       | `20`                  | Max agent loop iterations (1-100).                                      |
 | `AGENT_MAX_SESSIONS`          | No       | `50`                  | Max agent sessions held in memory.                                      |
-| `ENABLE_DRIVES_SHELL_LOOKUP`  | No       | `true`                | Whether to use PowerShell etc. for drive listing on Windows.            |
+| `ENABLE_DRIVES_SHELL_LOOKUP`  | No       | `true`                | Reserved (currently unused — drives are enumerated without a shell).    |
 | `LOCAL_BFF_AUTH_TOKEN`        | No       | Auto-generated        | Local BFF auth token. Auto-generated if not set.                        |
 | `LOG_LEVEL`                   | No       | `info`                | Log level (`error`, `warn`, `info`, `debug`).                           |
 | `LOG_TO_FILE`                 | No       | `false`               | Enable log file output.                                                 |

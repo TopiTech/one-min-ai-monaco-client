@@ -33,7 +33,7 @@ Utiliza un servidor Express como BFF para evitar exponer la clave API de 1min.ai
 
 ## Requisitos
 
-- Node.js 18+
+- Node.js 22+ (`engines` en `package.json` requiere `>=22`)
 - Clave API de 1min.ai
 - Monaco Editor / marked / DOMPurify se copian automáticamente a `public/` al ejecutar `npm start`, por lo que no se necesita conexión a internet después de `npm install` (excepto para la carga de Google Fonts)
 

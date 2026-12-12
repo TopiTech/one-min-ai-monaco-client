@@ -332,6 +332,80 @@ describe('Frontend review fixes', () => {
     expect(gallery.querySelectorAll('.imageCard')).toHaveLength(1);
   });
 
+  test('image editor forwards the size control under the parameter name the model declares', async () => {
+    const prevFetch = global.fetch;
+    const prevDOMParser = global.DOMParser;
+    // Toast rendering parses its inline SVG icon through DOMParser.
+    global.DOMParser = class {
+      parseFromString() {
+        return { documentElement: { tagName: 'svg', querySelector: () => null } };
+      }
+    };
+    const editorSize = makeElement('input', 'editorSize');
+    editorSize.value = '2048x1152';
+    const doc = global.document;
+    const baseGetById = doc.getElementById;
+    doc.getElementById = (id) => (id === 'editorSize' ? editorSize : baseGetById(id));
+
+    let declaredParams = [];
+    const sentBodies = [];
+    global.fetch = (url, opts = {}) => {
+      if (String(url).startsWith('/api/images/capabilities')) {
+        return Promise.resolve(jsonResponse({ model: 'test-model', params: declaredParams }));
+      }
+      if (url === '/api/images/text-editor') {
+        sentBodies.push(JSON.parse(opts.body));
+        return Promise.resolve(
+          jsonResponse({
+            aiRecord: {
+              status: 'SUCCESS',
+              aiRecordDetail: { resultObject: ['https://example.com/out.png'] },
+            },
+          }),
+        );
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
+    };
+
+    try {
+      const { createImageManager } = await import('../public/js/image.js');
+      const dom = createImageDom();
+      dom.imageModel.value = 'test-model';
+      dom.imagePrompt.value = 'edit it';
+      dom.editorImageUrl.value = 'assets/source.png';
+      const manager = createImageManager(dom);
+
+      // The model documents only `imageSize`: the quick size control must be
+      // forwarded under that key. Sending the canonical `size` instead made
+      // the server reject the whole request with INVALID_IMAGE_PARAMS.
+      declaredParams = [
+        { key: 'prompt', type: 'text', required: true },
+        { key: 'imageUrl', type: 'image', required: true },
+        { key: 'imageSize', type: 'select', options: [] },
+      ];
+      await manager.refreshCapabilities({ force: true });
+      await manager.generateImage();
+      expect(sentBodies).toHaveLength(1);
+      expect(sentBodies[0]).not.toHaveProperty('size');
+      expect(sentBodies[0].params).toEqual({ imageSize: '2048x1152' });
+
+      // The model documents the canonical `size`: the value keeps traveling as `size`.
+      declaredParams = [
+        { key: 'prompt', type: 'text', required: true },
+        { key: 'imageUrl', type: 'image', required: true },
+        { key: 'size', type: 'text' },
+      ];
+      await manager.refreshCapabilities({ force: true });
+      await manager.generateImage();
+      expect(sentBodies).toHaveLength(2);
+      expect(sentBodies[1].size).toBe('2048x1152');
+      expect(sentBodies[1].params).toEqual({});
+    } finally {
+      global.fetch = prevFetch;
+      global.DOMParser = prevDOMParser;
+    }
+  });
+
   test('repeated empty responses replace the JSON fallback instead of stacking it', async () => {
     const { createImageManager } = await import('../public/js/image.js');
     const dom = createImageDom();

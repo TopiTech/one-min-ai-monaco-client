@@ -28,7 +28,7 @@ API キーをフロントエンドに露出せず Express サーバーを BFF �
 
 ## 必要環境
 
-- Node.js 18以上
+- Node.js 22以上（`package.json` の `engines` は `>=22`）
 - 1min.ai API Key または 1forall.ai API Key（`.env` またはアプリ内の「設定」パネルで入力）
 - `npm start` 時に Monaco Editor / marked / DOMPurify が `public/` に自動コピーされるため、`npm install` 後はインターネット接続は不要です（Google Fonts の読み込みと API 通信を除く）
 
@@ -99,7 +99,7 @@ http://localhost:3000
 | `ALLOW_UNSAFE_AGENT_AUTO_APPROVE` | いいえ | `false`                  | `ENABLE_COMMAND_EXECUTION=true` かつ `AGENT_AUTO_APPROVE=true` を隔離環境で明示許可する起動用フラグ。 |
 | `AGENT_MAX_LOOPS`                 | いいえ | `20`                     | エージェントの最大ループ反復回数 (1-100)。                                                            |
 | `AGENT_MAX_SESSIONS`              | いいえ | `50`                     | メモリ上に保持する最大エージェントセッション数。                                                      |
-| `ENABLE_DRIVES_SHELL_LOOKUP`      | いいえ | `true`                   | Windows環境でドライブ一覧取得にPowerShell等を使用するかどうか。                                       |
+| `ENABLE_DRIVES_SHELL_LOOKUP`      | いいえ | `true`                   | 予約済み（現在未使用。ドライブ一覧はシェルを起動せずに取得します）。                                  |
 | `LOCAL_BFF_AUTH_TOKEN`            | いいえ | 自動生成                 | ローカルBFF認証トークン。未設定なら毎回自動生成。                                                     |
 | `LOG_LEVEL`                       | いいえ | `info`                   | ログレベル（`error`, `warn`, `info`, `debug`）。                                                      |
 | `LOG_TO_FILE`                     | いいえ | `false`                  | `true` でログファイル出力を有効化。                                                                   |

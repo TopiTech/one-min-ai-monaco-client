@@ -1753,8 +1753,19 @@ export function createImageManager(dom, options = {}) {
           referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
           params: modelParams,
         };
+        // The quick control for size may be bound to either the canonical
+        // `size` parameter or a model-specific `imageSize` parameter. Sending
+        // the canonical key regardless made the server reject the whole
+        // request ("size is not supported by model ...") for every model that
+        // only documents imageSize, so forward the value under the exact key
+        // the model declares.
         if (quickEditMap?.size || isGptImageFallback) {
-          editPayload.size = document.getElementById('editorSize')?.value?.trim() || '1024x1024';
+          const sizeValue = document.getElementById('editorSize')?.value?.trim() || '1024x1024';
+          if (quickEditMap?.size === 'imageSize') {
+            editPayload.params = { ...(editPayload.params || {}), imageSize: sizeValue };
+          } else {
+            editPayload.size = sizeValue;
+          }
         }
         if (quickEditMap?.quality || isGptImageFallback) {
           editPayload.quality = document.getElementById('editorQuality')?.value || 'medium';

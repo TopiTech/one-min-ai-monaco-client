@@ -33,7 +33,7 @@ Express 서버를 BFF로 사용하여 1min.ai API 키를 프론트엔드에 노�
 
 ## 필요 환경
 
-- Node.js 18+
+- Node.js 22+ (`package.json`의 `engines`는 `>=22`를 요구합니다)
 - 1min.ai API Key
 - Monaco Editor / marked / DOMPurify는 `npm start` 시 `node_modules`에서 `public/`으로 자동 복사되므로, `npm install` 후 인터넷 연결이 필요 없습니다 (Google Fonts 로딩 제외)
 

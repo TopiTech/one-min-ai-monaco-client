@@ -33,7 +33,7 @@
 
 ## 环境要求
 
-- Node.js 18+
+- Node.js 22+（`package.json` 的 `engines` 要求 `>=22`）
 - 1min.ai API Key
 - Monaco Editor / marked / DOMPurify 在 `npm start` 时自动从 `node_modules` 复制到 `public/`，因此 `npm install` 后无需网络连接（Google Fonts 加载除外）
 
