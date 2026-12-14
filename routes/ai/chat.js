@@ -223,6 +223,19 @@ function parseChatRequest(body) {
   const providerId = resolveProviderId(data.provider);
   validateProviderChatCapabilities(providerId, data);
 
+  // `maxTokens` is only implemented by the OpenAI-compatible 1forall adapter.
+  // Accepting it for 1min and dropping it silently promised an output limit the
+  // request never applied, so say so instead.
+  if (providerId === '1min' && data.maxTokens !== undefined) {
+    return {
+      error: new HttpError(
+        400,
+        'maxTokens is not supported by provider "1min"; the 1min.ai chat feature does not accept an output-token limit',
+        'UNSUPPORTED_FOR_PROVIDER',
+      ),
+    };
+  }
+
   const payload = providerId === '1min' ? buildChatPayload(data) : null;
   return { providerId, data, payload };
 }

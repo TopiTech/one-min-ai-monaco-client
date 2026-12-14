@@ -439,5 +439,10 @@
   "toolbar_goto_line_title": "行へ移動",
   "toolbar_font_dec": "フォント小",
   "toolbar_font_inc": "フォント大",
-  "toolbar_output_panel": "出力パネル"
+  "toolbar_output_panel": "出力パネル",
+  "rename_overwrite_dirty_confirm": "「{name}」は編集中のタブで開かれています。名前を変更すると、そのタブの未保存の変更は破棄されます。続行しますか？",
+  "provider_status_failed": "プロバイダー設定を取得できませんでした: {error}。表示中のキー状態は最新ではありません。",
+  "inline_chat_read_only": "このファイルは読み取り専用のため、インライン編集を適用できません。",
+  "inline_chat_target_changed": "編集中のファイルまたはタブが切り替わったため、インライン編集を取り消しました。",
+  "video_sora_aspect_unsupported": "Sora 系モデルは 16:9 または 9:16 のみ対応しています（選択中: {aspect}）。"
 }

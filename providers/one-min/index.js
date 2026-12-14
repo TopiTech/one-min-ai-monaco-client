@@ -94,6 +94,20 @@ export function normalizeOneMinJobStatus(data, jobId, kind = 'image') {
   // the full resultObject list so no generated image is dropped.
   const urls = resultUrls.length > 1 ? resultUrls : temporaryUrl ? [temporaryUrl] : resultUrls;
 
+  // A terminal job status with no asset URL is not a success: an HTML error
+  // page, a captive portal, or an empty `{}` (all of which the HTTP layer hands
+  // through as a 200 body) would otherwise be reported as "completed" with zero
+  // images, and the UI would stop polling and show nothing. LLM jobs return
+  // text rather than an asset, so they are exempt.
+  if (kind !== 'llm' && urls.length === 0) {
+    throw new HttpError(
+      502,
+      `Job ${jobId} reported ${rawStatus || 'UNKNOWN'} without an asset URL`,
+      'UPSTREAM_INVALID_RESPONSE',
+      data,
+    );
+  }
+
   return {
     status: 'completed',
     jobId: aiRecord?.uuid || jobId,

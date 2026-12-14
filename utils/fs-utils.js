@@ -1,10 +1,10 @@
 import fs from 'fs/promises';
+import fsSync from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import readline from 'readline';
 import { createReadStream, lstatSync, renameSync } from 'fs';
 import { validatePath, assertNotWriteProtectedPath } from './fs-guard.js';
-import { BadRequestError, ForbiddenError } from './errors.js';
+import { BadRequestError, ForbiddenError, HttpError } from './errors.js';
 
 /**
  * Reads up to `maxBytes` from the start of a file.
@@ -84,8 +84,16 @@ export async function quarantineCorruptFile(filePath, { now = Date.now() } = {})
   try {
     const stat = await fs.lstat(filePath);
     if (stat.isSymbolicLink()) return null;
-    await fs.rename(filePath, target);
-    return target;
+    try {
+      await fs.rename(filePath, target);
+      return target;
+    } catch {
+      // A rename can fail while an indexer/antivirus holds the file open on
+      // Windows. Copying still preserves the recoverable bytes for repair, even
+      // though the original remains in place for the next write to replace.
+      await fs.copyFile(filePath, target, fs.constants.COPYFILE_EXCL);
+      return target;
+    }
   } catch {
     return null;
   }
@@ -105,8 +113,14 @@ export function quarantineCorruptFileSync(filePath, { now = Date.now() } = {}) {
   try {
     const stat = lstatSync(filePath);
     if (stat.isSymbolicLink()) return null;
-    renameSync(filePath, target);
-    return target;
+    try {
+      renameSync(filePath, target);
+      return target;
+    } catch {
+      // See quarantineCorruptFile: copy when the file is held open.
+      fsSync.copyFileSync(filePath, target, fsSync.constants.COPYFILE_EXCL);
+      return target;
+    }
   } catch {
     return null;
   }
@@ -129,7 +143,7 @@ function buildQuarantinePath(filePath, now) {
  *   | { data: Record<string, unknown>, reason: 'ok' }
  *   | { data: null, reason: 'missing' }
  *   | { data: null, reason: 'corrupt', preservedAs: string | null }
- *   | { data: null, reason: 'malformed' }
+ *   | { data: null, reason: 'malformed', preservedAs: string | null }
  *   | { data: null, reason: 'error', error: Error }
  * >}
  */
@@ -158,11 +172,24 @@ export async function readJsonStoreFile(filePath, { now = Date.now() } = {}) {
     parsed = JSON.parse(raw);
   } catch {
     const preservedAs = await quarantineCorruptFile(filePath, { now });
+    if (!preservedAs) {
+      // The unparseable bytes could not be moved aside. Treating this as
+      // "corrupt" would let the next debounced save destroy the only copy, so
+      // report it as an error and let callers refuse destructive writes.
+      return { data: null, reason: 'error', error: new Error('Corrupt JSON store could not be preserved') };
+    }
     return { data: null, reason: 'corrupt', preservedAs };
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { data: null, reason: 'malformed' };
+    // Valid JSON with an unusable root shape (`[]`, `"oops"`). Preserve a copy
+    // before the next save replaces it; only when the copy cannot be made is
+    // this treated as an unreadable store (so callers refuse destructive writes).
+    const preservedAs = await quarantineCorruptFile(filePath, { now });
+    if (!preservedAs) {
+      return { data: null, reason: 'error', error: new Error('Malformed JSON store could not be preserved') };
+    }
+    return { data: null, reason: 'malformed', preservedAs };
   }
   // `parsed` is the object the guard above accepted, so it is a JSON object map.
   return { data: parsed, reason: 'ok' };
@@ -223,14 +250,30 @@ export async function atomicWriteTextFile(filePath, content, options = {}) {
 }
 
 /**
- * Reads only specific lines of a file using a stream to conserve memory.
+ * Default byte budget for a line-range read. Callers normally pass their own
+ * (server-configured) cap; this default keeps the helper safe on its own.
+ */
+const DEFAULT_MAX_LINE_READ_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Reads only specific lines of a file without buffering the whole file.
+ *
+ * The range is bounded by `maxBytes` (bytes of content returned) and by an
+ * abort signal. A size cap on the *file* is not enough: `startLine=1` on a
+ * 600 MB log is a valid-looking request that would otherwise materialise the
+ * entire file as an array of strings.
+ *
+ * Lines are split on `\n` at the byte level (UTF-8 continuation bytes can never
+ * equal 0x0A), so a single huge line is rejected as soon as it exceeds the
+ * budget instead of being buffered by `readline`.
  *
  * @param {string} filePath Absolute path of the file to read.
  * @param {number} startLine 1-based index of the first line to read.
  * @param {number | string} [endLine] 1-based index of the last line to read.
+ * @param {{ maxBytes?: number, signal?: AbortSignal }} [options]
  * @returns {Promise<string>} The requested lines joined by newlines.
  */
-export async function readSpecificLines(filePath, startLine = 1, endLine) {
+export async function readSpecificLines(filePath, startLine = 1, endLine, options = {}) {
   const normalizedStart =
     Number.isFinite(Number(startLine)) && Number(startLine) >= 1 ? Math.floor(Number(startLine)) : 1;
   const hasEndLine =
@@ -243,61 +286,126 @@ export async function readSpecificLines(filePath, startLine = 1, endLine) {
     return '';
   }
 
-  return new Promise((resolve, reject) => {
-    const fileStream = createReadStream(filePath, { encoding: 'utf-8' });
-    const rl = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity,
-    });
+  const { signal } = options;
+  const maxBytes =
+    Number.isFinite(options.maxBytes) && options.maxBytes > 0
+      ? Math.floor(options.maxBytes)
+      : DEFAULT_MAX_LINE_READ_BYTES;
+  const limitError = () =>
+    new HttpError(
+      413,
+      `Requested line range exceeds maximum read size (${maxBytes} bytes)`,
+      'PAYLOAD_TOO_LARGE',
+    );
 
+  if (signal?.aborted) {
+    const abortErr = new Error('Request aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  return new Promise((resolve, reject) => {
+    const fileStream = createReadStream(filePath);
+    let carry = Buffer.alloc(0);
     let currentLine = 0;
+    /** @type {string[]} */
     const resultLines = [];
-    let isClosed = false;
+    let totalBytes = 0;
     let settled = false;
+    let isClosed = false;
 
     const cleanup = () => {
-      if (!isClosed) {
-        isClosed = true;
-        rl.close();
-        fileStream.destroy();
-      }
+      if (isClosed) return;
+      isClosed = true;
+      fileStream.destroy();
+      signal?.removeEventListener?.('abort', onAbort);
     };
 
-    rl.on('line', (line) => {
-      if (isClosed) return;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    function onAbort() {
+      const abortErr = new Error('Request aborted');
+      abortErr.name = 'AbortError';
+      finish(abortErr);
+    }
+
+    /**
+     * @param {Buffer} rawLine
+     * @returns {boolean} true when the read is complete (or failed) and the
+     *   stream must stop.
+     */
+    const consumeLine = (rawLine) => {
       currentLine++;
-      if (currentLine >= normalizedStart) {
-        if (normalizedEnd === undefined || currentLine <= normalizedEnd) {
-          resultLines.push(line);
-        }
-        if (normalizedEnd !== undefined && currentLine >= normalizedEnd) {
-          cleanup();
-        }
+      if (currentLine < normalizedStart) return false;
+      const line =
+        rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d ? rawLine.subarray(0, -1) : rawLine;
+      // +1 for the '\n' that joins this line to the previous one.
+      totalBytes += line.length + (resultLines.length > 0 ? 1 : 0);
+      if (totalBytes > maxBytes) {
+        finish(limitError());
+        return true;
+      }
+      resultLines.push(line.toString('utf8'));
+      if (normalizedEnd !== undefined && currentLine >= normalizedEnd) {
+        finish(null, resultLines.join('\n'));
+        return true;
+      }
+      return false;
+    };
+
+    /**
+     * Consumes one `\n`-delimited raw line, additionally honouring lone CR
+     * terminators (legacy Mac line endings). The previous `readline`-based
+     * implementation split on `\r` too, so a CR-only file must not collapse into
+     * a single "line".
+     *
+     * @param {Buffer} rawLine
+     * @returns {boolean} true when the read is complete (or failed).
+     */
+    const consumeRawLine = (rawLine) => {
+      if (rawLine.length === 0) return consumeLine(rawLine);
+      let segmentStart = 0;
+      for (let i = 0; i < rawLine.length; i++) {
+        if (rawLine[i] !== 0x0d) continue;
+        if (consumeLine(rawLine.subarray(segmentStart, i))) return true;
+        segmentStart = i + 1;
+        if (rawLine[segmentStart] === 0x0a) segmentStart++; // CRLF that survived
+      }
+      if (segmentStart < rawLine.length) return consumeLine(rawLine.subarray(segmentStart));
+      return false;
+    };
+
+    fileStream.on('data', (chunk) => {
+      if (settled) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      carry = carry.length > 0 ? Buffer.concat([carry, buffer]) : buffer;
+      let newlineIndex;
+      while ((newlineIndex = carry.indexOf(0x0a)) !== -1) {
+        const line = carry.subarray(0, newlineIndex);
+        carry = carry.subarray(newlineIndex + 1);
+        if (consumeRawLine(line)) return;
+      }
+      if (carry.length > maxBytes) {
+        finish(limitError());
       }
     });
 
-    rl.on('close', () => {
-      cleanup();
-      if (!settled) {
-        settled = true;
-        resolve(resultLines.join('\n'));
+    fileStream.on('end', () => {
+      if (settled) return;
+      if (carry.length > 0) {
+        if (consumeRawLine(carry)) return;
       }
+      finish(null, resultLines.join('\n'));
     });
 
-    rl.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-      cleanup();
-    });
+    fileStream.on('error', (err) => finish(err));
 
-    fileStream.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-      cleanup();
-    });
+    signal?.addEventListener?.('abort', onAbort, { once: true });
   });
 }

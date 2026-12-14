@@ -165,6 +165,20 @@ const TOAST_CSS = `
 // nonce and we get a single source of truth for dynamic CSS in the app.
 injectStaticStyles('toast-styles', TOAST_CSS);
 
+// Prompt/confirm dialogs each listen on `document` for Enter/Escape. Without an
+// ownership stack, two dialogs opened in quick succession (e.g. pressing F2
+// twice in the explorer) both resolve on a single Enter, issuing two renames.
+/** @type {object[]} */
+const openDialogs = [];
+const registerDialog = (token) => {
+  openDialogs.push(token);
+};
+const unregisterDialog = (token) => {
+  const index = openDialogs.indexOf(token);
+  if (index !== -1) openDialogs.splice(index, 1);
+};
+const isTopDialog = (token) => openDialogs[openDialogs.length - 1] === token;
+
 const ICONS = {
   success: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`,
   error: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>`,
@@ -343,9 +357,11 @@ function toastPrompt(message, defaultValue = '', options = {}) {
 
     let settled = false;
     let onKey;
+    const dialogToken = {};
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      unregisterDialog(dialogToken);
       if (onKey) document.removeEventListener('keydown', onKey);
       removeToast(toast);
       resolve(value);
@@ -370,12 +386,14 @@ function toastPrompt(message, defaultValue = '', options = {}) {
     toast.appendChild(actions);
 
     toastContainer.appendChild(toast);
+    registerDialog(dialogToken);
 
     inputEl.focus();
     inputEl.select();
 
     onKey = (e) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (!isTopDialog(dialogToken)) return;
       if (e.key === 'Escape') {
         finish(null);
       } else if (
@@ -409,9 +427,11 @@ function toastConfirm(message, options = {}) {
 
     let settled = false;
     let onKey;
+    const dialogToken = {};
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      unregisterDialog(dialogToken);
       if (onKey) document.removeEventListener('keydown', onKey);
       removeToast(toast);
       resolve(value);
@@ -436,9 +456,11 @@ function toastConfirm(message, options = {}) {
     toast.appendChild(actions);
 
     toastContainer.appendChild(toast);
+    registerDialog(dialogToken);
 
-    // Escape key to cancel
+    // Escape key to cancel (only the newest dialog reacts)
     onKey = (e) => {
+      if (!isTopDialog(dialogToken)) return;
       if (e.key === 'Escape') {
         finish(false);
       }

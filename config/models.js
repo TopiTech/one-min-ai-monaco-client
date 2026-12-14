@@ -14,19 +14,62 @@ const MODELS_JSON_PATH = path.join(__dirname, 'models.json');
 // A corrupt or hand-edited fallback catalog must not take the whole server
 // down at import time: degrade to empty built-in lists (dynamic sync can
 // still populate the catalogs once a provider key is configured).
-let raw = {};
-try {
-  const parsedRaw = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, 'utf-8'));
-  if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
-    raw = parsedRaw;
-  } else {
-    logger.warn('config/models.json did not contain a JSON object; starting with empty fallback catalogs');
-  }
-} catch (err) {
-  logger.warn('Failed to load config/models.json; starting with empty fallback catalogs', {
-    error: err?.message || String(err),
-  });
+function asModelList(value) {
+  return Array.isArray(value) ? value : [];
 }
+
+function asPlainObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+/**
+ * Reads the built-in fallback catalog. Every list is coerced to an array and
+ * every nested object to an object, so a structurally valid JSON document with
+ * the wrong value types (`{"chatModels": {}}`) cannot crash module evaluation
+ * with `TypeError: models is not iterable` before the server has a listener.
+ *
+ * Exported so the degradation contract can be unit-tested against a temp file.
+ *
+ * @typedef {object} FallbackModelCatalog
+ * @property {unknown[]} chatModels
+ * @property {unknown[]} codeModels
+ * @property {unknown[]} imageModels
+ * @property {unknown[]} videoModels
+ * @property {{ chatModels: unknown[], codeModels: unknown[], imageModels: unknown[], videoModels: unknown[] }} oneForAll
+ *
+ * @param {string} filePath
+ * @returns {FallbackModelCatalog}
+ */
+export function loadFallbackModelCatalog(filePath) {
+  let parsedRaw;
+  try {
+    parsedRaw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      logger.warn('config/models.json did not contain a JSON object; starting with empty fallback catalogs');
+      parsedRaw = {};
+    }
+  } catch (err) {
+    logger.warn('Failed to load config/models.json; starting with empty fallback catalogs', {
+      error: err?.message || String(err),
+    });
+    parsedRaw = {};
+  }
+  const oneForAll = asPlainObject(parsedRaw.oneForAll);
+  return {
+    chatModels: asModelList(parsedRaw.chatModels),
+    codeModels: asModelList(parsedRaw.codeModels),
+    imageModels: asModelList(parsedRaw.imageModels),
+    videoModels: asModelList(parsedRaw.videoModels),
+    oneForAll: {
+      chatModels: asModelList(oneForAll.chatModels),
+      codeModels: asModelList(oneForAll.codeModels),
+      imageModels: asModelList(oneForAll.imageModels),
+      videoModels: asModelList(oneForAll.videoModels),
+    },
+  };
+}
+
+const raw = loadFallbackModelCatalog(MODELS_JSON_PATH);
 
 const MODEL_FEATURES = Object.freeze({
   chat: 'UNIFY_CHAT_WITH_AI',
@@ -73,7 +116,7 @@ let _codeModels = normalizeModelList(raw.codeModels || []);
 let _imageModels = normalizeModelList(raw.imageModels || []);
 let _videoModels = normalizeModelList(raw.videoModels || []);
 
-const fallbackOneForAll = raw.oneForAll || {};
+const fallbackOneForAll = raw.oneForAll;
 let _oneForAllChatModels = normalizeModelList(fallbackOneForAll.chatModels || []);
 let _oneForAllCodeModels = normalizeModelList(fallbackOneForAll.codeModels || []);
 let _oneForAllImageModels = normalizeModelList(fallbackOneForAll.imageModels || []);

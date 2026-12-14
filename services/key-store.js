@@ -224,7 +224,23 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
       // A truncated or hand-edited store parses as nothing, and because the cache
       // is now empty the next save would replace the file outright. Move the
       // unreadable bytes aside first so they can still be inspected/repaired.
+      // If the copy cannot be moved (AV/indexer lock, permissions), refuse to
+      // treat the store as authoritative: caching an empty object here would let
+      // the very next save overwrite the only recoverable copy.
       const preservedAs = quarantineCorruptFileSync(filePath);
+      if (!preservedAs) {
+        storedKeysUnavailable = true;
+        logger.warn(
+          'Failed to read stored API keys file and could not preserve it; keeping store cache uninitialized',
+          {
+            error: err.message,
+          },
+        );
+        if (throwOnReadError) {
+          throw err;
+        }
+        return {};
+      }
       memoryKeysCache = {};
       storedKeysUnavailable = false;
       logger.warn('Failed to read stored API keys file; starting with empty UI key store', {
@@ -261,7 +277,16 @@ async function persistStoredKeys(keysObj) {
   const tmpFile = path.join(dir, `api_keys.${crypto.randomBytes(6).toString('hex')}.tmp`);
   const payload = JSON.stringify(keysObj, null, 2);
   try {
-    await fsp.writeFile(tmpFile, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    // fsync before rename: rename is atomic, but without a sync the target can
+    // survive a crash while the renamed *data* does not, leaving a zero-length
+    // key store after a 200 response.
+    const handle = await fsp.open(tmpFile, 'wx', 0o600);
+    try {
+      await handle.writeFile(payload, { encoding: 'utf8' });
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     try {
       const stat = await fsp.lstat(filePath);
       if (stat.isSymbolicLink()) {

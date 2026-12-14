@@ -1,4 +1,4 @@
-import { buildXmlRepairPrompt, stripSearchArtifacts } from './utils.js';
+import { buildXmlRepairPrompt, readIntInRange, stripSearchArtifacts } from './utils.js';
 import { getActiveProvider } from './settings.js';
 
 // Cache for workspace file lists to avoid redundant API calls during agent loops.
@@ -923,6 +923,10 @@ export function createAgentRuntime({
         signal,
         raw: true,
         manageStatus: true,
+        // A streamed command can run up to COMMAND_TIMEOUT_MS (10 min max).
+        // Without an explicit timeout the default 60 s request deadline would
+        // abort the body mid-command.
+        timeout: 600000,
       });
 
       // api(raw: true) does not reject on HTTP errors, so a 403/500 JSON
@@ -992,6 +996,8 @@ export function createAgentRuntime({
                 signal,
                 raw: true,
                 manageStatus: true,
+                // Same 10-minute ceiling as the command stream itself.
+                timeout: 600000,
               });
               if (!resRaw.ok) {
                 throw new Error(await readHttpErrorMessage(resRaw));
@@ -1194,8 +1200,8 @@ export function createAgentRuntime({
         }
 
         const useWebSearch = Boolean(dom.codeWebSearch?.checked && !dom.codeWebSearch?.disabled);
-        const numOfSiteVal = dom.codeNumOfSite?.value ? Number.parseInt(dom.codeNumOfSite.value, 10) : NaN;
-        const maxWordVal = dom.codeMaxWord?.value ? Number.parseInt(dom.codeMaxWord.value, 10) : NaN;
+        const numOfSiteVal = readIntInRange(dom.codeNumOfSite, 1, 10);
+        const maxWordVal = readIntInRange(dom.codeMaxWord, 100, 10000);
 
         const freshSysPrompt = buildSystemPrompt({
           workspaceRoot,
@@ -1234,8 +1240,8 @@ export function createAgentRuntime({
                   dom.codeModel?.value ||
                   (getActiveProvider() === '1forall' ? 'openai/gpt-4o' : 'qwen3-coder-plus'),
                 webSearch: useWebSearch,
-                ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
-                ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
+                ...(useWebSearch && numOfSiteVal !== undefined ? { numOfSite: numOfSiteVal } : {}),
+                ...(useWebSearch && maxWordVal !== undefined ? { maxWord: maxWordVal } : {}),
               }),
               timeout: 600000,
             });
@@ -1323,9 +1329,17 @@ export function createAgentRuntime({
           const toolName = parsed.toolCall.name;
           const params = parsed.toolCall.params;
 
-          const paramListStr = Object.entries(params)
+          // A write_file call carries the whole file body as a parameter. The
+          // action card runs markdown + DOMPurify over the body, and up to 100
+          // cards are retained, so an unbounded parameter dump stalls the UI.
+          const MAX_ACTION_PARAM_CHARS = 4000;
+          const rawParamListStr = Object.entries(params)
             .map(([k, v]) => `• ${k}: ${v}`)
             .join('\n');
+          const paramListStr =
+            rawParamListStr.length > MAX_ACTION_PARAM_CHARS
+              ? `${rawParamListStr.slice(0, MAX_ACTION_PARAM_CHARS)}\n… (${t('output_truncated')})`
+              : rawParamListStr;
           addTimelineStepAndPrune('action', `ツール呼び出し: ${toolName}`, paramListStr);
           setAgentStatus(t('agent_status_executing') || '実行中...', 'executing');
 

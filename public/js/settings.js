@@ -236,7 +236,17 @@ let _providersStatusLoaded = false;
 // when it eventually resolves.
 let _providersMutationEpoch = 0;
 
-export async function refreshProvidersStatus() {
+/**
+ * Loads provider key status/capabilities.
+ *
+ * A single transient failure used to be swallowed: the rows stayed on their
+ * "not configured" defaults forever, the delete buttons stayed disabled, and
+ * the user was never told their configured keys could not be read. Retry once,
+ * then surface the failure.
+ *
+ * @param {{ retry?: boolean }} [options]
+ */
+export async function refreshProvidersStatus({ retry = true } = {}) {
   const epochAtStart = _providersMutationEpoch;
   try {
     const data = await api('/api/settings/providers');
@@ -266,6 +276,19 @@ export async function refreshProvidersStatus() {
     }
   } catch (err) {
     console.warn('Failed to fetch provider settings status:', err);
+    if (_providersMutationEpoch !== epochAtStart) return;
+    if (retry) {
+      const timer = setTimeout(() => {
+        refreshProvidersStatus({ retry: false }).catch(() => {});
+      }, 1500);
+      timer?.unref?.();
+      return;
+    }
+    if (!_providersStatusLoaded) {
+      toast.warning(t('provider_status_failed', { error: err?.message || String(err) }), {
+        duration: 8000,
+      });
+    }
   }
 }
 

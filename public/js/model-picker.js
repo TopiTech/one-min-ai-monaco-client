@@ -332,7 +332,10 @@ export async function loadModels() {
     }
 
     if (isModelPickerOpen() && _activePickerBtn && _activePickerType) {
-      openModelPicker(_activePickerBtn, _activePickerType);
+      // Re-render only: calling openModelPicker() here reset the active tag and
+      // the search box and stole focus mid-typing when a background catalog
+      // refresh completed.
+      refreshPickerList();
     }
 
     const activeSync = Object.hasOwn(_providerCatalogs, activeProvider)

@@ -233,7 +233,11 @@ async function runHealthCheck(triggerBtn) {
     toast.error(t('health_check_failed_detail', { error: e.message }));
   } finally {
     if (btn) {
-      btn.textContent = originalText;
+      // Restore through the i18n key when the button is translated: a language
+      // switch during the request re-translates the label, and writing the
+      // captured pre-switch text back would leave it permanently stale.
+      const i18nKey = btn.getAttribute?.('data-i18n');
+      btn.textContent = i18nKey ? t(i18nKey) : originalText;
       btn.disabled = false;
     }
   }
@@ -347,6 +351,7 @@ const explorerManager = createExplorerManager(
   {
     onDeletePath: (deletedPath) => tabManager.handlePathDeleted(deletedPath),
     onRenamePath: (oldPath, newPath) => tabManager.handlePathRenamed(oldPath, newPath),
+    confirmRenameOverwrite: (oldPath, newPath) => tabManager.confirmRenameOverwrite(oldPath, newPath),
   },
 );
 
@@ -652,6 +657,9 @@ $('createConversation').onclick = async () => {
     const id =
       data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '';
     dom.conversationId.value = id;
+    // Persist the id on the session too: the composer field alone is lost when
+    // this session is reloaded (loadSession restores the session's own copy).
+    chatManager.setActiveSessionConversationId(id);
     window.__saveConvState?.(true);
     toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {

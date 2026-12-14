@@ -283,6 +283,16 @@ function buildOneForAllSubmitResponse(data, selectedModel, kind) {
   if (normalized.status === 'failed') {
     throw new HttpError(502, normalized.error || `1forall.ai ${kind} job failed`, 'UPSTREAM_API_ERROR', data);
   }
+  if (normalized.status === 'completed' && normalized.urls.length === 0) {
+    // A "completed" job with no asset is not a success: the client would stop
+    // polling and render an empty result with no error.
+    throw new HttpError(
+      502,
+      `1forall.ai ${kind} job completed without any asset URL`,
+      'UPSTREAM_INVALID_RESPONSE',
+      data,
+    );
+  }
   const jobStatus = normalized.status === 'completed' ? 'SUCCESS' : 'PROCESSING';
   if (jobStatus === 'PROCESSING' && !codeRef) {
     throw new HttpError(
@@ -721,6 +731,17 @@ export const oneForAllProvider = {
           .map((item) => item?.url || (item?.b64_json ? `data:image/png;base64,${item.b64_json}` : null))
           .filter(Boolean)
       : [];
+
+    if (urls.length === 0) {
+      // `{"created":1}` / `{"data":[]}` (content filter, adapter change) used to
+      // be reported as a successful generation with no images.
+      throw new HttpError(
+        502,
+        '1forall.ai returned no images for the generation request',
+        'UPSTREAM_INVALID_RESPONSE',
+        data,
+      );
+    }
 
     return {
       status: 'SUCCESS',

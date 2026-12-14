@@ -36,9 +36,15 @@ export function resetOneForAllModelLimits() {
  * `min_max_tokens`.
  */
 export function resolveOneForAllMaxTokens({ task = 'chat', requestedMaxTokens, model }) {
+  // Only a real number is a token count. `Number(true)` is 1 and `Number('12')`
+  // is 12, so coercing here silently turned a boolean into `max_tokens: 1` and
+  // truncated the answer.
+  const hasRequested =
+    typeof requestedMaxTokens === 'number' && Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0;
+
   let base;
-  if (Number.isFinite(Number(requestedMaxTokens)) && Number(requestedMaxTokens) > 0) {
-    base = Math.max(1, Math.floor(Number(requestedMaxTokens)));
+  if (hasRequested) {
+    base = Math.max(1, Math.floor(requestedMaxTokens));
   } else if (task === 'autocomplete') {
     base = serverConfig.oneForAllMaxTokensAutocomplete;
   } else if (task === 'inline') {
@@ -48,6 +54,10 @@ export function resolveOneForAllMaxTokens({ task = 'chat', requestedMaxTokens, m
   }
 
   const limits = model ? modelTokenLimits.get(model) : undefined;
+  // `min_max_tokens` is the provider's documented *lower bound* for max_tokens.
+  // `default_max_tokens` is only the provider's own default when no value is
+  // sent; the app deliberately keeps its smaller cost-capped defaults, so it is
+  // not treated as an upper bound here.
   const minTokens = limits?.minMaxTokens ?? 1;
   return Math.max(base, minTokens);
 }

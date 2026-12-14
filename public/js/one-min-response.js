@@ -82,6 +82,10 @@ function normalizeTextValue(value, seen = new WeakSet(), { stringifyObjects = fa
   }
   if (typeof value === 'object') {
     if (isEmptyPlainObject(value)) return undefined;
+    // Search/grounding metadata is not an answer. Without this, an object such
+    // as `{type:'web_search', sources:[...]}` was pretty-printed and displayed
+    // as the assistant's reply (and could replace streamed text).
+    if (isSearchMetadataObject(value)) return undefined;
     if (seen.has(value)) return undefined;
     seen.add(value);
     try {

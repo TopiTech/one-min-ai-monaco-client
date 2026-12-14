@@ -178,9 +178,14 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     return hex.startsWith('FFF1') || hex.startsWith('FFF9') || hex.startsWith('41444946');
   }
 
-  // MP3: ID3 (49 44 33) or MPEG frame sync (FF Fx)
+  // MP3: ID3 (49 44 33) or an MPEG audio frame sync (11 set bits: FF Ex/Fx).
+  // The previous `startsWith('FFF')` test was an odd-length prefix that matched
+  // any `FF F?` byte pair (including `FF FF` padding) while rejecting the legal
+  // `FF E2`–`FF EF` sync forms.
   if (mime === 'audio/mpeg' || mime === 'audio/mp3') {
-    return hex.startsWith('494433') || hex.startsWith('FFF');
+    if (hex.startsWith('494433')) return true;
+    if (buffer.length < 2) return false;
+    return buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
   }
 
   // WAV: RIFF (52 49 46 46) ... WAVE (57 41 56 45) at offset 8

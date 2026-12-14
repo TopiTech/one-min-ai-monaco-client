@@ -10,9 +10,13 @@ import { getActiveProvider } from './settings.js';
 import { t } from './i18n.js';
 import { toast } from './toast.js';
 import { copyTextSmart, saveMediaSmart, shareMediaSmart, triggerHaptic } from './android-bridge.js';
+import { readIntInRange } from './utils.js';
 
 const MAX_CARDS = 50;
 const MAX_REFERENCE_IMAGES = 4;
+// Mirrors services/image-schema.js MAX_IMAGE_OUTPUTS; the server rejects values
+// outside 1..4 regardless of what the model declares.
+const MAX_IMAGE_OUTPUTS = 4;
 const JOB_POLL_INTERVAL_MS = 3000;
 const JOB_POLL_MAX_MS = 10 * 60 * 1000;
 const PENDING_JOB_STATUSES = new Set(['PROCESSING', 'PENDING', 'QUEUED', 'IN_PROGRESS']);
@@ -128,8 +132,11 @@ function writeParamStore(storeKey, values) {
     const raw = localStorage.getItem(PARAM_STORE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
     const store = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    // `Object.keys` is insertion order, so an existing entry keeps its original
+    // position when re-assigned. Deleting first makes a re-write "recent".
+    delete store[storeKey];
     store[storeKey] = values;
-    // Keep the store bounded: only the most recent 40 model/feature entries.
+    // Keep the store bounded: only the most recently written 40 entries.
     const keys = Object.keys(store);
     if (keys.length > 40) {
       for (const key of keys.slice(0, keys.length - 40)) delete store[key];
@@ -215,6 +222,10 @@ export function createImageManager(dom, options = {}) {
   const lazyObserver = options.lazyObserver || lazyImageObserver;
   let _mediaMode = 'image';
   let _isGenerating = false;
+  // Aborted when the provider changes (or the page tears down) so a response for
+  // the previous provider cannot be rendered into the new provider's gallery and
+  // the poll loop stops instead of running for up to 10 minutes.
+  let _generationAbortController = null;
   let _isUploading = false;
   let _assetUploadEpoch = 0;
   let _assetUploadController = null;
@@ -351,7 +362,25 @@ export function createImageManager(dom, options = {}) {
     return `${getActiveProvider()}|${effectiveFeature()}|${dom.imageModel?.value || ''}`;
   }
 
+  /**
+   * True when the rendered controls were built for the currently selected
+   * provider/feature/model. The picker commits a model synchronously while the
+   * capabilities request is still in flight, so without this check the
+   * previous model's controls (and their persisted values) were posted under
+   * the new model id, which the server rejects as undocumented parameters.
+   */
+  function renderedParamsAreCurrent() {
+    const grid = typeof document === 'undefined' ? null : document.getElementById('modelParamsGrid');
+    if (!grid) return true;
+    const stamp = grid.dataset.renderedKey;
+    // No stamp means the grid was not built by renderParamControls (tests,
+    // legacy DOM); only a stamp for a different model is stale.
+    return stamp === undefined || stamp === capabilityStoreKey();
+  }
+
   function persistCurrentParams() {
+    // Never write the old model's control values under the new model's key.
+    if (!renderedParamsAreCurrent()) return;
     writeParamStore(capabilityStoreKey(), collectModelParams());
   }
 
@@ -467,6 +496,9 @@ export function createImageManager(dom, options = {}) {
     const grid = document.getElementById('modelParamsGrid');
     if (!section || !grid) return;
     grid.textContent = '';
+    // Stamp the inputs with the provider/feature/model they were rendered for;
+    // collectModelParams()/persistCurrentParams() refuse stale controls.
+    grid.dataset.renderedKey = capabilityStoreKey();
 
     const hidden = hiddenParamKeys(capabilities);
     const params = (capabilities?.params || []).filter((param) => !hidden.has(param.key));
@@ -787,6 +819,10 @@ export function createImageManager(dom, options = {}) {
     const grid = document.getElementById('modelParamsGrid');
     const params = {};
     if (!grid) return params;
+    // The controls describe a different provider/feature/model than the one
+    // being submitted (capability round-trip still pending): send nothing so
+    // the server is not handed undocumented parameters for this model.
+    if (!renderedParamsAreCurrent()) return params;
     for (const control of grid.querySelectorAll('[data-param-key]')) {
       const key = control.dataset.paramKey;
       const type = control.dataset.paramType;
@@ -964,6 +1000,9 @@ export function createImageManager(dom, options = {}) {
           ctrl.abort();
         }
         _referenceUploadControllers.clear();
+        // A generation/edit for the previous provider must not land in the new
+        // provider's gallery (and its poll must stop instead of running on).
+        _generationAbortController?.abort();
         _isUploading = false;
         _referenceUploadCount = 0;
         if (dom.generateImage) dom.generateImage.disabled = _isGenerating;
@@ -1524,7 +1563,7 @@ export function createImageManager(dom, options = {}) {
     }
   }
 
-  async function pollJobUntilComplete({ provider, kind, jobId }) {
+  async function pollJobUntilComplete({ provider, kind, jobId, signal }) {
     const gallery = dom.imageGallery;
     const progressCard = document.createElement('div');
     progressCard.className = 'imageCard job-polling-card';
@@ -1548,7 +1587,8 @@ export function createImageManager(dom, options = {}) {
     let pollTimerId = null;
     let resolvePollSleep = null;
     const pollAbortController = typeof AbortController === 'function' ? new AbortController() : null;
-    cancelBtn.onclick = () => {
+    const cancelPolling = () => {
+      if (cancelled) return;
       cancelled = true;
       if (pollTimerId !== null) {
         clearTimeout(pollTimerId);
@@ -1561,7 +1601,13 @@ export function createImageManager(dom, options = {}) {
       }
       pollAbortController?.abort();
       progressCard.remove();
+      signal?.removeEventListener?.('abort', cancelPolling);
     };
+    cancelBtn.onclick = cancelPolling;
+    // Abort the poll when the owning generation is cancelled (provider switch,
+    // teardown) instead of continuing to poll another provider's job.
+    signal?.addEventListener?.('abort', cancelPolling, { once: true });
+    if (signal?.aborted) cancelPolling();
 
     const startedAt = Date.now();
     try {
@@ -1636,20 +1682,32 @@ export function createImageManager(dom, options = {}) {
       return;
     }
 
+    // Sora models only produce landscape/portrait sizes. The aspect select still
+    // offers 1:1, so surface that before spending a request instead of letting
+    // the server reject it as a generic failure.
+    const aspectRatio = document.getElementById('videoAspectRatio')?.value || '16:9';
+    if (String(model).toLowerCase().includes('sora') && !['16:9', '9:16'].includes(aspectRatio)) {
+      toast.warning(t('video_sora_aspect_unsupported', { aspect: aspectRatio }));
+      return;
+    }
+
     const generateBtn = dom.generateImage;
     _isGenerating = true;
     if (generateBtn) generateBtn.disabled = true;
+    const generationController = typeof AbortController === 'function' ? new AbortController() : null;
+    _generationAbortController = generationController;
 
     try {
       let data = await api('/api/videos/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: generationController?.signal,
         body: JSON.stringify({
           provider,
           prompt,
           imageUrl: imageUrl || undefined,
           model,
-          aspect_ratio: document.getElementById('videoAspectRatio')?.value || '16:9',
+          aspect_ratio: aspectRatio,
           duration: Number(document.getElementById('videoDuration')?.value || 5),
           resolution: document.getElementById('videoResolution')?.value || '720p',
           audio: Boolean(document.getElementById('videoAudio')?.checked ?? true),
@@ -1665,16 +1723,24 @@ export function createImageManager(dom, options = {}) {
 
       if (isPending && jobId) {
         toast.info(t('video_job_started'));
-        data = await pollJobUntilComplete({ provider, kind: 'video', jobId });
+        data = await pollJobUntilComplete({
+          provider,
+          kind: 'video',
+          jobId,
+          signal: generationController?.signal,
+        });
       }
 
       toast.success(t('video_generated_toast'));
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
       renderVideos(data);
     } catch (e) {
-      if (!e?.cancelled) toast.error(t('video_process_failed', { error: e.message }));
+      if (!e?.cancelled && !generationController?.signal?.aborted) {
+        toast.error(t('video_process_failed', { error: e.message }));
+      }
     } finally {
       _isGenerating = false;
+      if (_generationAbortController === generationController) _generationAbortController = null;
       if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
     }
   }
@@ -1691,6 +1757,8 @@ export function createImageManager(dom, options = {}) {
     const generateBtn = dom.generateImage;
     _isGenerating = true;
     if (generateBtn) generateBtn.disabled = true;
+    const generationController = typeof AbortController === 'function' ? new AbortController() : null;
+    _generationAbortController = generationController;
 
     try {
       // Flush any pending editor-image URL sync (250ms debounce in app.js)
@@ -1734,6 +1802,7 @@ export function createImageManager(dom, options = {}) {
         data = await api('/api/images/feature', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: generationController?.signal,
           body: JSON.stringify({
             provider,
             feature,
@@ -1774,7 +1843,11 @@ export function createImageManager(dom, options = {}) {
           editPayload.quality = document.getElementById('editorQuality')?.value || 'medium';
         }
         if (quickEditMap?.n || isGptImageFallback) {
-          editPayload.n = document.getElementById('editorN')?.value || '1';
+          // Clamp instead of forwarding the raw input: browsers do not clamp a
+          // typed value on type="number", so "0"/"2.5" reached the server and
+          // produced a 400 for a request the user believed was valid.
+          const editCount = readIntInRange(document.getElementById('editorN'), 1, MAX_IMAGE_OUTPUTS);
+          editPayload.n = editCount ?? 1;
         }
         if (quickEditMap?.background || isGptImageFallback) {
           editPayload.background = document.getElementById('editorBackground')?.value || 'auto';
@@ -1783,23 +1856,27 @@ export function createImageManager(dom, options = {}) {
           editPayload.output_format = document.getElementById('editorOutputFormat')?.value || 'webp';
         }
         if (quickEditMap?.output_compression || isGptImageFallback) {
-          const compression = document.getElementById('editorOutputCompression')?.value;
-          if (compression) editPayload.output_compression = compression;
+          // 0 is a valid compression value; the previous truthiness check
+          // dropped it while still accepting out-of-range strings.
+          const compression = readIntInRange(document.getElementById('editorOutputCompression'), 0, 100);
+          if (compression !== undefined) editPayload.output_compression = compression;
         }
         data = await api('/api/images/text-editor', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: generationController?.signal,
           body: JSON.stringify(editPayload),
         });
       } else {
         data = await api('/api/images/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: generationController?.signal,
           body: JSON.stringify({
             provider,
             prompt,
             model,
-            num_outputs: document.getElementById('numOutputs')?.value || '1',
+            num_outputs: readIntInRange(document.getElementById('numOutputs'), 1, MAX_IMAGE_OUTPUTS) ?? 1,
             aspect_ratio: document.getElementById('aspectRatio')?.value || '1:1',
             referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
             params: modelParams,
@@ -1816,7 +1893,12 @@ export function createImageManager(dom, options = {}) {
         Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0);
 
       if (isPending && jobId) {
-        data = await pollJobUntilComplete({ provider, kind: 'image', jobId });
+        data = await pollJobUntilComplete({
+          provider,
+          kind: 'image',
+          jobId,
+          signal: generationController?.signal,
+        });
       }
 
       toast.success(
@@ -1833,9 +1915,12 @@ export function createImageManager(dom, options = {}) {
         renderImages(data, isEditMode ? imageUrl : null);
       }
     } catch (e) {
-      if (!e?.cancelled) toast.error(t('img_process_failed', { error: e.message }));
+      if (!e?.cancelled && !generationController?.signal?.aborted) {
+        toast.error(t('img_process_failed', { error: e.message }));
+      }
     } finally {
       _isGenerating = false;
+      if (_generationAbortController === generationController) _generationAbortController = null;
       if (generateBtn) generateBtn.disabled = _isGenerating || _isUploading || _referenceUploadCount > 0;
     }
   }

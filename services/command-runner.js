@@ -8,6 +8,7 @@ import { serverConfig } from '../config/server.js';
 import { getSafeEnv } from '../utils/env-guard.js';
 import { getMaxTrackedSecretLength, redactSecrets } from '../utils/sanitize.js';
 import logger from '../utils/logger.js';
+import { HttpError } from '../utils/errors.js';
 
 const activeProcesses = new Set();
 
@@ -933,14 +934,14 @@ export async function executeCommand(command, options = {}) {
   // Safety check
   const safety = checkCommandSafety(command);
   if (!safety.safe) {
-    throw new Error(`Command blocked: ${safety.reason}`);
+    throw new HttpError(400, `Command blocked: ${safety.reason}`, 'COMMAND_BLOCKED');
   }
 
   let tokens;
   try {
     tokens = parseCommand(command);
   } catch (err) {
-    throw new Error(`Command blocked: ${err.message}`, { cause: err });
+    throw new HttpError(400, `Command blocked: ${err.message}`, 'COMMAND_BLOCKED');
   }
 
   // Clamp timeout between 1 second and configured max

@@ -563,19 +563,50 @@ const STATIC_WRITE_PROTECTED_EXACT = new Set([
 // Secret-like files can be placed below an otherwise writable workspace
 // directory (for example `config/credentials.json` or `certs/server.pem`).
 // Match the basename at every depth, not only at the workspace root.
-const DYNAMIC_PROTECTED_PATTERNS = [
-  globToRegExp('**/.env'),
-  globToRegExp('**/.env.*'),
-  globToRegExp('**/*.pem'),
-  globToRegExp('**/*.key'),
-  globToRegExp('**/id_rsa'),
-  globToRegExp('**/id_rsa.pub'),
-  globToRegExp('**/.npmrc'),
-  globToRegExp('**/secrets.json'),
-  globToRegExp('**/credentials.json'),
+const DYNAMIC_PROTECTED_FILE_GLOBS = [
+  '**/.env',
+  '**/.env.*',
+  '**/*.pem',
+  '**/*.key',
+  '**/id_rsa',
+  '**/id_rsa.pub',
+  '**/.npmrc',
+  '**/secrets.json',
+  '**/credentials.json',
 ];
 
-const DYNAMIC_WRITE_PROTECTED_PATTERNS = [...DYNAMIC_PROTECTED_PATTERNS];
+// Directory trees that are protected at *any* depth. The previous check only
+// looked at the first path segment (`normalized.split('/')[0]`), so a nested
+// repository's `.git/hooks/pre-commit` was writable — i.e. agent-authored code
+// would run on the next `git commit` — and a nested `.git/config` (which often
+// contains remote URLs with embedded tokens) was readable.
+const DYNAMIC_PROTECTED_DIR_GLOBS = [
+  '**/.git/**',
+  '**/.mimocode/**',
+  '**/.onemin-ai/**',
+  '**/.commandcode/**',
+];
+
+// Directories that may be read but never written. Writing into a nested
+// `node_modules`/`.github` is dependency-confusion or CI code execution;
+// reading dependency sources is a legitimate agent operation.
+const DYNAMIC_WRITE_ONLY_DIR_GLOBS = [
+  '**/node_modules/**',
+  '**/.venv/**',
+  '**/.github/**',
+  '**/.agent/**',
+  '**/.freebuff/**',
+];
+
+const DYNAMIC_PROTECTED_PATTERNS = [...DYNAMIC_PROTECTED_FILE_GLOBS, ...DYNAMIC_PROTECTED_DIR_GLOBS].map(
+  globToRegExp,
+);
+
+const DYNAMIC_WRITE_PROTECTED_PATTERNS = [
+  ...DYNAMIC_PROTECTED_FILE_GLOBS,
+  ...DYNAMIC_PROTECTED_DIR_GLOBS,
+  ...DYNAMIC_WRITE_ONLY_DIR_GLOBS,
+].map(globToRegExp);
 
 function isProtectedByPatterns(relativePath, patterns) {
   const normalized = normalizePathForMatching(relativePath);

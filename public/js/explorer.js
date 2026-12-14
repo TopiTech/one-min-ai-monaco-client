@@ -219,6 +219,13 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
     parts[parts.length - 1] = trimmedName;
     const newPath = parts.join(normalizedTarget.includes('\\') ? '\\' : '/');
 
+    // Ask before merging onto an open, modified destination tab: that merge
+    // keeps the destination buffer and discards the renamed file's edits.
+    if (lifecycleCallbacks?.confirmRenameOverwrite) {
+      const accepted = await lifecycleCallbacks.confirmRenameOverwrite(normalizedTarget, newPath);
+      if (!accepted) return;
+    }
+
     try {
       await api('/api/fs/rename', {
         method: 'POST',

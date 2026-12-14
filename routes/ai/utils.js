@@ -21,7 +21,12 @@ export function optionalNumberInput(schema) {
     if (val === undefined || val === null || val === '') return undefined;
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      return trimmed === '' ? undefined : Number(trimmed);
+      if (trimmed === '') return undefined;
+      // Plain decimal only: `Number('0x10')` is 16 and `Number('1e3')` is 1000,
+      // so a raw conversion accepted number spellings the documented bounds
+      // never meant to allow. Returning the string lets Zod produce a type error.
+      if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return val;
+      return Number(trimmed);
     }
     if (typeof val === 'number') return val;
     return val;

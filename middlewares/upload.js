@@ -5,7 +5,12 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { serverConfig } from '../config/server.js';
 import { TMP_DIR } from '../config/paths.js';
-import { UnsupportedMediaTypeError, PayloadTooLargeError, BadRequestError } from '../utils/errors.js';
+import {
+  UnsupportedMediaTypeError,
+  PayloadTooLargeError,
+  BadRequestError,
+  HttpError,
+} from '../utils/errors.js';
 
 const ALLOWED_MIME_PREFIXES = ['text/', 'application/vnd.openxmlformats-officedocument.'];
 
@@ -139,13 +144,22 @@ export const upload = multer({
 
 /**
  * Map multer/multer-like errors to proper HTTP status codes.
+ *
+ * `code` always stays inside the API's canonical error-code vocabulary; the
+ * multer/busboy identifier is surfaced under `details.reason` instead, so a
+ * client branching on `code` (PAYLOAD_TOO_LARGE / INVALID_MULTIPART) does not
+ * have to know multer's internal `LIMIT_*` names.
+ *
+ * @param {any} err
  */
 export function mapMulterError(err) {
   if (!err) return err;
-  const code = err.code;
+  if (err instanceof HttpError) return err;
+  const code = typeof err.code === 'string' ? err.code : '';
   if (code === 'LIMIT_FILE_SIZE') {
-    const e = new PayloadTooLargeError(err.message || 'File too large', code);
+    const e = new PayloadTooLargeError(err.message || 'File too large');
     e.field = err.field;
+    e.payload = { message: e.message, reason: code, field: err.field ?? null, limit: err.limit ?? null };
     return e;
   }
   const badRequestCodes = [
@@ -158,7 +172,22 @@ export function mapMulterError(err) {
   ];
 
   if (badRequestCodes.includes(code)) {
-    return new BadRequestError(err.message || 'Invalid multipart payload', code);
+    const e = new BadRequestError(err.message || 'Invalid multipart payload', 'INVALID_MULTIPART');
+    e.payload = { message: e.message, reason: code, field: err.field ?? null };
+    return e;
+  }
+
+  // Busboy/multer framing failures caused by malformed client input carry no
+  // `code`, so they used to fall through to the global handler and surface as
+  // 500 INTERNAL_ERROR (and were logged at error level). They are client
+  // errors. Only the known framing messages are reclassified; any other
+  // uncoded failure (disk, permissions) still reaches the global handler.
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (
+    !code &&
+    /boundary not found|unexpected end of form|malformed (?:part|multipart)|unexpected field/i.test(message)
+  ) {
+    return new BadRequestError(`Malformed multipart request: ${message}`, 'INVALID_MULTIPART');
   }
   return err;
 }

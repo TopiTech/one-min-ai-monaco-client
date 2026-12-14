@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { isDarkTheme } from './theme.js';
 import { getActiveProvider } from './settings.js';
 import { detectLanguageFromPath } from './language-detect.js';
+import { readIntInRange } from './utils.js';
 
 const MAX_OPEN_MODELS = 20;
 const AUTOCOMPLETE_CONTEXT_BEFORE_LINES = 80;
@@ -232,12 +233,8 @@ export function createEditorManager(state) {
                   model: document.getElementById('codeModel')?.value,
                   webSearch:
                     activeProvider === '1min' && (document.getElementById('codeWebSearch')?.checked || false),
-                  numOfSite: document.getElementById('codeNumOfSite')?.value
-                    ? parseInt(document.getElementById('codeNumOfSite').value, 10)
-                    : undefined,
-                  maxWord: document.getElementById('codeMaxWord')?.value
-                    ? parseInt(document.getElementById('codeMaxWord').value, 10)
-                    : undefined,
+                  numOfSite: readIntInRange(document.getElementById('codeNumOfSite'), 1, 10),
+                  maxWord: readIntInRange(document.getElementById('codeMaxWord'), 100, 10000),
                 }),
                 signal: abortController.signal,
               });

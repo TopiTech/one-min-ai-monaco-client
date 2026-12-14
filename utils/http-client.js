@@ -128,6 +128,73 @@ function combineSignalsWithCleanup(callerSignal, timeoutSignal) {
 }
 
 /**
+ * `raw` (streaming) responses outlive `callUpstream`'s own scope, so the
+ * combined abort signal — and every listener it registered on the caller's
+ * long-lived signal — must stay alive until the body is consumed or cancelled.
+ * Wrapping the body in a pass-through stream releases the listeners exactly
+ * once, on completion, cancellation, or error, instead of leaking one listener
+ * (and one retained AbortController) per streamed request.
+ *
+ * @param {Response} response
+ * @param {() => void} release
+ * @returns {Response}
+ */
+function releaseSignalWhenBodySettles(response, release) {
+  if (!response || !response.body || typeof ReadableStream !== 'function' || typeof Response !== 'function') {
+    release();
+    return response;
+  }
+  let released = false;
+  const releaseOnce = () => {
+    if (released) return;
+    released = true;
+    release();
+  };
+  let reader = null;
+  try {
+    reader = response.body.getReader();
+    const wrappedBody = new ReadableStream({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            releaseOnce();
+            controller.close();
+            return;
+          }
+          controller.enqueue(value);
+        } catch (err) {
+          releaseOnce();
+          controller.error(err);
+        }
+      },
+      cancel(reason) {
+        releaseOnce();
+        return reader.cancel(reason);
+      },
+    });
+    // Deriving a new Response keeps `.ok/.status/.headers` intact while letting
+    // the stream owner observe our wrapper.
+    return new Response(wrappedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch {
+    // The source was locked but the wrapper could not be built (null-body
+    // status, missing stream constructor): unlock it so the caller can still
+    // consume the original response.
+    try {
+      reader?.releaseLock?.();
+    } catch {
+      // Already released.
+    }
+    releaseOnce();
+    return response;
+  }
+}
+
+/**
  * @param {unknown} error
  * @param {{ callerSignal?: AbortSignal, timeoutSignal?: AbortSignal }} [options]
  * @returns {boolean}
@@ -393,7 +460,7 @@ async function readSafeResponseText(response, { signal } = {}) {
     throw abortErr;
   }
   const text = await response.text();
-  if (typeof text === 'string' && text.length > MAX_RESPONSE_TEXT_BYTES) {
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_TEXT_BYTES) {
     throw new HttpError(
       502,
       `Upstream response exceeded maximum buffered size (${MAX_RESPONSE_TEXT_BYTES} bytes)`,
@@ -579,7 +646,11 @@ export function createHttpClient({
               signal: attemptSignal,
             },
           );
-          if (readError && isAbortOrTimeoutError(readError, { callerSignal: signal, timeoutSignal })) {
+          if (
+            readError &&
+            (readError instanceof HttpError ||
+              isAbortOrTimeoutError(readError, { callerSignal: signal, timeoutSignal }))
+          ) {
             throw readError;
           }
           if (
@@ -606,7 +677,7 @@ export function createHttpClient({
 
         if (raw) {
           keepStreamingSignalAlive = true;
-          return response;
+          return releaseSignalWhenBodySettles(response, attemptCleanup);
         }
         if (response.status === 204 || response.status === 205) {
           attemptCleanup();

@@ -73,7 +73,13 @@ async function api(path, options = {}) {
     outcome = 'err';
     throw normalizeRequestError(e, requestSignal);
   } finally {
-    requestSignal.dispose({ keepCallerListener: keepCallerAbortForRawResponse });
+    requestSignal.dispose({
+      keepCallerListener: keepCallerAbortForRawResponse,
+      // A raw response body is read after this function returns; keep the
+      // timeout armed so a server that flushes headers and then stalls cannot
+      // hang the reader forever. attachRawBodyCleanup releases it on settle.
+      keepTimeout: keepCallerAbortForRawResponse,
+    });
     // L-6: Always decrement the in-flight counter and reflect terminal
     // status, regardless of which return path we took. Centralising this
     // avoids the prior bug where the streaming branch forgot to clear it.
@@ -119,6 +125,10 @@ function createRequestSignal({ timeout, callerSignal }) {
         controller.abort(createTimeoutError(timeoutMs));
       }
     }, timeoutMs);
+    // Browsers return a numeric handle (no unref); Node returns a Timeout.
+    // Unref keeps a kept-alive streaming timeout from pinning the event loop
+    // when the response body is never consumed.
+    timeoutId?.unref?.();
   }
 
   return {
@@ -126,12 +136,19 @@ function createRequestSignal({ timeout, callerSignal }) {
     didTimeout: () => didTimeout,
     timeoutMs,
     attachRawBodyCleanup(res) {
-      if (!canListenToCaller || !res) return;
+      if (!res) return;
       let cleaned = false;
       const cleanupListener = () => {
         if (cleaned) return;
         cleaned = true;
-        callerSignal.removeEventListener('abort', abortFromCaller);
+        callerSignal?.removeEventListener?.('abort', abortFromCaller);
+        // The streaming timeout must stay armed while the body is being read
+        // (headers arriving is not the same as the response completing), and is
+        // released here, exactly once, when the body settles.
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
       };
       for (const methodName of ['json', 'text', 'arrayBuffer', 'blob']) {
         if (typeof res[methodName] === 'function') {
@@ -164,8 +181,11 @@ function createRequestSignal({ timeout, callerSignal }) {
         return reader;
       };
     },
-    dispose({ keepCallerListener = false } = {}) {
-      if (timeoutId) clearTimeout(timeoutId);
+    dispose({ keepCallerListener = false, keepTimeout = false } = {}) {
+      if (timeoutId && !keepTimeout) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
       if (canListenToCaller && !keepCallerListener) {
         callerSignal.removeEventListener('abort', abortFromCaller);
       }

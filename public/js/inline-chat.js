@@ -9,6 +9,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { toast } from './toast.js';
 import { getActiveProvider } from './settings.js';
+import { readIntInRange } from './utils.js';
 
 const WIDGET_ID = 'inline.chat.widget';
 const MAX_INLINE_CHAT_CODE_CHARS = 100000;
@@ -167,7 +168,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
   async function submitInlineChat() {
     if (_isSubmitting || !editorState.activeFilePath || !editorManager.instance) return;
     if (editorState.readOnlyFiles?.[editorState.activeFilePath]) {
-      toast.warning(t('file_read_only_save_blocked'));
+      toast.warning(t('inline_chat_read_only'));
       return;
     }
     const domNode = getOrCreateDomNode();
@@ -198,8 +199,8 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     try {
       const activeProvider = getActiveProvider();
       const useWebSearch = activeProvider === '1min' && Boolean(dom.codeWebSearch?.checked);
-      const numOfSiteVal = dom.codeNumOfSite?.value ? parseInt(dom.codeNumOfSite.value, 10) : NaN;
-      const maxWordVal = dom.codeMaxWord?.value ? parseInt(dom.codeMaxWord.value, 10) : NaN;
+      const numOfSiteVal = readIntInRange(dom.codeNumOfSite, 1, 10);
+      const maxWordVal = readIntInRange(dom.codeMaxWord, 100, 10000);
       const data = await api('/api/code/inline-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -214,8 +215,8 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           language,
           model: dom.codeModel?.value || '',
           webSearch: useWebSearch,
-          ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
-          ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
+          ...(useWebSearch && numOfSiteVal !== undefined ? { numOfSite: numOfSiteVal } : {}),
+          ...(useWebSearch && maxWordVal !== undefined ? { maxWord: maxWordVal } : {}),
         }),
       });
 
@@ -247,7 +248,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           const sameFilePath = editorState.activeFilePath === targetFilePath;
           const sameModel = editorManager.instance?.getModel() === targetModel;
           if (!sameFilePath || !sameModel) {
-            toast.warning(t('tab_switch_failed', { error: targetFilePath }));
+            toast.warning(t('inline_chat_target_changed'));
             return;
           }
           // The captured line/column is only valid while the document still

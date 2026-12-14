@@ -49,14 +49,17 @@ describe('persisted JSON store recovery', () => {
     expect(await fs.readFile(result.preservedAs, 'utf8')).toBe(broken);
   });
 
-  test('leaves valid JSON with the wrong root shape in place and reports malformed', async () => {
+  test('preserves valid JSON with the wrong root shape before replacing it', async () => {
     const file = path.join(dir, 'agent_sessions.json');
     for (const body of ['[]', 'null', '"text"', '42']) {
       await fs.writeFile(file, body, 'utf8');
-      const result = await readJsonStoreFile(file);
+      const result = await readJsonStoreFile(file, { now: Date.UTC(2026, 0, 2, 3, 4, 5) });
       expect(result).toMatchObject({ data: null, reason: 'malformed' });
-      // Not corruption: the file is still there for inspection.
-      expect(await fs.readFile(file, 'utf8')).toBe(body);
+      // The unusable bytes are kept next to the store and the original path is
+      // freed for the next write, so a hand-edited file is never destroyed.
+      expect(result.preservedAs).toBeTruthy();
+      expect(await fs.readFile(result.preservedAs, 'utf8')).toBe(body);
+      await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
     }
   });
 

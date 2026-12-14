@@ -29,7 +29,8 @@ const LEGACY_DATA_FILES = [
   'pending_commands.json',
 ];
 
-let defaultMigrationDone = false;
+/** @type {Set<string>} Directory pairs whose migration pass completed. */
+const migratedPairs = new Set();
 
 /**
  * Copies this app's persisted files from the legacy `.mimocode/data`
@@ -37,17 +38,41 @@ let defaultMigrationDone = false;
  * never overwritten, and failures are non-fatal so a missing or unreadable
  * legacy directory cannot block startup.
  *
+ * The per-directory memo is only recorded after a fully successful pass: a
+ * transient Windows lock (`EPERM`/`EBUSY`) on one file must not disable
+ * migration for the rest of the process (the previous one-shot flag was set
+ * before any I/O, which permanently skipped migration in that case).
+ *
  * @param {object} [options]
  * @param {string} [options.legacyDir] Source directory (defaults to `.mimocode/data`).
  * @param {string} [options.dataDir] Destination directory (defaults to `.onemin-ai/data`).
+ * @param {boolean} [options.force] Re-run even when this pair already migrated.
+ * @returns {void}
  */
-export function migrateLegacyDataSync({ legacyDir = LEGACY_DATA_DIR, dataDir = DATA_DIR } = {}) {
-  const isDefault = legacyDir === LEGACY_DATA_DIR && dataDir === DATA_DIR;
-  if (isDefault && defaultMigrationDone) return;
-  if (isDefault) defaultMigrationDone = true;
+export function migrateLegacyDataSync({
+  legacyDir = LEGACY_DATA_DIR,
+  dataDir = DATA_DIR,
+  force = false,
+} = {}) {
+  const memoKey = `${legacyDir}\u0000${dataDir}`;
+  if (!force && migratedPairs.has(memoKey)) return;
 
+  const { complete } = copyLegacyDataFiles({ legacyDir, dataDir });
+  if (complete) migratedPairs.add(memoKey);
+}
+
+/**
+ * One migration pass. Never throws; reports whether every applicable file was
+ * either already present or copied.
+ *
+ * @param {{ legacyDir: string, dataDir: string }} options
+ * @returns {{ copied: number, complete: boolean }}
+ */
+export function copyLegacyDataFiles({ legacyDir, dataDir }) {
+  let copied = 0;
   try {
-    if (!fs.existsSync(legacyDir)) return;
+    if (!fs.existsSync(legacyDir)) return { copied, complete: true };
+    let complete = true;
     for (const fileName of LEGACY_DATA_FILES) {
       const source = path.join(legacyDir, fileName);
       const destination = path.join(dataDir, fileName);
@@ -56,12 +81,17 @@ export function migrateLegacyDataSync({ legacyDir = LEGACY_DATA_DIR, dataDir = D
         fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
         fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
         fs.chmodSync(destination, 0o600);
+        copied++;
       } catch {
-        // Best-effort: keep migrating the remaining files.
+        // Best-effort: keep migrating the remaining files, but remember that
+        // this pass was incomplete so the next call retries it.
+        complete = false;
       }
     }
+    return { copied, complete };
   } catch {
     // Best-effort: the app can start with a fresh data directory.
+    return { copied, complete: false };
   }
 }
 

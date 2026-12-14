@@ -660,7 +660,17 @@ function coerceSingleValue(descriptor, raw) {
     if (typeof raw !== 'number' && typeof raw !== 'string') {
       return { issue: `${key} must be a finite number` };
     }
-    const num = Number(raw);
+    let num;
+    if (typeof raw === 'number') {
+      num = raw;
+    } else {
+      // Only plain decimal input is a number. `Number('0x10')` is 16 and
+      // `Number('1e1')` is 10, so accepting the raw string silently rewrote
+      // values the documented range/enum never meant to allow.
+      const trimmed = raw.trim();
+      if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return { issue: `${key} must be a finite number` };
+      num = Number(trimmed);
+    }
     if (!Number.isFinite(num)) return { issue: `${key} must be a finite number` };
     if (descriptor.integer && !Number.isInteger(num)) return { issue: `${key} must be an integer` };
     if (descriptor.min !== undefined && num < descriptor.min) {

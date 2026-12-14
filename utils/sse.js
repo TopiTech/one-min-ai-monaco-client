@@ -22,6 +22,10 @@ export async function* readSseBlocks(response, { maxBytes = DEFAULT_MAX_SSE_BYTE
   let totalBytes = 0;
   let truncated = false;
   let reachedEof = false;
+  // SSE allows LF, CRLF and lone CR line terminators. Normalising to LF makes
+  // the block/line splitters below work for all three; a CR at the end of a
+  // chunk is held back because the next chunk may start with its LF partner.
+  let pendingCr = false;
   const onAbort = () => {
     reader.cancel().catch(() => {});
   };
@@ -41,14 +45,28 @@ export async function* readSseBlocks(response, { maxBytes = DEFAULT_MAX_SSE_BYTE
         truncated = true;
         break;
       }
-      carry += decoder.decode(value, { stream: true });
-      const blocks = carry.split(/\r?\n\r?\n/);
+      let decoded = decoder.decode(value, { stream: true });
+      if (pendingCr) {
+        decoded = '\r' + decoded;
+        pendingCr = false;
+      }
+      if (decoded.endsWith('\r')) {
+        pendingCr = true;
+        decoded = decoded.slice(0, -1);
+      }
+      carry += decoded.replace(/\r\n?/g, '\n');
+      const blocks = carry.split(/\n\n/);
       carry = blocks.pop() || '';
       for (const block of blocks) {
         if (block.trim()) yield block.trim();
       }
     }
-    const tail = decoder.decode();
+    let tail = decoder.decode();
+    if (pendingCr) {
+      tail = '\r' + tail;
+      pendingCr = false;
+    }
+    tail = tail.replace(/\r\n?/g, '\n');
     if (tail) carry += tail;
     if (carry.trim() && !truncated && !signal?.aborted) {
       yield carry.trim();
@@ -208,7 +226,7 @@ export async function consumeOpenAiSseStream(
       // single payload joined with '\n'. Parsing each line independently
       // drops payloads split across lines (fragments fail JSON.parse).
       const dataLines = [];
-      for (const rawLine of block.split(/\r?\n/)) {
+      for (const rawLine of block.replace(/\r\n?/g, '\n').split('\n')) {
         const line = rawLine.trim();
         if (!line || line.startsWith(':')) continue;
         if (!line.startsWith('data:')) continue;

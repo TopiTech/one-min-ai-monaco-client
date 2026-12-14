@@ -22,6 +22,7 @@ import {
   classifyDirectoryEntry,
 } from '../utils/fs-utils.js';
 import { serverConfig } from '../config/server.js';
+import { bindRequestAbortSignal, handleAbortedOrNext } from './ai/utils.js';
 import { BadRequestError, ForbiddenError, HttpError, NotFoundError } from '../utils/errors.js';
 
 // File size read limits and list/delete caps are evaluated dynamically via serverConfig
@@ -316,6 +317,7 @@ router.get('/list', async (req, res, next) => {
  * Read file contents.
  */
 router.get('/read', async (req, res, next) => {
+  const { controller, cleanup } = bindRequestAbortSignal(res);
   try {
     const result = readSchema.safeParse(req.query);
     if (!result.success)
@@ -371,7 +373,10 @@ router.get('/read', async (req, res, next) => {
 
     let content;
     if (startLine !== undefined || endLine !== undefined) {
-      content = await readSpecificLines(realPath, startLine, endLine);
+      content = await readSpecificLines(realPath, startLine, endLine, {
+        maxBytes: serverConfig.maxFileReadSize,
+        signal: controller.signal,
+      });
     } else {
       const buffer = await fs.readFile(realPath);
       // The 8KB head probe cannot see a binary/Latin-1 tail; fatal-decode
@@ -384,7 +389,9 @@ router.get('/read', async (req, res, next) => {
     }
     res.json({ path: realPath, content, writable: canWritePath(realPath) });
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, controller, res, next);
+  } finally {
+    cleanup();
   }
 });
 
@@ -538,7 +545,7 @@ router.post('/delete', async (req, res, next) => {
       const realParent = revalidateRealPath(path.dirname(resolvedPath));
       const safeSymlinkPath = path.join(realParent, path.basename(resolvedPath));
       assertNotWriteProtectedPath(safeSymlinkPath);
-      await fs.unlink(safeSymlinkPath);
+      await deleteWithErrorMapping(safeSymlinkPath, { recursive: false });
       return res.json({ ok: true, path: safeSymlinkPath });
     }
 
@@ -559,9 +566,9 @@ router.post('/delete', async (req, res, next) => {
           ),
         );
       }
-      await fs.rm(realPath, { recursive: true });
+      await deleteWithErrorMapping(realPath, { recursive: true });
     } else {
-      await fs.unlink(realPath);
+      await deleteWithErrorMapping(realPath, { recursive: false });
     }
 
     res.json({ ok: true, path: realPath });
@@ -569,6 +576,41 @@ router.post('/delete', async (req, res, next) => {
     next(err);
   }
 });
+
+/**
+ * Deletes a path with the same error taxonomy the rename route already applies.
+ * Previously every filesystem failure surfaced as an opaque 500: a race where
+ * another client deleted the entry first became INTERNAL_ERROR instead of 404,
+ * and a locked file on Windows left a half-deleted tree behind a 500.
+ *
+ * @param {string} targetPath
+ * @param {{ recursive: boolean }} options
+ */
+async function deleteWithErrorMapping(targetPath, { recursive }) {
+  try {
+    if (recursive) {
+      await fs.rm(targetPath, { recursive: true, maxRetries: 3, retryDelay: 50 });
+    } else {
+      await fs.unlink(targetPath);
+    }
+  } catch (fsErr) {
+    const code = fsErr?.code;
+    if (code === 'ENOENT') {
+      throw new NotFoundError('Delete target does not exist');
+    }
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+      throw new HttpError(
+        409,
+        `Cannot delete target (file is locked or access is denied): ${fsErr.message}`,
+        'DELETE_BLOCKED',
+      );
+    }
+    if (code === 'ENOTDIR' || code === 'EISDIR' || code === 'EINVAL') {
+      throw new BadRequestError(`Cannot delete target: ${fsErr.message}`);
+    }
+    throw fsErr;
+  }
+}
 
 /**
  * Rename/move a file or directory.

@@ -106,8 +106,14 @@ function ensureDomPurifyHook(purify) {
     if (!node || !node.tagName) return;
     const tag = node.tagName.toUpperCase();
     if (tag === 'A' && node.hasAttribute('href')) {
-      node.setAttribute('target', '_blank');
-      node.setAttribute('rel', 'noopener noreferrer');
+      const href = node.getAttribute('href') || '';
+      // In-page anchors (a markdown table of contents, for example) must scroll
+      // the current document. Forcing target="_blank" on them opened an empty
+      // new tab instead.
+      if (!href.trim().startsWith('#')) {
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
     } else if (tag === 'IMG' && node.hasAttribute('src')) {
       const src = node.getAttribute('src') || '';
       if (!/^(?:\/api\/assets\/proxy|data:image\/|blob:)/i.test(src)) {
@@ -130,6 +136,32 @@ export function escapeHtml(text) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+/**
+ * Reads an integer from an element (or raw value) and clamps it into
+ * `[min, max]`. Empty or non-integer input yields `undefined` so callers omit
+ * the field instead of sending `NaN`/`0`. Browsers do not clamp typed values on
+ * `type="number"` inputs, so without this an out-of-range entry produced a
+ * guaranteed server-side 400 after the composer had already been cleared.
+ *
+ * @param {{ value?: unknown } | unknown} source
+ * @param {number} min
+ * @param {number} max
+ * @returns {number | undefined}
+ */
+export function readIntInRange(source, min, max) {
+  const raw =
+    source && typeof source === 'object' && 'value' in source
+      ? /** @type {{ value: unknown }} */ (source).value
+      : source;
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  if (!/^-?\d+$/.test(trimmed)) return undefined;
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value)) return undefined;
+  return Math.min(Math.max(value, min), max);
 }
 
 /**
@@ -671,6 +703,41 @@ function unwrapCdataOrUnescape(val) {
   return unescapeXmlText(val.trim());
 }
 
+const STRUCTURAL_TAG_NAMES = [
+  'call_tool',
+  'tool_call',
+  'parameter',
+  'finish',
+  'thought',
+  'thinking',
+  'think',
+  'artifact',
+];
+
+/**
+ * Finds the next structural (`<call_tool>`, `<finish>`, …) opening tag at or
+ * after `from` without a regex rescan. Used to bound an unclosed
+ * `<thought>`/`<finish>` block the way the previous lazy regex did.
+ *
+ * @param {string} lowerInput Lower-cased input.
+ * @param {number} from
+ * @returns {number} Index of the next structural tag, or -1.
+ */
+function findNextStructuralTag(lowerInput, from) {
+  let best = -1;
+  for (const tag of STRUCTURAL_TAG_NAMES) {
+    const prefix = `<${tag}`;
+    let idx = lowerInput.indexOf(prefix, from);
+    while (idx !== -1) {
+      const boundaryChar = lowerInput[idx + prefix.length];
+      if (!boundaryChar || /[\s>/]/.test(boundaryChar)) break;
+      idx = lowerInput.indexOf(prefix, idx + prefix.length);
+    }
+    if (idx !== -1 && (best === -1 || idx < best)) best = idx;
+  }
+  return best;
+}
+
 /**
  * Parse the agent's output into a structured object ({ thought, finish, toolCall }).
  * Seamlessly supports both XML markup (<thought>, <call_tool>, <finish>)
@@ -765,26 +832,49 @@ export function parseXMLTags(text) {
   const normalizedText = stripMarkdownCodeBlock(sanitized);
 
   const extractTag = (input, tag) => {
-    const startRegex = new RegExp(`<${tag}(?:\\s+[\\s\\S]*?)?>`, 'i');
-    const endRegex = new RegExp(`</${tag}>`, 'i');
+    const lowerInput = input.toLowerCase();
+    const prefix = `<${tag.toLowerCase()}`;
 
-    const startMatch = input.match(startRegex);
-    if (!startMatch) return null;
+    // Index-based start-tag scan. The previous regex
+    // `<tag(?:\s+[\s\S]*?)?>` retried at every `<tag` occurrence and, for an
+    // unclosed tag, lazily scanned to end-of-input each time: quadratic on a
+    // runaway `<thought <thought <thought …` stream.
+    let startIdx = -1;
+    let endOfStartIdx = -1;
+    let searchFrom = 0;
+    while (searchFrom < lowerInput.length) {
+      const idx = lowerInput.indexOf(prefix, searchFrom);
+      if (idx === -1) return null;
+      const boundaryChar = lowerInput[idx + prefix.length];
+      if (!boundaryChar || !/[\s>/]/.test(boundaryChar)) {
+        searchFrom = idx + prefix.length;
+        continue;
+      }
+      const gtIdx = lowerInput.indexOf('>', idx + prefix.length);
+      if (gtIdx === -1) return null; // Unclosed start tag: no value to extract.
+      startIdx = idx;
+      endOfStartIdx = gtIdx;
+      break;
+    }
+    if (startIdx === -1) return null;
 
-    const contentStart = startMatch.index + startMatch[0].length;
-    const endMatch = input.substring(contentStart).match(endRegex);
+    const contentStart = endOfStartIdx + 1;
+    if (input[endOfStartIdx - 1] === '/') {
+      return unwrapCdataOrUnescape('');
+    }
+
+    const closeTag = `</${tag.toLowerCase()}>`;
+    const closeIdx = lowerInput.indexOf(closeTag, contentStart);
 
     let rawVal;
-    if (endMatch) {
-      rawVal = input.substring(contentStart, contentStart + endMatch.index).trim();
+    if (closeIdx !== -1) {
+      rawVal = input.substring(contentStart, closeIdx).trim();
     } else {
-      const nextTagRegex = /<(?:call_tool|tool_call|parameter|finish|thought|thinking|think|artifact)/i;
-      const nextTagMatch = input.substring(contentStart).match(nextTagRegex);
-      if (nextTagMatch) {
-        rawVal = input.substring(contentStart, contentStart + nextTagMatch.index).trim();
-      } else {
-        rawVal = input.substring(contentStart).trim();
-      }
+      const nextTagIdx = findNextStructuralTag(lowerInput, contentStart);
+      rawVal =
+        nextTagIdx !== -1
+          ? input.substring(contentStart, nextTagIdx).trim()
+          : input.substring(contentStart).trim();
     }
     return unwrapCdataOrUnescape(rawVal);
   };

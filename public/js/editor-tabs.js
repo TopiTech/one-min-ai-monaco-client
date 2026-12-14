@@ -114,6 +114,14 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     }
   }
 
+  // Android mode and a failed AMD load both leave `monaco` undefined; every
+  // access goes through these guards so a missing global cannot throw a
+  // ReferenceError halfway through a tab operation.
+  const isMonacoAvailable = () =>
+    typeof monaco !== 'undefined' && Boolean(monaco?.Uri) && Boolean(monaco?.editor);
+  const getMonacoModel = (filePath) =>
+    isMonacoAvailable() ? monaco.editor.getModel(monaco.Uri.file(filePath)) : null;
+
   function resetEditorToBlank({ bumpSeq = true } = {}) {
     if (bumpSeq) {
       ++_openFileSeq;
@@ -121,11 +129,13 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     editorState.activeFilePath = null;
     if (editorManager.instance) {
       editorManager.instance.updateOptions({ readOnly: false });
-      const blankUri = monaco.Uri.from({ scheme: 'inmemory', path: '/__blank__' });
-      const blankModel =
-        monaco.editor.getModel(blankUri) || monaco.editor.createModel('', 'plaintext', blankUri);
-      blankModel.setValue('');
-      editorManager.instance.setModel(blankModel);
+      if (isMonacoAvailable()) {
+        const blankUri = monaco.Uri.from({ scheme: 'inmemory', path: '/__blank__' });
+        const blankModel =
+          monaco.editor.getModel(blankUri) || monaco.editor.createModel('', 'plaintext', blankUri);
+        blankModel.setValue('');
+        editorManager.instance.setModel(blankModel);
+      }
     }
     dom.currentFileName.setAttribute?.('data-i18n', 'no_file_selected');
     dom.currentFileName.textContent = t('no_file_selected');
@@ -136,8 +146,7 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
 
   async function switchToTab(filePath) {
     try {
-      const fileUri = monaco.Uri.file(filePath);
-      const model = monaco.editor.getModel(fileUri);
+      const model = getMonacoModel(filePath);
 
       if (model) {
         ++_openFileSeq;
@@ -192,8 +201,8 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       delete editorState.originalVersions[filePath];
     }
 
-    const fileUri = monaco.Uri.file(filePath);
-    const model = monaco.editor.getModel(fileUri);
+    const fileUri = isMonacoAvailable() ? monaco.Uri.file(filePath) : null;
+    const model = fileUri ? monaco.editor.getModel(fileUri) : null;
     if (model) {
       if (editorManager.instance?.getModel?.() === model) {
         resetEditorToBlank({ bumpSeq: !preserveActiveLoad });
@@ -231,13 +240,18 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const wasActive = editorState.activeFilePath === filePath;
     editorState.openTabs.splice(tabIndex, 1);
 
-    if (wasActive) {
-      activateFallbackTab(tabIndex);
+    try {
+      if (wasActive) {
+        activateFallbackTab(tabIndex);
+      }
+      releaseClosedTabState(filePath, {
+        preserveActiveLoad: wasActive && editorState.openTabs.length > 0,
+      });
+    } finally {
+      // Always repaint: a throw while releasing the model used to leave the
+      // closed tab on screen but no longer closable.
+      renderTabs();
     }
-    releaseClosedTabState(filePath, {
-      preserveActiveLoad: wasActive && editorState.openTabs.length > 0,
-    });
-    renderTabs();
   }
 
   async function openFile(filePath, { reload = false } = {}) {
@@ -416,6 +430,30 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     renderTabs();
   }
 
+  /**
+   * Guards a rename that would merge onto an already-open, modified destination
+   * tab. The destination buffer wins in `handlePathRenamed`, so the source
+   * buffer's unsaved edits were previously discarded with no warning.
+   *
+   * Called by the explorer *before* the rename request; returning false aborts
+   * the operation while the file is still intact on disk.
+   *
+   * @param {string} oldPath
+   * @param {string} newPath
+   * @returns {Promise<boolean>}
+   */
+  async function confirmRenameOverwrite(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return true;
+    if (!Array.isArray(editorState.openTabs) || !editorState.openTabs.includes(newPath)) return true;
+    if (!editorManager.isDirty?.(newPath)) return true;
+    const name = newPath.replace(/\\/g, '/').split('/').pop() || newPath;
+    return toast.confirm(t('rename_overwrite_dirty_confirm', { name }), {
+      confirmText: t('btn_apply'),
+      cancelText: t('btn_cancel'),
+      type: 'warning',
+    });
+  }
+
   function handlePathRenamed(oldPath, newPath) {
     if (!oldPath || !newPath || oldPath === newPath || !Array.isArray(editorState.openTabs)) return;
     let changed = false;
@@ -502,5 +540,6 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     saveFile,
     handlePathDeleted,
     handlePathRenamed,
+    confirmRenameOverwrite,
   };
 }

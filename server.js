@@ -299,32 +299,80 @@ async function handleAssetUpload(req, res, next) {
 
 // sanitizePayload has been extracted to utils/sanitize.js
 
-function getOrCreatePersistentAuthToken() {
-  const tokenFile = path.join(DATA_DIR, 'bff_session.token');
+/**
+ * Reads and validates a persisted BFF session token.
+ *
+ * @param {string} tokenFile
+ * @returns {string | null} The token, or null when the file exists but is
+ *   empty/truncated (which is a corruption case, not a read failure).
+ */
+function readPersistedAuthToken(tokenFile) {
+  const token = fs.readFileSync(tokenFile, 'utf8').trim();
+  return token.length >= 32 ? token : null;
+}
+
+/**
+ * Returns the persisted local BFF auth token, regenerating it only when the
+ * file is genuinely absent or empty.
+ *
+ * A read error other than ENOENT (Windows `EPERM`/`EBUSY` while an indexer or
+ * antivirus holds the file) must NOT be treated as "no token": overwriting the
+ * file in that case replaces the shared secret that another running instance
+ * (or the browser's cookie) still holds. Use an in-memory token for this run
+ * instead, exactly like the unreadable-key-store path.
+ *
+ * The write is temp-file + fsync + rename so a crash mid-write cannot leave a
+ * zero-length token file behind.
+ *
+ * @param {{ tokenFile?: string }} [options] tokenFile override (tests).
+ * @returns {string}
+ */
+export function getOrCreatePersistentAuthToken({
+  tokenFile = path.join(DATA_DIR, 'bff_session.token'),
+} = {}) {
+  if (process.env.NODE_ENV !== 'test') migrateLegacyDataSync();
+
   try {
-    if (process.env.NODE_ENV !== 'test') migrateLegacyDataSync();
-    const token = fs.readFileSync(tokenFile, 'utf8').trim();
-    // An existing-but-empty (or truncated) token file would otherwise yield ''
-    // and crash localBffAuth on every start; regenerate instead.
-    if (token.length >= 32) return token;
-    throw new Error('token file is empty or truncated');
-  } catch {
-    const token = createLocalAuthToken();
-    try {
-      fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(tokenFile, token, { mode: 0o600 });
-    } catch (err) {
-      // Persistence is best-effort: the in-memory token still works for
-      // this process, but log a warning so operators notice the
-      // (potentially read-only) data directory and the resulting
-      // lack of session continuity across restarts.
-      logger.warn('Failed to persist BFF session token; using in-memory token for this run', {
+    const token = readPersistedAuthToken(tokenFile);
+    if (token) return token;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      logger.warn('Failed to read persisted BFF session token; using an in-memory token for this run', {
         tokenFile,
         error: err.message,
       });
+      return createLocalAuthToken();
     }
-    return token;
   }
+
+  const token = createLocalAuthToken();
+  const tmpFile = `${tokenFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(tmpFile, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, token);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpFile, tokenFile);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // Temp file may not have been created; ignore.
+    }
+    // Persistence is best-effort: the in-memory token still works for
+    // this process, but log a warning so operators notice the
+    // (potentially read-only) data directory and the resulting
+    // lack of session continuity across restarts.
+    logger.warn('Failed to persist BFF session token; using in-memory token for this run', {
+      tokenFile,
+      error: err.message,
+    });
+  }
+  return token;
 }
 
 export function createApp(options = {}) {
@@ -411,31 +459,40 @@ export function createApp(options = {}) {
   if (enableRateLimit) {
     const autocompleteRateLimit = buildRateLimit({ max: serverConfig.rateLimitAutocompleteMax });
     const aiChatRateLimit = buildRateLimit({ max: serverConfig.rateLimitChatMax });
-    // Apply specific (higher) rate limits for high-frequency API endpoints first
+    // Endpoints that spend provider credits (or spawn a process) per request get
+    // their own, much tighter budget. Sharing the 180/min general bucket let a
+    // retry loop or a second tab issue 180 paid generations per minute.
+    const generationRateLimit = buildRateLimit({ max: serverConfig.rateLimitGenerationMax });
+    const limitedSubPaths = [
+      '/chat',
+      '/code/autocomplete',
+      '/agent/chat',
+      '/images/generate',
+      '/images/text-editor',
+      '/images/feature',
+      '/videos/generate',
+      '/models/refresh',
+      '/code/run',
+    ];
+    // Apply specific (higher/lower) rate limits for these endpoints first
     // so they take precedence over the global default limit.
     app.use('/api/chat', aiChatRateLimit);
     app.use('/api/code/autocomplete', autocompleteRateLimit);
     app.use('/api/agent/chat', aiChatRateLimit);
+    app.use(['/api/images/generate', '/api/images/text-editor', '/api/images/feature'], generationRateLimit);
+    app.use(['/api/videos/generate', '/api/models/refresh', '/api/code/run'], generationRateLimit);
     // Global default limit for /api only — static assets and the app shell
     // are excluded so loading Monaco (100+ chunk files) does not exhaust the
     // rate limit before the user makes any API calls. Endpoints that already
-    // went through a dedicated limiter above (/api/chat, /api/code/autocomplete,
-    // /api/agent/chat) are skipped here; otherwise every chat/autocomplete
-    // request would be double-counted and the global limit would silently
-    // override the dedicated (higher) limits.
+    // went through a dedicated limiter above are skipped here; otherwise every
+    // one of their requests would be double-counted and the global limit would
+    // silently override the dedicated limit.
     app.use(
       '/api',
       buildRateLimit({
         skip: (req) => {
           const p = (req.path || '').toLowerCase();
-          return (
-            p === '/chat' ||
-            p.startsWith('/chat/') ||
-            p === '/code/autocomplete' ||
-            p.startsWith('/code/autocomplete/') ||
-            p === '/agent/chat' ||
-            p.startsWith('/agent/chat/')
-          );
+          return limitedSubPaths.some((sub) => p === sub || p.startsWith(`${sub}/`));
         },
       }),
     );
@@ -629,14 +686,29 @@ export function createApp(options = {}) {
     const rawErrorText = exposeErrorText
       ? redactSecrets(normalizePayloadError(err) || safeErrMessage || 'Internal Server Error')
       : 'Internal Server Error';
+
+    // Only codes chosen by our own error classes belong to the API contract.
+    // Raw OS/network identifiers (EPERM, ECONNREFUSED, ...) used to replace the
+    // canonical code; they are diagnostic detail, not a stable machine-readable
+    // failure kind, so they move under `details` (when details are exposed).
+    const explicitCode =
+      err instanceof HttpError && typeof err.code === 'string' && err.code ? err.code : null;
+    let details = exposeDetails ? sanitizePayload(err?.payload) || null : null;
+    if (exposeDetails && !explicitCode && typeof err?.code === 'string' && err.code) {
+      if (details === null) {
+        details = { reason: err.code };
+      } else if (typeof details === 'object' && !Array.isArray(details)) {
+        details = { ...details, reason: err.code };
+      }
+    }
     res.status(status).json({
       error: rawErrorText,
       // Errors without an explicit code (body-parser's SyntaxError/413, plain
       // Error, fs failures forwarded without a mapping) still get the canonical
       // code for their status instead of UNKNOWN_ERROR, so callers can branch
       // on `code` for every failure the API returns.
-      code: err?.code || defaultErrorCodeForStatus(status),
-      details: exposeDetails ? sanitizePayload(err?.payload) || null : null,
+      code: explicitCode || defaultErrorCodeForStatus(status),
+      details,
       stack: exposeDetails ? safeStack : undefined,
     });
   });
@@ -804,7 +876,10 @@ if (process.env.NODE_ENV !== 'test') {
         // 強制終了タイムアウトを設定 (10秒)
         setTimeout(() => {
           logger.warn('Forcing shutdown after timeout.');
-          process.exit(1);
+          // The stop was requested (SIGTERM/SIGINT). A long-lived SSE request can
+          // outlast the grace period every time, and exiting non-zero makes
+          // launchd/systemd record a clean stop as a crash (and restart it).
+          process.exit(0);
         }, 10000).unref();
       };
       process.on('SIGTERM', shutdown);

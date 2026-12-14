@@ -4,7 +4,7 @@
  */
 
 import { api, assetUrl } from './api.js';
-import { renderMarkdownSafely } from './utils.js';
+import { readIntInRange, renderMarkdownSafely } from './utils.js';
 import { t } from './i18n.js';
 import { findTextCandidate } from './one-min-response.js';
 import { toast } from './toast.js';
@@ -408,7 +408,22 @@ export function createChatManager(dom, state) {
       window.addEventListener('resize', adjustHeight);
     }
     if (dom.chatLog && typeof dom.chatLog.addEventListener === 'function') {
-      dom.chatLog.addEventListener('scroll', syncScrollBottomBtn, { passive: true });
+      // Scroll events fire in bursts; each sync reads scrollHeight/clientHeight
+      // (forced layout) over a DOM that can hold hundreds of messages. Coalesce
+      // to one update per frame.
+      let scrollSyncRafId = null;
+      const scheduleScrollSync = () => {
+        if (typeof requestAnimationFrame !== 'function') {
+          syncScrollBottomBtn();
+          return;
+        }
+        if (scrollSyncRafId !== null) return;
+        scrollSyncRafId = requestAnimationFrame(() => {
+          scrollSyncRafId = null;
+          syncScrollBottomBtn();
+        });
+      };
+      dom.chatLog.addEventListener('scroll', scheduleScrollSync, { passive: true });
     }
     const scrollBottomBtn =
       typeof document !== 'undefined' ? document.getElementById('chatScrollBottomBtn') : null;
@@ -765,10 +780,9 @@ export function createChatManager(dom, state) {
     let fullText = '';
     let followStreamScroll = wasNearBottom;
     let exitedWithError = false;
-    // Whether the request actually reached the API. Only then may attachments
-    // be dropped from the composer: an abort during upload used to look like a
-    // sent message and discarded files the user never sent.
-    let requestStarted = false;
+    // True only when a real answer was stored in the session. Drives attachment
+    // cleanup, so a failed/empty turn keeps the uploaded files for a retry.
+    let responsePersisted = false;
 
     try {
       let requestPayload;
@@ -817,16 +831,16 @@ export function createChatManager(dom, state) {
         if (fileKeys.length > 0) apiAttachments.files = fileKeys;
 
         const useWebSearch = Boolean(dom.webSearch?.checked);
-        const numOfSiteVal = dom.chatNumOfSite?.value ? parseInt(dom.chatNumOfSite.value, 10) : NaN;
-        const maxWordVal = dom.chatMaxWord?.value ? parseInt(dom.chatMaxWord.value, 10) : NaN;
+        const numOfSiteVal = readIntInRange(dom.chatNumOfSite, 1, 10);
+        const maxWordVal = readIntInRange(dom.chatMaxWord, 100, 10000);
         requestPayload = {
           provider: '1min',
           prompt,
           model: dom.chatModel.value,
           conversationId: dom.conversationId?.value?.trim() || undefined,
           webSearch: useWebSearch,
-          ...(useWebSearch && Number.isFinite(numOfSiteVal) ? { numOfSite: numOfSiteVal } : {}),
-          ...(useWebSearch && Number.isFinite(maxWordVal) ? { maxWord: maxWordVal } : {}),
+          ...(useWebSearch && numOfSiteVal !== undefined ? { numOfSite: numOfSiteVal } : {}),
+          ...(useWebSearch && maxWordVal !== undefined ? { maxWord: maxWordVal } : {}),
           withMemories: dom.withMemories?.checked || false,
           isMixed: dom.isMixed?.checked || false,
           brandVoiceId: dom.brandVoiceId?.value?.trim() || undefined,
@@ -850,14 +864,17 @@ export function createChatManager(dom, state) {
             await wait(Math.min(1000 * Math.pow(2, attempt - 1), 4000), abortController.signal);
           }
 
-          requestStarted = true;
           const response = await api('/api/chat/stream', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: requestBody,
             signal: abortController.signal,
             raw: true,
-            timeout: MAX_STREAM_MS,
+            // Slightly longer than this function's own watchdog (MAX_STREAM_MS,
+            // started after headers) so a stall is reported as a stream timeout
+            // rather than as an api-level AbortError. The api timer stays as a
+            // backstop for a server that never finishes the body.
+            timeout: MAX_STREAM_MS + 5000,
           });
 
           if (!response.ok) {
@@ -882,7 +899,9 @@ export function createChatManager(dom, state) {
           let buffer = '';
           let streamDone = false;
           let streamError = null;
-          let currentEvent = 'content';
+          // Set once an authoritative `result` payload has been adopted: the
+          // remaining `content` deltas would duplicate its tail.
+          let resultAdopted = false;
 
           streamTimeoutId = setTimeout(() => {
             if (!streamDone) {
@@ -937,19 +956,14 @@ export function createChatManager(dom, state) {
             }
           };
 
-          const processSseLine = (line) => {
-            if (!line.trim()) {
-              currentEvent = 'content';
-              return;
-            }
+          // SSE may split one event's payload across several `data:` lines.
+          // Parsing each line independently dropped those frames entirely
+          // (pretty-printed JSON fails per-line JSON.parse). Accumulate until
+          // the blank line that terminates the event, then dispatch once.
+          let sseEventName = 'content';
+          let sseDataLines = [];
 
-            if (line.startsWith('event:')) {
-              currentEvent = line.slice(6).trim() || 'content';
-              return;
-            }
-
-            if (!line.startsWith('data:')) return;
-            const dataStr = line.replace(/^data:\s*/, '').trim();
+          const handleSsePayload = (eventName, dataStr) => {
             if (!dataStr) return;
 
             if (dataStr === '[DONE]') {
@@ -979,18 +993,18 @@ export function createChatManager(dom, state) {
                 );
               };
 
-              if (currentEvent === 'error') {
+              if (eventName === 'error') {
                 streamError = new Error(data?.error || data?.message || 'Stream error');
                 streamError.nonRetryable = true;
                 streamDone = true;
                 return;
               }
 
-              if (currentEvent === 'done') {
+              if (eventName === 'done') {
                 return;
               }
 
-              if (currentEvent === 'result') {
+              if (eventName === 'result') {
                 const failureMsg = extractSseFailure(data);
                 if (failureMsg) {
                   streamError = new Error(failureMsg);
@@ -1007,6 +1021,7 @@ export function createChatManager(dom, state) {
                 if (text && text.length > fullText.length) {
                   fullText = text;
                   aiContentDiv.textContent = fullText;
+                  resultAdopted = true;
                 }
                 return;
               }
@@ -1014,8 +1029,8 @@ export function createChatManager(dom, state) {
               // SSE-2: `final-result` is the server-normalized definitive
               // result from 1min.ai. The server buffers the upstream
               // `event: result` and sends it as `event: final-result`
-              // after all content deltas. Adopt it unconditionally.
-              if (currentEvent === 'final-result') {
+              // after all content deltas.
+              if (eventName === 'final-result') {
                 const failureMsg = extractSseFailure(data);
                 if (failureMsg) {
                   streamError = new Error(failureMsg);
@@ -1024,7 +1039,10 @@ export function createChatManager(dom, state) {
                   return;
                 }
                 const text = findTextCandidate(data?.aiRecord || data);
-                if (text) {
+                // Only adopt text that extends what was streamed: a metadata
+                // object stringified by findTextCandidate must not replace a
+                // complete answer (the `result` branch above has the same guard).
+                if (text && text.length >= fullText.length) {
                   fullText = text;
                   aiContentDiv.textContent = fullText;
                 }
@@ -1041,6 +1059,7 @@ export function createChatManager(dom, state) {
                 data?.text ||
                 findTextCandidate(data?.aiRecord || data);
               if (content) {
+                if (resultAdopted) return;
                 followStreamScroll =
                   followStreamScroll &&
                   dom.chatLog.scrollTop + dom.chatLog.clientHeight >= dom.chatLog.scrollHeight - 120;
@@ -1050,6 +1069,29 @@ export function createChatManager(dom, state) {
             } catch {
               // Ignore non-JSON SSE chunks
             }
+          };
+
+          const dispatchSseEvent = () => {
+            const dataStr = sseDataLines.join('\n').trim();
+            const eventName = sseEventName;
+            sseDataLines = [];
+            sseEventName = 'content';
+            handleSsePayload(eventName, dataStr);
+          };
+
+          const processSseLine = (line) => {
+            if (!line.trim()) {
+              dispatchSseEvent();
+              return;
+            }
+
+            if (line.startsWith('event:')) {
+              sseEventName = line.slice(6).trim() || 'content';
+              return;
+            }
+
+            if (!line.startsWith('data:')) return;
+            sseDataLines.push(line.slice(5).replace(/^\s/, ''));
           };
 
           while (!streamDone) {
@@ -1064,6 +1106,8 @@ export function createChatManager(dom, state) {
                   if (streamDone) break;
                 }
               }
+              // A final event may end without its blank line at EOF.
+              if (!streamDone && sseDataLines.length > 0) dispatchSseEvent();
               break;
             }
 
@@ -1125,7 +1169,10 @@ export function createChatManager(dom, state) {
       }
 
       if (!fullText) {
-        fullText = t('chat_empty_response');
+        // Show a localized placeholder, but never persist it as if it were the
+        // model's answer: it would become the session title and be replayed to
+        // the provider as assistant history on the next turn.
+        renderMarkdownSafely(aiContentDiv, t('chat_empty_response'));
       } else if (Array.isArray(state.chat.history)) {
         state.chat.history.push({ role: 'user', content: prompt }, { role: 'assistant', content: fullText });
         if (state.chat.history.length > 40) {
@@ -1133,11 +1180,14 @@ export function createChatManager(dom, state) {
         }
       }
 
-      renderMarkdownSafely(aiContentDiv, fullText);
+      if (fullText) {
+        renderMarkdownSafely(aiContentDiv, fullText);
+        recordMessageToSession('ai', fullText, originSessionId);
+        responsePersisted = true;
+      }
       enhanceCodeBlocks(aiContentDiv);
       aiMsgDiv.classList.remove('streaming');
       appendMessageActions(aiMsgDiv, () => fullText);
-      recordMessageToSession('ai', fullText, originSessionId);
       triggerHaptic('light');
       pruneChatLog();
       syncScrollBottomBtn();
@@ -1151,13 +1201,29 @@ export function createChatManager(dom, state) {
       }
       exitedWithError = true;
       if (e.name === 'AbortError') {
+        // Persist what the user already received before appending the cancel
+        // marker; the session-switch path does the same, and without this the
+        // partial answer vanished on reload while the user turn remained.
+        if (fullText) {
+          recordMessageToSession('ai', fullText, originSessionId);
+          responsePersisted = true;
+        }
         fullText += '\n\n*(' + t('chat_cancelled') + ')*';
         renderMarkdownSafely(aiContentDiv, fullText);
         setStatus(t('chat_cancelled'), 'warn');
       } else {
         const message = e?.message || t('chat_unknown_error');
         console.error('Chat Stream Error:', e);
-        aiContentDiv.textContent = `${t('status_error')}: ${message}`;
+        if (fullText) {
+          // A mid-stream failure after content arrived used to replace the
+          // already-received text with the error, discarding it from the DOM
+          // and from history. Keep the partial answer and append the reason.
+          renderMarkdownSafely(aiContentDiv, `${fullText}\n\n> ${t('status_error')}: ${message}`);
+          recordMessageToSession('ai', fullText, originSessionId);
+          responsePersisted = true;
+        } else {
+          aiContentDiv.textContent = `${t('status_error')}: ${message}`;
+        }
         toast.error(t('chat_error', { error: message }));
         setStatus(t('status_error'), 'err');
         if (dom.chatLog) {
@@ -1191,7 +1257,10 @@ export function createChatManager(dom, state) {
       if (!sessionChanged) {
         const remaining = [];
         state.chat.attachments.forEach((att) => {
-          if (requestStarted && att.assetKey && fullText && fullText !== t('chat_empty_response')) {
+          // Only a stored answer proves the uploads were consumed by a
+          // successful turn. Any error (including one after partial content)
+          // keeps the files so a retry does not silently lose them.
+          if (responsePersisted && att.assetKey) {
             if (att.previewUrl && typeof URL?.revokeObjectURL === 'function') {
               URL.revokeObjectURL(att.previewUrl);
             }
@@ -1300,6 +1369,28 @@ export function createChatManager(dom, state) {
     renderHistoryList();
   }
 
+  /**
+   * Records a server-side conversation id on the active session.
+   *
+   * The composer field is not the source of truth across reloads: creating a
+   * conversation updated only the DOM, so restoring the session later replaced
+   * the id with the session's older (empty) copy and subsequent turns opened a
+   * brand-new server conversation.
+   *
+   * @param {unknown} conversationId
+   */
+  function setActiveSessionConversationId(conversationId) {
+    const id = typeof conversationId === 'string' ? conversationId.trim() : '';
+    if (!id) return;
+    if (_sessions.length === 0) _sessions = readStoredSessions();
+    const session = _activeSessionId ? _sessions.find((s) => s.id === _activeSessionId) : null;
+    if (!session) return;
+    if (session.conversationId === id) return;
+    session.conversationId = id;
+    session.updatedAt = Date.now();
+    writeStoredSessions();
+  }
+
   function deleteSession(sessionId) {
     _sessions = _sessions.filter((s) => s.id !== sessionId);
     if (_activeSessionId === sessionId) {
@@ -1312,6 +1403,15 @@ export function createChatManager(dom, state) {
     renderHistoryList();
   }
 
+  /**
+   * Loads the agent session history.
+   *
+   * The session record is the source of truth for `conversationId`; creating a
+   * conversation writes it into the session (`setActiveSessionConversationId`).
+   * The shared composer state is deliberately NOT applied here: it is written by
+   * every tab/profile, so adopting it could overwrite this session's id with
+   * another tab's conversation.
+   */
   function initSessionHistory() {
     _sessions = readStoredSessions();
     try {
@@ -1339,6 +1439,7 @@ export function createChatManager(dom, state) {
     startNewChat,
     loadSession,
     deleteSession,
+    setActiveSessionConversationId,
     initSessionHistory,
     syncEmptyState,
   };

@@ -43,7 +43,7 @@ import {
   shouldExposeErrorText,
 } from '../utils/errors.js';
 import { redactSecrets, sanitizeLogText } from '../utils/sanitize.js';
-import { bindRequestAbortSignal, optionalNumberInput } from './ai/utils.js';
+import { bindRequestAbortSignal, handleAbortedOrNext, optionalNumberInput } from './ai/utils.js';
 
 const sessionCreateSchema = z.object({
   id: z
@@ -211,6 +211,13 @@ const PENDING_COMMANDS_FILE = path.join(DATA_DIR, 'pending_commands.json');
 const isTestMode = process.env.NODE_ENV === 'test';
 const shouldPersistSessions = () => !isTestMode && serverConfig.persistAgentSessions;
 
+// Stores whose on-disk file could not be read (or whose unparseable bytes could
+// not be preserved). Writing in that state would replace the only recoverable
+// copy with an empty document, so that store's writer refuses until a restart.
+// Keyed by writer label: damage to one store must not disable the other.
+/** @type {Set<string>} */
+const blockedPersistenceLabels = new Set();
+
 let sessions = new Map();
 const pendingCommands = new Map();
 
@@ -230,13 +237,16 @@ const activeSearchProcesses = new Set();
  * @param {object} [opts]
  * @param {number} [opts.delayMs=50] - Debounce delay in milliseconds.
  * @param {string} [opts.label="data"] - Label for error logging.
- * @returns {{ save: () => void, flush: () => Promise<void> }}
+ * @returns {{ save: () => void, flush: () => Promise<'written'|'skipped'|'failed'> }}
  */
 function createDebouncedFileWriter(filePath, serialize, { delayMs = 50, label = 'data' } = {}) {
   let timer = null;
   let isWriting = false;
   let writingPromise = null;
 
+  /**
+   * @returns {Promise<'written'|'skipped'|'failed'>}
+   */
   async function flush() {
     if (timer) {
       clearTimeout(timer);
@@ -246,20 +256,41 @@ function createDebouncedFileWriter(filePath, serialize, { delayMs = 50, label = 
       await writingPromise?.catch(() => {});
     }
     isWriting = true;
+    /** @type {'written'|'skipped'|'failed'} */
+    let outcome = 'failed';
     writingPromise = (async () => {
       try {
-        if (!shouldPersistSessions()) return;
+        if (!shouldPersistSessions()) {
+          outcome = 'skipped';
+          return;
+        }
         await ensureDataDir();
         try {
           await fs.access(DATA_DIR);
-        } catch {
+        } catch (accessErr) {
+          // Previously silent. A caller that awaits flush() must be able to tell
+          // "persistence disabled" from "the data directory is unusable".
+          logger.error(`Cannot write ${label}: data directory is not accessible`, {
+            error: accessErr.message,
+          });
+          return;
+        }
+        if (blockedPersistenceLabels.has(label)) {
+          logger.error(`Refusing to overwrite ${label}: the existing store could not be read safely`);
           return;
         }
         const data = await serialize();
         const suffix = crypto.randomBytes(4).toString('hex');
         const tmpFile = `${filePath}.${suffix}.tmp`;
         try {
-          await fs.writeFile(tmpFile, data, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+          // fsync before rename so a crash cannot leave a renamed-but-empty file.
+          const handle = await fs.open(tmpFile, 'wx', 0o600);
+          try {
+            await handle.writeFile(data, { encoding: 'utf-8' });
+            await handle.sync();
+          } finally {
+            await handle.close();
+          }
           try {
             const existingStat = await fs.lstat(filePath);
             if (existingStat.isSymbolicLink()) {
@@ -269,6 +300,7 @@ function createDebouncedFileWriter(filePath, serialize, { delayMs = 50, label = 
             if (statErr?.code !== 'ENOENT') throw statErr;
           }
           await fs.rename(tmpFile, filePath);
+          outcome = 'written';
         } catch (writeErr) {
           await fs.unlink(tmpFile).catch(() => {});
           throw writeErr;
@@ -280,6 +312,7 @@ function createDebouncedFileWriter(filePath, serialize, { delayMs = 50, label = 
       }
     })();
     await writingPromise;
+    return outcome;
   }
 
   function save() {
@@ -385,6 +418,7 @@ async function loadPendingCommands() {
     const result = await readJsonStoreFile(PENDING_COMMANDS_FILE);
     if (result.reason === 'missing') return;
     if (result.reason === 'error') {
+      blockedPersistenceLabels.add('pending commands');
       logger.error('Failed to load pending commands from file', { error: result.error.message });
       return;
     }
@@ -395,7 +429,9 @@ async function loadPendingCommands() {
       return;
     }
     if (result.reason === 'malformed') {
-      logger.warn('Ignoring pending command persistence: expected a JSON object');
+      logger.warn('Ignoring pending command persistence: expected a JSON object', {
+        preservedAs: result.preservedAs ?? null,
+      });
       return;
     }
     const now = Date.now();
@@ -474,6 +510,7 @@ async function loadSessions() {
   const result = await readJsonStoreFile(SESSIONS_FILE);
   if (result.reason === 'missing') return;
   if (result.reason === 'error') {
+    blockedPersistenceLabels.add('sessions');
     logger.error('Failed to load sessions from file', { error: result.error.message });
     return;
   }
@@ -484,7 +521,9 @@ async function loadSessions() {
     return;
   }
   if (result.reason === 'malformed') {
-    logger.warn('Ignoring agent session persistence: expected a JSON object');
+    logger.warn('Ignoring agent session persistence: expected a JSON object', {
+      preservedAs: result.preservedAs ?? null,
+    });
     return;
   }
   let skipped = 0;
@@ -1266,13 +1305,41 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
         new HttpError(
           outcome.errorStatus,
           body.error,
-          body.safety ? 'COMMAND_BLOCKED' : outcome.errorStatus === 403 ? 'FORBIDDEN' : 'INVALID_REQUEST',
+          body.safety
+            ? 'COMMAND_BLOCKED'
+            : outcome.errorStatus === 403
+              ? 'FORBIDDEN'
+              : defaultErrorCodeForStatus(outcome.errorStatus),
           body.safety ? { message: body.error, safety: body.safety } : null,
         ),
       );
     }
     const { pending, validatedWorkingDir, runningToken } = outcome;
-    savePendingCommands();
+
+    // Consume the approval token durably *before* the side effect runs.
+    // `savePendingCommands()` is debounced (~50 ms); a crash inside that window
+    // would leave the token on disk, so after a restart the same destructive
+    // command could be approved and executed a second time. When the write
+    // cannot be completed, restore the token and refuse to execute.
+    const persistOutcome = await pendingWriter.flush();
+    if (persistOutcome === 'failed') {
+      await sessionLock.acquire(getSessionLockKey(session.id), async () => {
+        if (session.status === 'running' && session.runningToken === runningToken) {
+          session.status = 'idle';
+          delete session.runningSince;
+          delete session.runningToken;
+        }
+        pendingCommands.set(approvalToken, pending);
+      });
+      savePendingCommands();
+      return next(
+        new HttpError(
+          503,
+          'Could not persist the approval state; the command was not executed. Please retry.',
+          'APPROVAL_NOT_PERSISTED',
+        ),
+      );
+    }
     logger.info(`Executing approved command`, {
       sessionId: req.params.id,
       command: pending.command.split(/\s+/)[0],
@@ -1384,6 +1451,7 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
  * Read file within session context.
  */
 router.get('/sessions/:id/files', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req);
     if (!session) return;
@@ -1431,7 +1499,10 @@ router.get('/sessions/:id/files', async (req, res, next) => {
 
     let finalContent;
     if (startLine !== undefined || endLine !== undefined) {
-      finalContent = await readSpecificLines(realPath, startLine, endLine);
+      finalContent = await readSpecificLines(realPath, startLine, endLine, {
+        maxBytes: serverConfig.agentMaxReadSize,
+        signal: requestAbort.signal,
+      });
     } else {
       const buffer = await fs.readFile(realPath);
       if (!isValidUtf8(buffer)) {
@@ -1440,12 +1511,15 @@ router.get('/sessions/:id/files', async (req, res, next) => {
       finalContent = buffer.toString('utf-8');
     }
 
+    if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     res.json({
       path: realPath,
       content: finalContent,
     });
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, requestAbort.controller, res, next);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 
@@ -2236,6 +2310,7 @@ router.get('/sessions/:id/outline', async (req, res, next) => {
  * Validate syntax of code in-memory without executing it.
  */
 router.post('/sessions/:id/validate', async (req, res, next) => {
+  const requestAbort = bindRequestAbortSignal(res);
   try {
     const session = getSession(req);
     if (!session) return;
@@ -2248,9 +2323,12 @@ router.post('/sessions/:id/validate', async (req, res, next) => {
     }
     const { code, language } = resultBody.data;
     const result = await validateCodeSyntaxAsync(code, language);
+    if (requestAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     res.json(result);
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, requestAbort.controller, res, next);
+  } finally {
+    requestAbort.cleanup();
   }
 });
 

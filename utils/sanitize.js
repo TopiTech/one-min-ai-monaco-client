@@ -168,22 +168,47 @@ export function sanitizePayload(payload) {
 }
 
 /**
+ * Credential-looking `name=value` / `"name": "value"` pairs that must never be
+ * written to a log. `key`, `sig`, `signature` and the signed-URL family are
+ * included because presigned S3 URLs (`X-Amz-Signature=`, `X-Amz-Credential=`)
+ * and this app's own `/api/assets/proxy?key=...` capability URLs are real
+ * credentials: anyone holding them can read the referenced asset.
+ *
+ * The negative lookbehind stops `key` from matching the tail of an unrelated
+ * word (`monkey=`), and the value class deliberately stops at `&` so the rest
+ * of a query string survives for diagnostics.
+ */
+const CREDENTIAL_ASSIGNMENT_RE =
+  /(?<![A-Za-z0-9_-])(["']?(?:x-amz-signature|x-amz-credential|x-amz-security-token|access[-_]?token|refresh[-_]?token|private[-_]?key|secret[-_]?key|api[-_ ]?key|authorization|signature|credential|password|secret|token|sig|key)["']?\s*[:=]\s*["']?)(?!Bearer\b|Api-Key\b)([^\s,;"'<>\\}&]+)/gi;
+
+/**
+ * C0 control bytes (except tab/newline, handled before this runs) and DEL, which
+ * can forge terminal/log-file structure. Built from char codes so the source
+ * file itself contains no control characters.
+ */
+const CONTROL_CHARS_RE = new RegExp(
+  `[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`,
+  'g',
+);
+
+/**
  * Keep arbitrary upstream text out of log messages where it could expose a
  * credential, forge log lines, or create an unbounded log entry. This is
  * intentionally separate from sanitizePayload because callers still need to
  * return the original response body to the API consumer.
+ *
+ * @param {unknown} value
+ * @param {number} [maxLength]
+ * @returns {string}
  */
 export function sanitizeLogText(value, maxLength = 2048) {
   if (typeof value !== 'string') return '';
 
-  let text = value.replace(/[\r\n]/g, '\\n');
+  let text = value.replace(/[\r\n]/g, '\\n').replace(CONTROL_CHARS_RE, '');
   text = text
     .replace(/(["']?authorization["']?\s*[:=]\s*["']?)Bearer\s+[^\s,;"'<>\\]+/gi, '$1Bearer [REDACTED]')
     .replace(/(["']?authorization["']?\s*[:=]\s*["']?)Api-Key\s+[^\s,;"'<>\\]+/gi, '$1Api-Key [REDACTED]')
-    .replace(
-      /(["']?(?:api[-_ ]?key|authorization|token|password|secret|credential)["']?\s*[:=]\s*["']?)(?!Bearer\b|Api-Key\b)([^\s,;"'<>}\\]+)/gi,
-      '$1[REDACTED]',
-    )
+    .replace(CREDENTIAL_ASSIGNMENT_RE, '$1[REDACTED]')
     .replace(/\bBearer\s+[^\s,;"'<>\\]+/gi, 'Bearer [REDACTED]')
     .replace(/\bApi-Key\s+[^\s,;"'<>\\]+/gi, 'Api-Key [REDACTED]');
 

@@ -439,5 +439,10 @@
   "toolbar_goto_line_title": "Go to Line",
   "toolbar_font_dec": "Decrease font size",
   "toolbar_font_inc": "Increase font size",
-  "toolbar_output_panel": "Output Panel"
+  "toolbar_output_panel": "Output Panel",
+  "rename_overwrite_dirty_confirm": "\"{name}\" is already open with unsaved changes. Renaming onto it will discard those edits. Continue?",
+  "provider_status_failed": "Could not load provider settings: {error}. The key status shown may be stale.",
+  "inline_chat_read_only": "This file is read-only, so inline edits cannot be applied to it.",
+  "inline_chat_target_changed": "The active file or tab changed while the suggestion was generated, so the inline edit was discarded.",
+  "video_sora_aspect_unsupported": "Sora models support only 16:9 or 9:16 aspect ratios (selected: {aspect})."
 }

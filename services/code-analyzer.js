@@ -191,6 +191,54 @@ export function validateCodeSyntax(code, language = 'javascript') {
 }
 
 /**
+ * Maximum number of concurrent `node --check` child processes started by
+ * `validateCodeSyntaxAsync`. Without a bound, a burst of validate requests (the
+ * only guard is the general API rate limit) could spawn hundreds of Node
+ * processes at once; each request may also run a second CJS check.
+ */
+const MAX_CONCURRENT_SYNTAX_CHECKS = 4;
+const SYNTAX_CHECK_QUEUE_TIMEOUT_MS = 5000;
+let activeSyntaxChecks = 0;
+/** @type {Array<() => void>} */
+const syntaxCheckWaiters = [];
+
+/** @returns {Promise<boolean>} true when a slot was acquired. */
+function acquireSyntaxCheckSlot() {
+  if (activeSyntaxChecks < MAX_CONCURRENT_SYNTAX_CHECKS) {
+    activeSyntaxChecks++;
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const waiter = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const index = syntaxCheckWaiters.indexOf(waiter);
+      if (index !== -1) syntaxCheckWaiters.splice(index, 1);
+      resolve(false);
+    }, SYNTAX_CHECK_QUEUE_TIMEOUT_MS);
+    timer.unref?.();
+    syntaxCheckWaiters.push(waiter);
+  });
+}
+
+function releaseSyntaxCheckSlot() {
+  const next = syntaxCheckWaiters.shift();
+  if (next) {
+    // Hand the slot straight to the next waiter (the active count is unchanged).
+    next();
+    return;
+  }
+  activeSyntaxChecks = Math.max(0, activeSyntaxChecks - 1);
+}
+
+/**
  * Non-blocking syntax check suitable for Express handlers: uses async `spawn`
  * with a sanitized environment and falls back to `vm.Script` on spawn failure.
  *
@@ -207,6 +255,24 @@ export async function validateCodeSyntaxAsync(code, language = 'javascript') {
     return validateCodeSyntax(code, language);
   }
 
+  const acquired = await acquireSyntaxCheckSlot();
+  if (!acquired) {
+    // Too many concurrent checks: answer with the in-process parser instead of
+    // piling up more child processes.
+    return validateJsInMemory(code);
+  }
+  try {
+    return await runJavaScriptSyntaxChecks(lang, code);
+  } finally {
+    releaseSyntaxCheckSlot();
+  }
+}
+
+/**
+ * @param {string} lang
+ * @param {string} code
+ */
+async function runJavaScriptSyntaxChecks(lang, code) {
   const runNodeCheckAsync = (args) =>
     new Promise((resolve) => {
       if (typeof childProcess.spawn !== 'function') {
@@ -244,7 +310,9 @@ export async function validateCodeSyntaxAsync(code, language = 'javascript') {
       timer.unref?.();
       child.stderr?.setEncoding('utf-8');
       child.stderr?.on('data', (chunk) => {
-        if (stderr.length < 32768) stderr += chunk;
+        // Slice the chunk: a length check before appending let one oversized
+        // chunk through and retained it in full.
+        if (stderr.length < 32768) stderr += String(chunk).slice(0, 32768 - stderr.length);
       });
       child.on('error', (err) => finish({ error: err, status: null, stderr }));
       child.on('close', (status) => finish({ error: null, status, stderr }));

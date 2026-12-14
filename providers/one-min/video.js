@@ -1,18 +1,31 @@
 import { extractAssetKey } from '../../utils/asset-utils.js';
 import { serverConfig } from '../../config/server.js';
+import { invalidRequestError } from '../../utils/errors.js';
 
 /**
  * Maps generic aspect_ratio / resolution pairs into Sora 2 supported WxH sizes.
+ * Sora 2 only accepts landscape and portrait sizes, so any other requested
+ * ratio is rejected instead of being silently replaced with 16:9 (the caller
+ * would otherwise receive a video with the wrong aspect and no warning).
+ *
  * @param {string} [aspectRatio]
  * @param {string} [resolution]
  * @returns {string}
  */
 function mapAspectToSoraSize(aspectRatio, resolution) {
   const isHd = String(resolution || '').toLowerCase() === '1080p';
-  if (aspectRatio === '9:16') {
+  const ratio = String(aspectRatio || '16:9').trim();
+  if (ratio === '9:16') {
     return isHd ? '1024x1792' : '720x1280';
   }
-  return isHd ? '1792x1024' : '1280x720';
+  if (ratio === '16:9' || ratio === '') {
+    return isHd ? '1792x1024' : '1280x720';
+  }
+  throw invalidRequestError(
+    `aspect_ratio "${ratio}" is not supported by sora models (supported: 16:9, 9:16)`,
+    'UNSUPPORTED_VIDEO_PARAM',
+    { parameter: 'aspect_ratio', supported: ['16:9', '9:16'] },
+  );
 }
 
 /**
@@ -55,6 +68,11 @@ export function buildOneMinVideoPayload({
   const baseModel = lowerModel.includes('/') ? lowerModel.slice(lowerModel.lastIndexOf('/') + 1) : lowerModel;
   const assetKey = imageUrl ? extractAssetKey(imageUrl) : '';
   const type = assetKey ? 'IMAGE_TO_VIDEO' : 'TEXT_TO_VIDEO';
+  // Every other model family submits a fallback prompt when the caller sends
+  // none; a TEXT_TO_VIDEO request with an empty promptObject.prompt is rejected
+  // upstream, so kling/generic must not be the odd ones out.
+  const requestedPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+  const effectivePrompt = requestedPrompt || (type === 'TEXT_TO_VIDEO' ? 'Animate this scene smoothly' : '');
 
   /** @type {Record<string, any>} */
   let promptObject;
@@ -73,7 +91,7 @@ export function buildOneMinVideoPayload({
     const resolvedMode = mode || (selectedVersion === '2.0' || selectedVersion === '2.5' ? 'pro' : 'std');
 
     promptObject = {
-      ...(prompt ? { prompt } : {}),
+      ...(effectivePrompt ? { prompt: effectivePrompt } : {}),
       duration: validDuration,
       aspect_ratio: aspect_ratio || '16:9',
       version: selectedVersion,
@@ -118,7 +136,7 @@ export function buildOneMinVideoPayload({
     const parsedDuration = Number(duration);
     const validDuration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 5;
     promptObject = {
-      ...(prompt ? { prompt } : {}),
+      ...(effectivePrompt ? { prompt: effectivePrompt } : {}),
       duration: validDuration,
       aspect_ratio: aspect_ratio || '16:9',
       ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),

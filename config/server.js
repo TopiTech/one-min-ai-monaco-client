@@ -21,6 +21,10 @@ const FALLBACK = {
   rateLimitMax: 180,
   rateLimitAutocompleteMax: 600,
   rateLimitChatMax: 300,
+  // Paid upstream work (image/video generation, model refresh) and arbitrary
+  // code execution get a much tighter ceiling than the general API budget:
+  // every request spends provider credits or spawns a process.
+  rateLimitGenerationMax: 30,
   commandTimeoutMs: 30_000,
   agentMaxLoops: 20,
   agentMaxParseFailures: 3,
@@ -252,6 +256,12 @@ export const serverConfig = {
     MIN_RATE_LIMIT,
     MAX_RATE_LIMIT,
     FALLBACK.rateLimitChatMax,
+  ),
+  rateLimitGenerationMax: intInRange(
+    process.env.RATE_LIMIT_GENERATION_MAX,
+    MIN_RATE_LIMIT,
+    MAX_RATE_LIMIT,
+    FALLBACK.rateLimitGenerationMax,
   ),
 
   // Agent settings

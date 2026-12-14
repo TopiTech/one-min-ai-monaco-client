@@ -7,10 +7,35 @@ import fs from 'fs';
 import { appendFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { redactSecrets, sanitizePayload } from './sanitize.js';
+import { sanitizeLogText, sanitizePayload } from './sanitize.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const STREAM_ERROR_GUARD = Symbol.for('one-min-ai.logger.streamErrorGuard');
+
+/**
+ * A closed stdout/stderr pipe reports EPIPE as an *asynchronous* `'error'`
+ * event, not as a synchronous throw. Without a listener Node treats it as an
+ * unhandled error and kills the process, which used to take the server down
+ * mid-request. Attach one no-op guard per stream for the whole process; the
+ * symbol keeps this idempotent even when several module registries (Jest test
+ * files) import the logger.
+ *
+ * @param {unknown} stream
+ */
+export function guardOutputStream(stream) {
+  if (!stream || typeof stream !== 'object') return;
+  const target = /** @type {{ on?: Function } & { [key: symbol]: unknown }} */ (stream);
+  if (target[STREAM_ERROR_GUARD] || typeof target.on !== 'function') return;
+  target[STREAM_ERROR_GUARD] = true;
+  target.on('error', () => {
+    // Console output is best-effort; file logging (and the request) continue.
+  });
+}
+
+guardOutputStream(process.stdout);
+guardOutputStream(process.stderr);
 
 const LOG_LEVELS = {
   error: 0,
@@ -149,7 +174,7 @@ class Logger {
         metaStr = ' [Invalid Meta]';
       }
     }
-    const safeMessage = redactSecrets(String(message)).replace(/\r\n|[\r\n]/g, '\\n');
+    const safeMessage = sanitizeLogText(String(message), Number.MAX_SAFE_INTEGER);
     return `[${timestamp}] [${level.toUpperCase()}] ${safeMessage}${metaStr}`;
   }
 
@@ -217,8 +242,16 @@ class Logger {
     const color = LOG_COLORS[level] || '';
     const reset = LOG_COLORS.reset;
 
-    // Console output with colors
-    process.stdout.write(`${color}${formatted}${reset}\n`);
+    // Console output with colors. A closed stdout pipe (service restart,
+    // `| head`, log rotation) makes write() throw EPIPE synchronously; logging
+    // must never break the request that happened to log at that moment.
+    try {
+      if (!process.stdout.writableEnded && !process.stdout.destroyed) {
+        process.stdout.write(`${color}${formatted}${reset}\n`);
+      }
+    } catch {
+      // Console output is best-effort; file output below still runs.
+    }
 
     // File output without colors
     this._writeToFile(formatted);
