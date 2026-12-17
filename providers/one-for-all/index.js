@@ -9,16 +9,15 @@ import {
   buildOneForAllImageToImageBody,
   buildOneForAllTextToImageBody,
   buildOneForAllTitle,
-  downloadImageForUpload,
   ensureOneForAllFileReference,
   normalizeOneForAllOutputs,
   ONE_FOR_ALL_SYNC_MAX_IMAGES,
-  parseOptionalFiniteNumber,
-  resolveOneForAllImageSource,
-  toOpenAiPixelSize,
   pickOneForAllSize,
+  resolveOneForAllExtraImageFields,
+  toOpenAiPixelSize,
   uploadImageToLibrary,
 } from './images.js';
+import { buildOneForAllVideoBody } from './video.js';
 import { registerOneForAllModelLimits, resolveOneForAllMaxTokens } from './models.js';
 import {
   describeOneForAllParams,
@@ -222,60 +221,6 @@ const NON_SYNC_CANONICAL_KEYS = new Set([
   'guidance',
   'speed',
 ]);
-
-/**
- * @param {Record<string, any>|null} entry
- * @param {Record<string, any>|undefined} extra
- * @param {{ prompt?: string, signal?: AbortSignal }} [options]
- */
-async function resolveOneForAllExtraImageFields(entry, extra, options) {
-  const { prompt, signal } = options || {};
-  if (!extra || typeof extra !== 'object' || Object.keys(extra).length === 0) {
-    return extra;
-  }
-  const descriptors = describeOneForAllParams(entry);
-  if (descriptors.length === 0) return extra;
-  const byKey = new Map(descriptors.map((descriptor) => [descriptor.key, descriptor]));
-  let updated = null;
-
-  for (const [key, rawValue] of Object.entries(extra)) {
-    if (rawValue === undefined || rawValue === null || rawValue === '') continue;
-    const descriptor = byKey.get(key);
-    if (!descriptor) continue;
-
-    if (descriptor.type === 'image' && typeof rawValue === 'string') {
-      const resolved = await ensureOneForAllFileReference(rawValue, {
-        title: buildOneForAllTitle(prompt, 'Extra Image'),
-        signal,
-      });
-      if (!updated) updated = { ...extra };
-      updated[key] = resolved;
-    } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {
-      const items =
-        Array.isArray(rawValue) || typeof rawValue === 'string' ? normalizeReferenceImages(rawValue) : null;
-      if (items && items.length > 32) {
-        throw invalidRequestError(
-          `1forall.ai parameter "${key}" exceeds maximum of 32 items`,
-          'INVALID_IMAGE_PARAMS',
-          { parameter: key, max: 32 },
-        );
-      }
-      if (items && items.length > 0) {
-        const resolvedItems = await Promise.all(
-          items.map((item) =>
-            ensureOneForAllFileReference(String(item).trim(), {
-              title: buildOneForAllTitle(prompt, 'Extra Image'),
-              signal,
-            }),
-          ),
-        );
-        if (!updated) updated = { ...extra };
-        updated[key] = resolvedItems;
-      }
-    }
-  }
-  return updated || extra;
-}
 
 function buildOneForAllSubmitResponse(data, selectedModel, kind) {
   const codeRef = data?.code_ref || (data?.id != null && data?.id !== '' ? String(data.id) : '');
@@ -821,74 +766,97 @@ export const oneForAllProvider = {
   },
 
   /**
+   * Generates or edits a video through `/v1/external/video/convert-to-video/`.
+   * When `entry` carries catalog `additional_fields`, fields are validated and
+   * mapped against the catalog; otherwise legacy compatibility mode applies.
+   *
    * @param {{
    *   model?: string,
+   *   entry?: object|null,
    *   prompt?: string,
    *   imageUrl?: string,
+   *   sourceVideoPath?: string,
+   *   sourceAudioPath?: string,
+   *   firstFrameImage?: string,
+   *   lastFrameImage?: string,
+   *   referenceImages?: string[]|string,
+   *   referenceVideos?: string[]|string,
+   *   referenceAudios?: string[]|string,
    *   aspect_ratio?: string,
-   *   duration?: number,
+   *   duration?: number|string,
    *   resolution?: string,
    *   audio?: boolean,
+   *   generateAudio?: boolean,
    *   negativePrompt?: string,
    *   mode?: string,
    *   version?: string,
+   *   fps?: number|string,
+   *   quality?: string,
+   *   numFrames?: number|string,
    *   speed?: number | string | null,
+   *   params?: Record<string, any>,
+   *   extra?: Record<string, any>,
    *   additionalFields?: Record<string, any>,
    *   signal?: AbortSignal,
-   * }} params
+   * }} options
    */
   async generateVideo({
     prompt = '',
     model,
+    entry = null,
     imageUrl,
-    aspect_ratio = '16:9',
+    sourceVideoPath,
+    sourceAudioPath,
+    firstFrameImage,
+    lastFrameImage,
+    referenceImages,
+    referenceVideos,
+    referenceAudios,
+    aspect_ratio,
     duration,
     resolution,
     audio,
+    generateAudio,
     speed,
     negativePrompt,
+    mode,
+    fps,
+    quality,
+    numFrames,
+    params = {},
+    extra = {},
     additionalFields,
     signal,
   }) {
     const selectedModel = model || serverConfig.defaultVideoModel1ForAll;
-    const resolvedSpeed = parseOptionalFiniteNumber(speed, 'speed', 'INVALID_VIDEO_PARAMS');
-
-    let sourceImagePath;
-    if (imageUrl) {
-      const resolvedSource = resolveOneForAllImageSource(imageUrl);
-      if (/^data:/i.test(resolvedSource)) {
-        const blob = await downloadImageForUpload(resolvedSource, { signal });
-        sourceImagePath = await uploadImageToLibrary(blob, {
-          title: buildOneForAllTitle(prompt, 'Video Source Image'),
-          signal,
-        });
-      } else {
-        sourceImagePath = resolvedSource;
-      }
-    }
-
-    // Canonical duration/resolution/audio are forwarded as additional_fields
-    // (explicit additionalFields win on conflict) instead of being silently
-    // discarded while the caller believes they were applied.
-    const combinedAdditionalFields = {
-      ...(duration !== undefined ? { duration } : {}),
-      ...(resolution ? { resolution } : {}),
-      ...(audio !== undefined ? { audio } : {}),
-      ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
-      ...(additionalFields || {}),
-    };
-
-    const body = {
-      title: buildOneForAllTitle(prompt, 'Generated Video'),
+    const body = await buildOneForAllVideoBody({
+      entry,
       model: selectedModel,
-      ...(prompt ? { text: String(prompt).slice(0, 5000) } : {}),
-      ...(aspect_ratio ? { ratio: aspect_ratio } : {}),
-      ...(sourceImagePath ? { source_image_path: sourceImagePath } : {}),
-      ...(resolvedSpeed !== undefined ? { speed: resolvedSpeed } : {}),
-      ...(Object.keys(combinedAdditionalFields).length > 0
-        ? { additional_fields: combinedAdditionalFields }
-        : {}),
-    };
+      prompt,
+      imageUrl,
+      sourceVideoPath,
+      sourceAudioPath,
+      firstFrameImage,
+      lastFrameImage,
+      referenceImages,
+      referenceVideos,
+      referenceAudios,
+      aspect_ratio,
+      duration,
+      resolution,
+      audio,
+      generateAudio,
+      negativePrompt,
+      mode,
+      fps,
+      quality,
+      numFrames,
+      speed,
+      params,
+      extra,
+      additionalFields,
+      signal,
+    });
 
     const data = await callOneForAll('/v1/external/video/convert-to-video/', {
       method: 'POST',

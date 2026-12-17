@@ -141,6 +141,16 @@ export function getOneForAllImageModel(modelId) {
   return _oneForAllImageModels.find((model) => model.id === modelId) || null;
 }
 
+/**
+ * Catalog entry (including `meta.sizes` / `meta.additionalFields`) for a
+ * 1forall video model, or null when the catalog does not list it.
+ * @param {string} [modelId]
+ */
+export function getOneForAllVideoModel(modelId) {
+  if (!modelId) return null;
+  return _oneForAllVideoModels.find((model) => model.id === modelId) || null;
+}
+
 let lastFetchStatus = {
   ok: true,
   lastSync: null,
@@ -523,10 +533,10 @@ function normalizeOneForAllModel(rawModel, kind) {
   }
   if (mode) meta.mode = mode;
 
-  if (kind === 'image') {
-    // The catalog is the only place that describes per-model image parameters:
+  if (kind === 'image' || kind === 'video') {
+    // The catalog is the only place that describes per-model image/video parameters:
     // `sizes` are the accepted aspect codes, `additional_fields` the extra
-    // promptObject-equivalent options (mask, negative_prompt, steps, ...).
+    // promptObject-equivalent options (mask, negative_prompt, steps, duration, ...).
     const sizes = normalizeOneForAllSizes(rawModel.sizes);
     if (sizes.length > 0) meta.sizes = sizes;
     const additionalFields = normalizeOneForAllFields(rawModel.additional_fields);

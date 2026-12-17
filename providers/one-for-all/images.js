@@ -714,5 +714,62 @@ export function normalizeOneForAllOutputs(data) {
   return urls;
 }
 
+/**
+ * Resolves any `IMAGE` or `ARRAY<IMAGE>` catalog fields in `extra` by
+ * uploading external/data-URI assets to the 1forall library.
+ *
+ * @param {Record<string, any>|null} entry
+ * @param {Record<string, any>|undefined} extra
+ * @param {{ prompt?: string, signal?: AbortSignal, errorCode?: string }} [options]
+ */
+export async function resolveOneForAllExtraImageFields(entry, extra, options = {}) {
+  const { prompt, signal, errorCode = 'INVALID_IMAGE_PARAMS' } = options;
+  if (!extra || typeof extra !== 'object' || Object.keys(extra).length === 0) {
+    return extra;
+  }
+  const descriptors = describeOneForAllParams(entry);
+  if (descriptors.length === 0) return extra;
+  const byKey = new Map(descriptors.map((descriptor) => [descriptor.key, descriptor]));
+  let updated = null;
+
+  for (const [key, rawValue] of Object.entries(extra)) {
+    if (rawValue === undefined || rawValue === null || rawValue === '') continue;
+    if (typeof rawValue === 'string' && rawValue.trim() === '') continue;
+    const descriptor = byKey.get(key);
+    if (!descriptor) continue;
+
+    if (descriptor.type === 'image' && typeof rawValue === 'string') {
+      const resolved = await ensureOneForAllFileReference(rawValue, {
+        title: buildOneForAllTitle(prompt, 'Extra Image'),
+        signal,
+      });
+      if (!updated) updated = { ...extra };
+      updated[key] = resolved;
+    } else if (descriptor.type === 'array' && descriptor.itemType === 'image') {
+      const items =
+        Array.isArray(rawValue) || typeof rawValue === 'string' ? normalizeReferenceImages(rawValue) : null;
+      if (items && items.length > 32) {
+        throw invalidRequestError(`1forall.ai parameter "${key}" exceeds maximum of 32 items`, errorCode, {
+          parameter: key,
+          max: 32,
+        });
+      }
+      if (items && items.length > 0) {
+        const resolvedItems = await Promise.all(
+          items.map((item) =>
+            ensureOneForAllFileReference(String(item).trim(), {
+              title: buildOneForAllTitle(prompt, 'Extra Image'),
+              signal,
+            }),
+          ),
+        );
+        if (!updated) updated = { ...extra };
+        updated[key] = resolvedItems;
+      }
+    }
+  }
+  return updated || extra;
+}
+
 /** Maximum image count the synchronous OpenAI-compatible endpoint accepts. */
 export const ONE_FOR_ALL_SYNC_MAX_IMAGES = 4;

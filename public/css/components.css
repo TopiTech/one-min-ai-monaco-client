@@ -834,30 +834,35 @@ button.small {
   display: none;
 }
 
-/* Model-specific parameter grid rendered from /api/images/capabilities */
-#modelParamsSection {
+/* Model-specific parameter grid rendered from /api/images/capabilities and /api/videos/capabilities */
+#modelParamsSection,
+#videoModelParamsSection {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--glass-border);
 }
 
-#modelParamsGrid {
+#modelParamsGrid,
+#videoModelParamsGrid {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 8px;
 }
 
-#modelParamsGrid .model-param-field {
+#modelParamsGrid .model-param-field,
+#videoModelParamsGrid .model-param-field {
   flex: 1 1 180px;
   min-width: 150px;
 }
 
-#modelParamsGrid .model-param-field--wide {
+#modelParamsGrid .model-param-field--wide,
+#videoModelParamsGrid .model-param-field--wide {
   flex: 2 1 100%;
 }
 
-#modelParamsGrid textarea {
+#modelParamsGrid textarea,
+#videoModelParamsGrid textarea {
   width: 100%;
   min-height: 54px;
   resize: vertical;

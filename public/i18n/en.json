@@ -444,5 +444,8 @@
   "provider_status_failed": "Could not load provider settings: {error}. The key status shown may be stale.",
   "inline_chat_read_only": "This file is read-only, so inline edits cannot be applied to it.",
   "inline_chat_target_changed": "The active file or tab changed while the suggestion was generated, so the inline edit was discarded.",
-  "video_sora_aspect_unsupported": "Sora models support only 16:9 or 9:16 aspect ratios (selected: {aspect})."
+  "video_sora_aspect_unsupported": "Sora models support only 16:9 or 9:16 aspect ratios (selected: {aspect}).",
+  "video_model_params_title": "Video model parameters",
+  "video_param_video_hint": "Video URL (https://...)",
+  "video_param_audio_hint": "Audio URL (https://...)"
 }

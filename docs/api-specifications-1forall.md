@@ -117,7 +117,7 @@ API キー無しで取得でき、**モデルごとに受け付けるパラメ�
 | :--- | :--- | :--- | :--- |
 | `GET` | `/v1/external/llm/models/` | **必須** (401 on invalid/missing) | `code`, `name`, `credits_per_output_token`, `min_max_tokens`, `default_max_tokens` |
 | `GET` | `/v1/external/image/models/` | 任意（キー無し可） | `code`, `name`, `mode` (`TEXT_TO_IMAGE` / `IMAGE_TO_IMAGE`), `sizes`, `credits_at_defaults` |
-| `GET` | `/v1/external/video/models/` | 任意（キー無し可） | `code`, `name`, `mode` (`TEXT_TO_VIDEO` / `IMAGE_TO_VIDEO` / `ADD_AUDIO_TO_VIDEO` / `LIP_SYNC`), `ratios` |
+| `GET` | `/v1/external/video/models/` | 任意（キー無し可、`ordering` / `search` 対応） | `code`, `name`, `mode` (`TEXT_TO_VIDEO` / `IMAGE_TO_VIDEO` / `ADD_AUDIO_TO_VIDEO` / `LIP_SYNC`), `sizes`, `additional_fields`, `recommended`, `credits_at_defaults` |
 
 ### 画像 API（非同期・画像編集・アップロード）
 
@@ -172,12 +172,35 @@ BFF の `POST /api/images/generate`（`provider: "1forall"`）は、正規化し
 `GET /api/jobs/1forall/image/:jobId` でポーリングします。
 `GET /api/images/capabilities` の `referenceImages` が対応可否と上限を返します。
 
-### 動画 API（Text-to-Video / Image-to-Video）
+### 動画 API（Text-to-Video / Image-to-Video / 動画編集・音声付与）
+
+OpenAPI 3.0.3 上で利用可能な動画系エンドポイントは次の 4 つです。
 
 | Method | Path | 主なパラメータ | レスポンス概要 |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/v1/external/video/convert-to-video/` | `title` (必須, <=100文字), `model` (必須), `text` (<=5000文字), `ratio`, `source_image_path` (Image-to-Video 用 URL), `source_video_path` (Audio追加等用 URL), `speed` (double, default `1`), `additional_fields` (任意: `negative_prompt` 等) | `code_ref`, `status: "pending"` |
-| `GET` | `/v1/external/video/check-status/{code_ref}/` | パス `code_ref` | `status` (`pending` / `completed` / `failed`), `url_file`, `error` |
+| `POST` | `/v1/external/video/convert-to-video/` | **必須**: `model`, `title` (<=100文字)<br>**任意**: `text` (<=5000文字), `ratio`, `speed` (数値, 既定 `1`), `source_image_path`, `source_video_path`, `additional_fields` | `code_ref`, `status: "pending"` |
+| `GET` | `/v1/external/video/check-status/{code_ref}/` | パス `code_ref` | `status` (`pending` / `completed` / `failed`), `url_file`, `urls`, `error` |
+| `GET` | `/v1/external/video/conversions/{id}/` | パス `id`（数値） | 変換オブジェクト全体（`url_file`, `status`, `model`, `input` 等） |
+| `GET` | `/v1/external/video/models/` | クエリ `ordering`, `search`（認証任意） | モデルカタログ配列（`mode`, `sizes[]`, `additional_fields[]`, `recommended`, `credits_at_defaults`） |
+
+#### 動画モデルカタログと `additional_fields` 駆動設計
+
+- **モデルモード**: `TEXT_TO_VIDEO` / `IMAGE_TO_VIDEO` / `ADD_AUDIO_TO_VIDEO` / `LIP_SYNC`
+  - `IMAGE_TO_VIDEO` は通常 `image` または `first_frame_image` が必須、動画編集系は `video` が必須、`pixverse/lipsync` は `video` + `audio` が必須です。
+  - `sizes[]` を持つモデルは比率コード（`auto` / `adaptive` / `16:9` / `9:16` / `4:3` / `3:4` / `1:1` / `3:2` / `2:3` / `21:9` / `9:21` / `4:5` 等）をトップレベル `ratio` として受け付けます（`sizes[]` が空で `additional_fields` に `ratio` / `size` を持つモデルもあります）。
+- **`BOOLEAN` 既定値の正規化**: 上流カタログでは `"True"` / `"False"` の文字列で返ることがあるため、BFF（`services/image-schema.js`）が真偽値へ正規化します。
+- **主要な `additional_fields` カテゴリ**:
+  - **音声制御**: `audio`（`BOOLEAN` または `AUDIO`）、`generate_audio`、`audio_enabled`、`generate_audio_switch`、`audio_setting`、`audio_negative_prompt`
+  - **画像入力**: `image`、`first_frame_image`、`first_frame`、`start_image`、`last_frame`、`last_frame_image`、`end_image`、`reference_image`、`reference_images`、`reference_image_urls`、`images`、`subject_reference`
+  - **動画 / 音声参照**: `video`、`first_clip`、`reference_videos`、`reference_video_urls`、`reference_audios`、`reference_audio_urls`
+  - **生成制御**: `duration`、`resolution`（`SELECT` / `TEXT`）、`ratio`、`size`、`fps` / `frames_per_second`、`num_frames`、`quality`、`negative_prompt`、`video_negative_prompt`、`enable_prompt_expansion`、`prompt_optimizer`、`optimize_prompt`、`multi_shots`、`camera_fixed`、`camera_motion`、`loop`、`guidance_scale`、`cfg_scale`、LoRA 系（`lora_weights_transformer*` / `lora_scale_transformer*`）、retake / extend 系（`task` / `task_type` / `retake_*` / `extend_mode` / `start_time` / `mode`）、style 系（`color_theme_style` / `vibe_style` / `lighting_style` / `shot_type_style`）
+- **アップロード制約（画像のみアップロード可能）**:
+  - 画像入力（`IMAGE` / `ARRAY<IMAGE>`）はプロキシ URL を解決し、1forall 所有 URL はそのまま、data URI や信頼済み外部 URL は `POST /v1/external/image/upload/`（PNG/JPEG/WebP/GIF、<=20MB）へアップロードしてライブラリ URL を渡します。
+  - 動画・音声用のアップロード API は存在しないため、`VIDEO` / `AUDIO` / `ARRAY<VIDEO|AUDIO|INPUT>` はアップロードせず URL 文字列としてそのまま渡します（`data:` URI は 400 で拒否）。
+- **BFF の厳格検証と互換モード**:
+  - `GET /api/videos/capabilities?provider=1forall&model=...` がカタログ由来の `sizes[]` / `params[]` / `referenceImages` を返し、UI がモデル固有コントロールを動的描画します。
+  - カタログに `additional_fields` を持つモデルは**カタログ厳格モード**として型・列挙・範囲・必須チェックを行い、未知の `params` / `additionalFields` や不正値は `400 INVALID_VIDEO_PARAMS` を返します（カタログ未対応の正規化フィールドは安全に無視、必須かつ既定値ありの項目は自動補完）。
+  - カタログメタ情報を持たないフォールバックモデル（`google/veo-3` 初期フォールバックや未登録モデル ID 等）は**従来互換モード**として `ratio` / `source_image_path` / `source_video_path` / `additional_fields` を維持します。
 
 ### ネイティブ LLM API（参考）
 

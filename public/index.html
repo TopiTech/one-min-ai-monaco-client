@@ -1133,10 +1133,10 @@
               </div>
 
               <div id="videoParams" class="image-parameters-box u-hidden">
-                <div class="param-group">
+                <div id="videoFixedParamsGroup" class="param-group">
                   <h4 class="sub-h4" data-i18n="video_settings_title">動画生成設定</h4>
                   <div class="row u-mb-10">
-                    <div class="u-flex-1">
+                    <div id="videoAspectRatioWrap" class="u-flex-1">
                       <label for="videoAspectRatio" class="label-muted-sm" data-i18n="aspect_ratio"
                         >アスペクト比</label
                       >
@@ -1146,7 +1146,7 @@
                         <option value="1:1">1:1</option>
                       </select>
                     </div>
-                    <div class="u-flex-1">
+                    <div id="videoDurationWrap" class="u-flex-1">
                       <label for="videoDuration" class="label-muted-sm" data-i18n="video_duration"
                         >再生時間 (秒)</label
                       >
@@ -1157,7 +1157,7 @@
                         <option value="12">12s</option>
                       </select>
                     </div>
-                    <div class="u-flex-1">
+                    <div id="videoResolutionWrap" class="u-flex-1">
                       <label for="videoResolution" class="label-muted-sm" data-i18n="video_resolution"
                         >解像度</label
                       >
@@ -1167,7 +1167,7 @@
                       </select>
                     </div>
                   </div>
-                  <div class="row u-mb-10">
+                  <div id="videoLegacyExtraRow" class="row u-mb-10">
                     <div class="u-flex-2">
                       <label
                         for="videoNegativePrompt"
@@ -1189,6 +1189,12 @@
                       </label>
                     </div>
                   </div>
+                </div>
+
+                <!-- Model-specific video parameters rendered from /api/videos/capabilities -->
+                <div id="videoModelParamsSection" class="param-group u-hidden">
+                  <h4 class="sub-h4" data-i18n="video_model_params_title">動画モデル固有パラメータ</h4>
+                  <div id="videoModelParamsGrid" class="row u-flex-wrap"></div>
                 </div>
               </div>
 

@@ -103,7 +103,8 @@ function inferUiType(param, metaOverride) {
 /**
  * @typedef {Object} ImageParamDescriptor
  * @property {string} key
- * @property {'select'|'number'|'boolean'|'text'|'image'|'array'} type
+ * @property {'select'|'number'|'boolean'|'text'|'image'|'video'|'audio'|'array'} type
+ * @property {string} [itemType]
  * @property {boolean} required
  * @property {string|null} labelKey
  * @property {string} label
@@ -351,6 +352,8 @@ const REFERENCE_ARRAY_PRIORITY = [
   'leonardo_image_prompts',
   'reference_images',
   'referenceImages',
+  'images',
+  'reference_image_urls',
 ];
 
 /**
@@ -363,6 +366,7 @@ export function isReferenceImageKey(key) {
   const value = String(key || '').trim();
   if (!value || PRIMARY_IMAGE_KEYS.has(value)) return false;
   if (/mask|source|weight|strength|init_image|file_reference|imageSize/i.test(value)) return false;
+  if (/video|audio/i.test(value)) return false;
   if (value === 'additional_images') return true;
   return /reference/i.test(value) || /image_prompt/i.test(value);
 }
@@ -371,8 +375,10 @@ function describeReferenceTargets(descriptors) {
   const arrays = [];
   const singles = [];
   for (const descriptor of descriptors) {
+    const isNonImageMediaArray = descriptor.itemType === 'video' || descriptor.itemType === 'audio';
     const isImageArray =
       descriptor.type === 'array' &&
+      !isNonImageMediaArray &&
       (descriptor.itemType === 'image' ||
         REFERENCE_ARRAY_PRIORITY.includes(descriptor.key) ||
         isReferenceImageKey(descriptor.key));
@@ -499,6 +505,8 @@ function mapOneForAllFieldType(field) {
   if (raw === 'SELECT' || raw === 'SELECT_INTEGER') return 'select';
   if (raw === 'SLIDER' || raw === 'INTEGER' || raw === 'NUMBER' || raw === 'FLOAT') return 'number';
   if (raw === 'IMAGE') return 'image';
+  if (raw === 'VIDEO') return 'video';
+  if (raw === 'AUDIO') return 'audio';
   if (raw === 'ARRAY') return 'array';
   return 'text';
 }
@@ -575,9 +583,19 @@ export function describeOneForAllParams(entry) {
           (step !== undefined && rawFieldType !== 'FLOAT' && Number.isInteger(step));
       }
       if (field.default_value !== undefined && field.default_value !== null && field.default_value !== '') {
-        descriptor.default = /^-?\d+(?:\.\d+)?$/.test(String(field.default_value))
-          ? Number(field.default_value)
-          : field.default_value;
+        if (type === 'boolean') {
+          if (typeof field.default_value === 'boolean') {
+            descriptor.default = field.default_value;
+          } else if (typeof field.default_value === 'string') {
+            const normalizedDefault = field.default_value.trim().toLowerCase();
+            if (normalizedDefault === 'true') descriptor.default = true;
+            else if (normalizedDefault === 'false') descriptor.default = false;
+          }
+        } else {
+          descriptor.default = /^-?\d+(?:\.\d+)?$/.test(String(field.default_value))
+            ? Number(field.default_value)
+            : field.default_value;
+        }
       }
       return descriptor;
     });
@@ -605,6 +623,21 @@ export function describeOneForAllImage(entry, model) {
     labelKey: null,
     group: 'generation',
     promptParam: null,
+    model,
+    mode,
+    sizes: describeOneForAllSizes(entry),
+    params,
+    referenceImages: describeReferenceSupport(params),
+  };
+}
+
+export function describeOneForAllVideo(entry, model) {
+  const { mode } = getCatalogImageFields(entry);
+  const params = describeOneForAllParams(entry);
+  return {
+    provider: '1forall',
+    kind: 'video',
+    feature: mode,
     model,
     mode,
     sizes: describeOneForAllSizes(entry),
@@ -695,18 +728,27 @@ function coerceSingleValue(descriptor, raw) {
 
   if (type === 'boolean') {
     if (typeof raw === 'boolean') return { value: raw };
-    if (raw === 1 || raw === '1' || raw === 'true') return { value: true };
-    if (raw === 0 || raw === '0' || raw === 'false') return { value: false };
+    if (raw === 1) return { value: true };
+    if (raw === 0) return { value: false };
+    if (typeof raw === 'string') {
+      const normalized = raw.trim().toLowerCase();
+      if (normalized === '1' || normalized === 'true') return { value: true };
+      if (normalized === '0' || normalized === 'false') return { value: false };
+    }
     return { issue: `${key} must be a boolean` };
   }
 
-  if (type === 'image') {
+  if (type === 'image' || type === 'video' || type === 'audio') {
+    const typeError =
+      type === 'image'
+        ? `${key} must be a non-empty image reference`
+        : `${key} must be a non-empty ${type} URL`;
     if (typeof raw !== 'string') {
-      return { issue: `${key} must be a non-empty image reference` };
+      return { issue: typeError };
     }
     const value = raw.trim();
     if (!value) {
-      if (descriptor.required) return { issue: `${key} must be a non-empty image reference` };
+      if (descriptor.required) return { issue: typeError };
       return { skip: true };
     }
     if (value.length > DEFAULT_REF_MAX_LENGTH) {

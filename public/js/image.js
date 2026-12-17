@@ -239,9 +239,16 @@ export function createImageManager(dom, options = {}) {
   let _referenceSupport = { supported: false, max: MAX_REFERENCE_IMAGES };
   /** @type {Record<string, any>|null} */
   let _capabilities = null;
+  /** @type {Record<string, any>|null} */
+  let _videoCapabilities = null;
   /** @type {Map<string, { at: number, data: Record<string, any> }>} */
   const _capabilityCache = new Map();
+  /** @type {Map<string, { at: number, data: Record<string, any> }>} */
+  const _videoCapabilityCache = new Map();
   let _capabilityRequestId = 0;
+  let _videoCapabilityRequestId = 0;
+  /** @type {Array<{ value: string, label: string }>|null} */
+  let _defaultVideoAspectOptions = null;
 
   function getFeatureSelect() {
     return typeof document !== 'undefined' ? document.getElementById('imageFeature') : null;
@@ -362,6 +369,39 @@ export function createImageManager(dom, options = {}) {
     return `${getActiveProvider()}|${effectiveFeature()}|${dom.imageModel?.value || ''}`;
   }
 
+  function currentVideoModelId() {
+    return (typeof document !== 'undefined' ? document.getElementById('videoModel')?.value : '') || '';
+  }
+
+  function effectiveVideoModelId() {
+    const provider = getActiveProvider();
+    return (
+      currentVideoModelId() ||
+      getAllVideoModels()[0]?.id ||
+      (provider === '1forall' ? 'google/veo-3' : 'kling')
+    );
+  }
+
+  function videoCapabilityStoreKey() {
+    return `${getActiveProvider()}|video|${currentVideoModelId() || effectiveVideoModelId()}`;
+  }
+
+  function hasVideoCapabilityUi() {
+    if (typeof document === 'undefined') return false;
+    return Boolean(
+      document.getElementById('videoModelParamsSection') || document.getElementById('videoModelParamsGrid'),
+    );
+  }
+
+  function renderedGridParamsAreCurrent(gridId, expectedKey) {
+    const grid = typeof document === 'undefined' ? null : document.getElementById(gridId);
+    if (!grid) return true;
+    const stamp = grid.dataset.renderedKey;
+    // No stamp means the grid was not built by renderGridParamControls (tests,
+    // legacy DOM); only a stamp for a different model is stale.
+    return stamp === undefined || stamp === expectedKey;
+  }
+
   /**
    * True when the rendered controls were built for the currently selected
    * provider/feature/model. The picker commits a model synchronously while the
@@ -370,18 +410,22 @@ export function createImageManager(dom, options = {}) {
    * the new model id, which the server rejects as undocumented parameters.
    */
   function renderedParamsAreCurrent() {
-    const grid = typeof document === 'undefined' ? null : document.getElementById('modelParamsGrid');
-    if (!grid) return true;
-    const stamp = grid.dataset.renderedKey;
-    // No stamp means the grid was not built by renderParamControls (tests,
-    // legacy DOM); only a stamp for a different model is stale.
-    return stamp === undefined || stamp === capabilityStoreKey();
+    return renderedGridParamsAreCurrent('modelParamsGrid', capabilityStoreKey());
+  }
+
+  function renderedVideoParamsAreCurrent() {
+    return renderedGridParamsAreCurrent('videoModelParamsGrid', videoCapabilityStoreKey());
   }
 
   function persistCurrentParams() {
     // Never write the old model's control values under the new model's key.
     if (!renderedParamsAreCurrent()) return;
     writeParamStore(capabilityStoreKey(), collectModelParams());
+  }
+
+  function persistCurrentVideoParams() {
+    if (!renderedVideoParamsAreCurrent()) return;
+    writeParamStore(videoCapabilityStoreKey(), collectVideoParams());
   }
 
   function buildParamField(param, storedValue) {
@@ -458,6 +502,10 @@ export function createImageManager(dom, options = {}) {
       if (param.default !== undefined) control.value = String(param.default);
       if (param.type === 'image') {
         control.placeholder = t('img_param_image_hint', 'asset key または URL');
+      } else if (param.type === 'video') {
+        control.placeholder = t('video_param_video_hint', '動画 URL (https://...)');
+      } else if (param.type === 'audio') {
+        control.placeholder = t('video_param_audio_hint', '音声 URL (https://...)');
       }
     }
 
@@ -489,24 +537,21 @@ export function createImageManager(dom, options = {}) {
     return field;
   }
 
-  function renderParamControls(capabilities) {
+  function renderGridParamControls({ sectionId, gridId, capabilities, storeKey, hiddenKeys, onPersist }) {
     if (typeof document === 'undefined') return;
-    syncQuickEditControlsVisibility(capabilities);
-    const section = document.getElementById('modelParamsSection');
-    const grid = document.getElementById('modelParamsGrid');
+    const section = document.getElementById(sectionId);
+    const grid = document.getElementById(gridId);
     if (!section || !grid) return;
     grid.textContent = '';
-    // Stamp the inputs with the provider/feature/model they were rendered for;
-    // collectModelParams()/persistCurrentParams() refuse stale controls.
-    grid.dataset.renderedKey = capabilityStoreKey();
+    // Stamp the inputs with the active store key; collectors/persisters refuse stale controls.
+    grid.dataset.renderedKey = storeKey;
 
-    const hidden = hiddenParamKeys(capabilities);
-    const params = (capabilities?.params || []).filter((param) => !hidden.has(param.key));
+    const params = (capabilities?.params || []).filter((param) => !hiddenKeys.has(param.key));
     if (params.length === 0) {
       section.classList.add('u-hidden');
       return;
     }
-    const stored = readParamStore(capabilityStoreKey());
+    const stored = readParamStore(storeKey);
     for (const param of params) {
       grid.appendChild(buildParamField(param, stored[param.key]));
     }
@@ -514,10 +559,114 @@ export function createImageManager(dom, options = {}) {
 
     if (!grid.dataset.persistBound) {
       grid.dataset.persistBound = '1';
-      const persist = () => persistCurrentParams();
-      grid.addEventListener('change', persist);
-      grid.addEventListener('input', persist);
+      grid.addEventListener('change', onPersist);
+      grid.addEventListener('input', onPersist);
     }
+  }
+
+  function renderParamControls(capabilities) {
+    if (typeof document === 'undefined') return;
+    syncQuickEditControlsVisibility(capabilities);
+    renderGridParamControls({
+      sectionId: 'modelParamsSection',
+      gridId: 'modelParamsGrid',
+      capabilities,
+      storeKey: capabilityStoreKey(),
+      hiddenKeys: hiddenParamKeys(capabilities),
+      onPersist: () => persistCurrentParams(),
+    });
+  }
+
+  function videoHiddenParamKeys(capabilities = _videoCapabilities) {
+    const hidden = new Set(ALWAYS_HIDDEN_PARAM_KEYS);
+    if (Array.isArray(capabilities?.sizes) && capabilities.sizes.length > 0) {
+      hidden.add('ratio');
+    }
+    return hidden;
+  }
+
+  function syncVideoAspectOptions(aspectSelect, sizes) {
+    if (!aspectSelect || typeof aspectSelect.appendChild !== 'function') return;
+    if (_defaultVideoAspectOptions === null) {
+      const existing = Array.isArray(aspectSelect.children)
+        ? aspectSelect.children
+            .filter((el) => el && el.value !== undefined)
+            .map((el) => ({ value: String(el.value), label: String(el.textContent || el.value) }))
+        : [];
+      _defaultVideoAspectOptions =
+        existing.length > 0
+          ? existing
+          : [
+              { value: '16:9', label: '16:9' },
+              { value: '9:16', label: '9:16' },
+              { value: '1:1', label: '1:1' },
+            ];
+    }
+
+    if (Array.isArray(sizes) && sizes.length > 0) {
+      const prevValue = aspectSelect.value;
+      aspectSelect.textContent = '';
+      for (const size of sizes) {
+        if (!size?.code) continue;
+        const opt = document.createElement('option');
+        opt.value = size.code;
+        opt.textContent = size.label || size.code;
+        aspectSelect.appendChild(opt);
+      }
+      const codes = sizes.map((s) => s?.code).filter(Boolean);
+      const defaultSize = sizes.find((s) => s?.default)?.code || codes[0] || '';
+      aspectSelect.value = codes.includes(prevValue) ? prevValue : defaultSize;
+      if (aspectSelect.dataset) aspectSelect.dataset.catalogCustomized = '1';
+      return;
+    }
+
+    if (aspectSelect.dataset?.catalogCustomized === '1') {
+      aspectSelect.textContent = '';
+      for (const item of _defaultVideoAspectOptions) {
+        const opt = document.createElement('option');
+        opt.value = item.value;
+        opt.textContent = item.label;
+        aspectSelect.appendChild(opt);
+      }
+      aspectSelect.value = _defaultVideoAspectOptions[0]?.value || '16:9';
+      delete aspectSelect.dataset.catalogCustomized;
+    }
+  }
+
+  function syncVideoFixedControls(capabilities = _videoCapabilities) {
+    if (typeof document === 'undefined') return;
+    const isOneForAll = capabilities?.provider === '1forall';
+    const hasCatalogParams =
+      isOneForAll && Array.isArray(capabilities?.params) && capabilities.params.length > 0;
+    const hasCatalogSizes =
+      isOneForAll && Array.isArray(capabilities?.sizes) && capabilities.sizes.length > 0;
+
+    const aspectSelect = document.getElementById('videoAspectRatio');
+    syncVideoAspectOptions(aspectSelect, hasCatalogSizes ? capabilities.sizes : null);
+
+    const showAspectWrap = !hasCatalogParams || hasCatalogSizes;
+    const showLegacyControls = !hasCatalogParams;
+
+    document.getElementById('videoAspectRatioWrap')?.classList?.toggle('u-hidden', !showAspectWrap);
+    document.getElementById('videoDurationWrap')?.classList?.toggle('u-hidden', !showLegacyControls);
+    document.getElementById('videoResolutionWrap')?.classList?.toggle('u-hidden', !showLegacyControls);
+    document.getElementById('videoLegacyExtraRow')?.classList?.toggle('u-hidden', !showLegacyControls);
+    document
+      .getElementById('videoFixedParamsGroup')
+      ?.classList?.toggle('u-hidden', !showAspectWrap && !showLegacyControls);
+  }
+
+  function renderVideoParamControls(capabilities) {
+    if (typeof document === 'undefined') return;
+    syncVideoFixedControls(capabilities);
+    renderGridParamControls({
+      sectionId: 'videoModelParamsSection',
+      gridId: 'videoModelParamsGrid',
+      capabilities,
+      storeKey: videoCapabilityStoreKey(),
+      hiddenKeys: videoHiddenParamKeys(capabilities),
+      onPersist: () => persistCurrentVideoParams(),
+    });
   }
 
   function uploadedAssetValue(data) {
@@ -811,18 +960,55 @@ export function createImageManager(dom, options = {}) {
     renderParamControls(null);
   }
 
-  /**
-   * Reads the rendered model-specific controls back into a plain object.
-   * Empty values are omitted so the model keeps its documented default.
-   */
-  function collectModelParams() {
-    const grid = document.getElementById('modelParamsGrid');
+  function applyVideoCapabilities(capabilities) {
+    _videoCapabilities = capabilities;
+    renderVideoParamControls(capabilities);
+  }
+
+  function clearStaleVideoCapabilities() {
+    _videoCapabilities = null;
+    renderVideoParamControls(null);
+  }
+
+  async function loadVideoCapabilities({ force = false } = {}) {
+    const provider = getActiveProvider();
+    const model = currentVideoModelId() || effectiveVideoModelId();
+    const key = `video|${provider}|${model}`;
+    const cached = _videoCapabilityCache.get(key);
+    if (!force && cached && Date.now() - cached.at < CAPABILITY_CACHE_TTL_MS) {
+      ++_videoCapabilityRequestId;
+      applyVideoCapabilities(cached.data);
+      return cached.data;
+    }
+
+    const requestId = ++_videoCapabilityRequestId;
+    const query = new URLSearchParams({ provider });
+    if (model) query.set('model', model);
+
+    try {
+      const data = await api(`/api/videos/capabilities?${query.toString()}`);
+      if (requestId !== _videoCapabilityRequestId) return cached?.data || null;
+      const effectiveKey = `video|${provider}|${data?.model || model}`;
+      _videoCapabilityCache.set(effectiveKey, { at: Date.now(), data });
+      applyVideoCapabilities(data);
+      return data;
+    } catch (err) {
+      if (requestId === _videoCapabilityRequestId) {
+        console.warn('[image] failed to load video capabilities:', err?.message || err);
+        clearStaleVideoCapabilities();
+      }
+      return null;
+    }
+  }
+
+  function collectGridParams(gridId, expectedKey) {
+    const grid = typeof document === 'undefined' ? null : document.getElementById(gridId);
     const params = {};
     if (!grid) return params;
     // The controls describe a different provider/feature/model than the one
     // being submitted (capability round-trip still pending): send nothing so
     // the server is not handed undocumented parameters for this model.
-    if (!renderedParamsAreCurrent()) return params;
+    if (!renderedGridParamsAreCurrent(gridId, expectedKey)) return params;
     for (const control of grid.querySelectorAll('[data-param-key]')) {
       const key = control.dataset.paramKey;
       const type = control.dataset.paramType;
@@ -848,8 +1034,24 @@ export function createImageManager(dom, options = {}) {
     return params;
   }
 
+  /**
+   * Reads the rendered model-specific controls back into a plain object.
+   * Empty values are omitted so the model keeps its documented default.
+   */
+  function collectModelParams() {
+    return collectGridParams('modelParamsGrid', capabilityStoreKey());
+  }
+
+  function collectVideoParams() {
+    return collectGridParams('videoModelParamsGrid', videoCapabilityStoreKey());
+  }
+
   async function refreshCapabilities(options = {}) {
     return loadCapabilities(options);
+  }
+
+  async function refreshVideoCapabilities(options = {}) {
+    return loadVideoCapabilities(options);
   }
 
   function removeCardCriticalStyles(card) {
@@ -950,7 +1152,11 @@ export function createImageManager(dom, options = {}) {
       setGenerateBtnText(hasSource ? 'img_edit_btn' : 'img_generate_btn');
     }
     syncReferenceUi(_capabilities);
-    if (_mediaMode === 'image') {
+    if (_mediaMode === 'video') {
+      if (hasVideoCapabilityUi()) {
+        loadVideoCapabilities();
+      }
+    } else {
       loadCapabilities();
     }
   }
@@ -986,6 +1192,12 @@ export function createImageManager(dom, options = {}) {
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('model-selected', (event) => {
+        if (event?.detail?.type === 'video') {
+          if (_mediaMode === 'video' && hasVideoCapabilityUi()) {
+            loadVideoCapabilities({ force: true });
+          }
+          return;
+        }
         if (event?.detail?.type !== 'image' || _mediaMode === 'video') return;
         loadCapabilities({ force: true, fallbackOnUnsupported: true });
       });
@@ -1031,7 +1243,13 @@ export function createImageManager(dom, options = {}) {
         syncImageFeatureVisibility();
         if (_mediaMode === 'video') {
           clearStaleCapabilities();
+          if (hasVideoCapabilityUi()) {
+            loadVideoCapabilities({ force: true });
+          } else {
+            clearStaleVideoCapabilities();
+          }
         } else {
+          clearStaleVideoCapabilities();
           loadCapabilities({ force: true, fallbackOnUnsupported: true });
         }
       });
@@ -1676,12 +1894,36 @@ export function createImageManager(dom, options = {}) {
     const imageUrl = dom.editorImageUrl?.value?.trim() || '';
     const prompt = dom.imagePrompt?.value?.trim() || '';
     const provider = getActiveProvider();
-    const model =
-      document.getElementById('videoModel')?.value ||
-      getAllVideoModels()[0]?.id ||
-      (provider === '1forall' ? 'google/veo-3' : 'kling');
+    const model = effectiveVideoModelId();
 
-    if (!prompt && !imageUrl) {
+    const hasCatalogParams =
+      provider === '1forall' &&
+      _videoCapabilities?.provider === '1forall' &&
+      Array.isArray(_videoCapabilities?.params) &&
+      _videoCapabilities.params.length > 0;
+    const hasCatalogSizes =
+      provider === '1forall' &&
+      _videoCapabilities?.provider === '1forall' &&
+      Array.isArray(_videoCapabilities?.sizes) &&
+      _videoCapabilities.sizes.length > 0;
+    const videoParams = hasCatalogParams ? collectVideoParams() : {};
+    const videoMediaKeys = new Set(
+      (_videoCapabilities?.params || [])
+        .filter(
+          (p) =>
+            p.type === 'image' ||
+            p.type === 'video' ||
+            p.type === 'audio' ||
+            (p.type === 'array' && ['image', 'video', 'audio', 'input'].includes(p.itemType)),
+        )
+        .map((p) => p.key),
+    );
+    const hasDynamicMediaInput = Object.entries(videoParams).some(([key, value]) => {
+      if (!videoMediaKeys.has(key)) return false;
+      return Array.isArray(value) ? value.length > 0 : typeof value === 'string' && value.trim().length > 0;
+    });
+
+    if (!prompt && !imageUrl && !hasDynamicMediaInput) {
       toast.warning(t('video_enter_prompt_or_image'));
       return;
     }
@@ -1702,21 +1944,33 @@ export function createImageManager(dom, options = {}) {
     _generationAbortController = generationController;
 
     try {
+      const requestBody = {
+        provider,
+        prompt,
+        imageUrl: imageUrl || undefined,
+        model,
+      };
+      if (hasCatalogParams) {
+        if (hasCatalogSizes) {
+          requestBody.aspect_ratio = aspectRatio;
+        }
+        if (Object.keys(videoParams).length > 0) {
+          requestBody.params = videoParams;
+        }
+      } else {
+        requestBody.aspect_ratio = aspectRatio;
+        requestBody.duration = Number(document.getElementById('videoDuration')?.value || 5);
+        requestBody.resolution = document.getElementById('videoResolution')?.value || '720p';
+        requestBody.audio = Boolean(document.getElementById('videoAudio')?.checked ?? true);
+        requestBody.negativePrompt =
+          document.getElementById('videoNegativePrompt')?.value?.trim() || undefined;
+      }
+
       let data = await api('/api/videos/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: generationController?.signal,
-        body: JSON.stringify({
-          provider,
-          prompt,
-          imageUrl: imageUrl || undefined,
-          model,
-          aspect_ratio: aspectRatio,
-          duration: Number(document.getElementById('videoDuration')?.value || 5),
-          resolution: document.getElementById('videoResolution')?.value || '720p',
-          audio: Boolean(document.getElementById('videoAudio')?.checked ?? true),
-          negativePrompt: document.getElementById('videoNegativePrompt')?.value?.trim() || undefined,
-        }),
+        body: JSON.stringify(requestBody),
       });
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
 
@@ -2085,6 +2339,8 @@ export function createImageManager(dom, options = {}) {
     clearImage,
     pruneImageGallery,
     refreshCapabilities,
+    refreshVideoCapabilities,
     collectModelParams,
+    collectVideoParams,
   };
 }
