@@ -117,7 +117,10 @@
     flex: 1 1 auto;
     min-height: 0;
     padding: 14px;
+    padding-left: calc(14px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(14px + var(--safe-area-inset-right, 0px));
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   #chat.view {
@@ -154,9 +157,7 @@
     gap: 10px;
     margin-top: 10px;
   }
-}
 
-@media (max-width: 1024px) {
   #chat .card.side {
     position: fixed;
     top: var(--safe-area-inset-top, 0px);
@@ -179,7 +180,9 @@
   #chat .card.side .drawer-header-row {
     display: flex;
   }
+}
 
+@media (max-width: 1024px) {
   .ide {
     grid-template-columns: 210px minmax(0, 1fr);
     grid-template-rows: minmax(420px, 1fr) auto;
@@ -330,13 +333,14 @@
     padding: 8px;
     padding-left: calc(8px + var(--safe-area-inset-left, 0px));
     padding-right: calc(8px + var(--safe-area-inset-right, 0px));
-    overflow-y: auto;
+    overflow: hidden;
   }
 
   .ide {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr);
     flex: 1 1 auto;
+    height: 100%;
     min-height: 0;
   }
 
@@ -360,11 +364,13 @@
   .assistant.card {
     grid-column: 1;
     max-height: none;
-    min-height: 360px;
+    min-height: 0;
+    height: 100%;
   }
 
-  #editor {
-    height: 48vh;
+  #editor,
+  .editorWrap #editor {
+    height: auto;
   }
 
   .settings-setup-grid {
@@ -459,6 +465,46 @@
     padding: 12px;
   }
 
+  #chat .card-header h2 {
+    display: none;
+  }
+
+  .chat-card-header {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+
+  .chat-composer {
+    padding: 7px 8px;
+    gap: 5px;
+  }
+
+  .chat-composer-bar {
+    gap: 6px;
+    padding-top: 6px;
+  }
+
+  .chat-composer-left,
+  .chat-composer-right {
+    gap: 6px;
+  }
+
+  .chat-attach-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .chat-composer-right .model-picker-btn,
+  .chat-composer-right #sendChat,
+  .chat-composer-right #abortChat {
+    min-height: 36px;
+  }
+
+  .chat-composer-right #sendChat,
+  .chat-composer-right #abortChat {
+    padding: 7px 12px;
+  }
+
   #image .image-input-source,
   #image .image-parameters-box {
     padding: 10px 12px;
@@ -487,6 +533,555 @@
   .gallery {
     grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
     gap: 10px;
+  }
+}
+
+/* Short landscape viewports (phones rotated, compact windows): reclaim vertical
+   chrome and keep every view usable without a long vertical scroll. */
+@media (orientation: landscape) and (max-height: 600px) and (max-width: 1024px) {
+  #mobileIdeTabs {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 6px;
+    border-radius: var(--radius-md);
+    background: var(--surface-recessed);
+    border: 1px solid var(--glass-border);
+    flex-shrink: 0;
+  }
+
+  #mobileIdeTabs .picker-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 34px;
+    font-size: 0.78rem;
+    white-space: normal;
+    line-height: 1.2;
+  }
+
+  #coding .ide {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
+    gap: 8px;
+  }
+
+  #coding .files.card,
+  #coding .editorWrap.card,
+  #coding .assistant.card {
+    grid-column: 1;
+    min-height: 0;
+    max-height: none;
+    height: 100%;
+  }
+
+  #coding[data-mobile-ide-pane='files'] .editorWrap.card,
+  #coding[data-mobile-ide-pane='files'] .assistant.card,
+  #coding[data-mobile-ide-pane='editor'] .files.card,
+  #coding[data-mobile-ide-pane='editor'] .assistant.card,
+  #coding[data-mobile-ide-pane='agent'] .files.card,
+  #coding[data-mobile-ide-pane='agent'] .editorWrap.card {
+    display: none;
+  }
+
+  #editor,
+  .editorWrap #editor {
+    height: auto;
+  }
+
+  .editor-header {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+
+  .editor-header .ghost.small {
+    padding: 4px 8px;
+    font-size: 0.72rem;
+  }
+
+  .editor-tabs-bar {
+    min-height: 30px;
+  }
+
+  .editor-tab {
+    height: 30px;
+  }
+
+  .editor-toolbar {
+    min-height: 30px;
+    padding: 2px 6px;
+  }
+
+  .agent-activity-log {
+    min-height: 56px;
+  }
+
+  /* Chat side panel stays a right drawer even on narrow landscape widths. */
+  #chat .card.side {
+    top: var(--safe-area-inset-top, 0px);
+    right: 0;
+    bottom: 0;
+    left: auto;
+    width: min(360px, 60vw);
+    max-height: none;
+    border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+    transform: translateX(104%);
+    padding-bottom: calc(12px + var(--safe-area-inset-bottom, 0px));
+  }
+
+  #chat .card.side.is-open {
+    transform: translateX(0);
+  }
+
+  /* Dialogs fit the short viewport instead of overflowing it. */
+  .folder-picker-modal {
+    padding: 8px;
+  }
+
+  .folder-picker-dialog {
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: 12px 14px;
+  }
+
+  .folder-picker-body {
+    min-height: 80px;
+    max-height: 220px;
+  }
+
+  .folder-picker-help {
+    display: none;
+  }
+
+  .folder-picker-dialog--wide.diff-dialog {
+    height: calc(100vh - 16px);
+    height: calc(100dvh - 16px);
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .media-lightbox-stage {
+    min-height: 80px;
+    padding: 4px;
+  }
+
+  .media-lightbox-stage img,
+  .media-lightbox-stage video {
+    max-height: 56vh;
+  }
+}
+
+/* Narrow landscape studio: keep the single-pane tabbed studio but fill the height. */
+@media (orientation: landscape) and (max-height: 600px) and (max-width: 640px) {
+  #image.view {
+    overflow: hidden;
+  }
+
+  #image .panel.two {
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+  }
+
+  #image .studio-controls-card,
+  #image .studio-results-card {
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    padding: 12px;
+  }
+
+  #image .studio-controls-card {
+    overflow-y: auto;
+  }
+
+  #image .studio-results-card {
+    overflow: hidden;
+  }
+
+  #imagePrompt {
+    min-height: 72px;
+  }
+
+  .media-header-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+
+  .media-mode-tabs {
+    width: auto;
+  }
+
+  .media-mode-tabs .picker-tab {
+    min-height: 32px;
+    white-space: nowrap;
+  }
+}
+
+/* Landscape tablets / wide phones: studio controls and results side by side,
+   each scrolling internally instead of stacking into one long column. */
+@media (orientation: landscape) and (min-width: 641px) and (max-width: 1200px) {
+  #image.view {
+    overflow: hidden;
+  }
+
+  #studioMobilePaneTabs {
+    display: none;
+  }
+
+  #image .panel.two {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+    gap: 8px;
+  }
+
+  #image .studio-controls-card {
+    overflow-y: auto;
+    height: 100%;
+    min-height: 0;
+    padding: 12px;
+  }
+
+  #image .studio-results-card {
+    overflow: hidden;
+    height: 100%;
+    min-height: 0;
+    padding: 12px;
+  }
+
+  #image[data-mobile-studio-pane='controls'] #studioResultsCard,
+  #image[data-mobile-studio-pane='results'] #studioControlsCard {
+    display: flex;
+  }
+
+  #imagePrompt {
+    min-height: 80px;
+  }
+}
+
+/* Compact chrome for short landscape viewports: smaller topbar/nav and chat
+   density so the message log and composer keep most of the height. */
+@media (orientation: landscape) and (max-height: 520px) and (max-width: 1200px) {
+  :root {
+    --topbar-height: 44px;
+    --bottom-nav-height: 48px;
+  }
+
+  .topbar {
+    gap: 8px;
+    padding-left: calc(10px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(10px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar h2,
+  .topbar strong {
+    font-size: 0.86rem;
+  }
+
+  .topbar-theme-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .provider-switcher {
+    height: 30px;
+    padding: 0 6px;
+  }
+
+  .provider-select {
+    max-width: 92px;
+    font-size: 0.78rem;
+  }
+
+  .status {
+    padding: 2px 8px;
+    font-size: 0.68rem;
+  }
+
+  .sidebar {
+    padding: 3px calc(8px + var(--safe-area-inset-right, 0px)) calc(3px + var(--safe-area-inset-bottom, 0px))
+      calc(8px + var(--safe-area-inset-left, 0px));
+    gap: 2px;
+  }
+
+  .sidebar-nav {
+    gap: 2px;
+  }
+
+  .nav {
+    height: 40px;
+    min-height: 40px;
+    padding: 2px 4px;
+    flex-direction: row;
+    gap: 5px;
+  }
+
+  .nav svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .nav-label-short {
+    font-size: 0.68rem;
+  }
+
+  .view {
+    padding: 6px;
+    padding-left: calc(6px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(6px + var(--safe-area-inset-right, 0px));
+  }
+
+  #chat.view,
+  #coding.view {
+    padding: 6px;
+    padding-left: calc(6px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(6px + var(--safe-area-inset-right, 0px));
+  }
+
+  #chat .card.grow {
+    padding: 8px 10px;
+  }
+
+  #chat .card-header {
+    padding-bottom: 5px;
+    margin-bottom: 5px;
+  }
+
+  #chat .card-header h2 {
+    display: none;
+  }
+
+  .chat-quick-pill,
+  .chat-header-actions .ghost.small {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 0.72rem;
+  }
+
+  .chat-log-wrap {
+    margin-bottom: 6px;
+  }
+
+  .log {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .msg {
+    padding: 8px 10px;
+    max-width: 92%;
+  }
+
+  .msg p {
+    font-size: 0.84rem;
+  }
+
+  .msg pre {
+    margin-top: 6px;
+    padding: 8px 10px;
+  }
+
+  .msg-actions {
+    margin-top: 5px;
+    padding-top: 4px;
+  }
+
+  .chat-empty-state {
+    inset: 6px;
+    padding: 6px;
+  }
+
+  .chat-empty-icon {
+    display: none;
+  }
+
+  .chat-empty-state h3 {
+    margin-bottom: 2px;
+    font-size: 0.86rem;
+  }
+
+  .chat-empty-state p {
+    margin-bottom: 0;
+    font-size: 0.72rem;
+  }
+
+  .chat-starter-chips {
+    display: none;
+  }
+
+  .chat-composer {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .chat-input-wrap textarea {
+    padding: 2px 4px;
+    line-height: 1.35;
+  }
+
+  .chat-composer-bar {
+    gap: 6px;
+    padding-top: 4px;
+  }
+
+  .chat-composer-right {
+    width: auto;
+    flex: 1 1 auto;
+  }
+
+  .chat-attach-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .chat-composer-right .model-picker-btn {
+    flex: 1;
+    min-height: 34px;
+  }
+
+  .chat-composer-right #sendChat,
+  .chat-composer-right #abortChat {
+    min-height: 34px;
+    padding: 6px 12px;
+  }
+
+  .api-key-banner {
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    font-size: 0.74rem;
+  }
+
+  .agent-panel {
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .agent-header {
+    padding-bottom: 6px;
+  }
+
+  .agent-model-tip {
+    display: none;
+  }
+
+  .agent-activity-log {
+    min-height: 48px;
+  }
+
+  .agent-chat-input-box {
+    padding-top: 6px;
+  }
+
+  .agent-instruction-textarea {
+    padding: 6px 8px;
+  }
+
+  .agent-action-buttons {
+    margin-top: 6px;
+  }
+
+  .agent-btn {
+    height: 30px;
+  }
+}
+
+/* Very narrow phones (<=360px): tighten chrome and let controls fit. */
+@media (max-width: 360px) {
+  .topbar {
+    gap: 6px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
+  }
+
+  .topbar h2,
+  .topbar strong {
+    font-size: 0.82rem;
+  }
+
+  .provider-switcher {
+    padding: 0 5px;
+  }
+
+  .provider-select {
+    max-width: 74px;
+    font-size: 0.76rem;
+  }
+
+  .nav-label-short {
+    font-size: 0.6rem;
+  }
+
+  .view {
+    padding: 8px;
+    padding-left: calc(8px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(8px + var(--safe-area-inset-right, 0px));
+  }
+
+  #chat.view,
+  #coding.view {
+    padding: 6px;
+    padding-left: calc(6px + var(--safe-area-inset-left, 0px));
+    padding-right: calc(6px + var(--safe-area-inset-right, 0px));
+  }
+
+  .chat-empty-icon {
+    display: none;
+  }
+
+  .chat-empty-state p {
+    margin-bottom: 0;
+  }
+
+  .chat-starter-chips {
+    display: none;
+  }
+
+  .msg {
+    max-width: 97%;
+    padding: 9px 10px;
+  }
+
+  .gallery {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 8px;
+  }
+
+  .image-result-grid {
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  }
+
+  .settings-section-box,
+  .env-defaults-box,
+  .settings-danger-zone {
+    padding: 12px;
+  }
+
+  .api-key-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Keep the chat welcome content reachable when the log area is shorter than
+   the empty state (short phones, split-screen, landscape). */
+@media (max-width: 768px), (orientation: landscape) and (max-height: 600px) and (max-width: 1024px) {
+  .chat-empty-state {
+    justify-content: flex-start;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  @supports (justify-content: safe center) {
+    .chat-empty-state {
+      justify-content: safe center;
+    }
   }
 }
 

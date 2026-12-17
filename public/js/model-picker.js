@@ -740,7 +740,8 @@ function openModelPicker(btn, type) {
   dropdown.style.display = 'flex';
 
   const viewportW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
-  const isMobileSheet = viewportW <= 640;
+  const viewportH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
+  const isMobileSheet = viewportW <= 640 || (viewportW <= 1024 && viewportH <= 500);
   const backdrop = document.getElementById('modelPickerBackdrop');
   if (backdrop?.classList) {
     backdrop.classList.toggle('u-hidden', !isMobileSheet);
@@ -755,7 +756,6 @@ function openModelPicker(btn, type) {
     const rect = btn.getBoundingClientRect();
     const dropH = dropdown.offsetHeight || 480;
     const dropW = Math.min(Math.max(rect.width, 360), Math.max(260, viewportW - 16));
-    const viewportH = window.innerHeight;
     const spaceBelow = viewportH - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
 

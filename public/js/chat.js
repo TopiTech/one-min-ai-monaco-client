@@ -383,9 +383,11 @@ export function createChatManager(dom, state) {
 
     const adjustHeight = () => {
       textarea.style.height = 'auto';
-      const isCompact = typeof window !== 'undefined' && window.innerWidth <= 768;
-      const minHeight = isCompact ? 48 : 90;
-      const maxHeight = isCompact ? 150 : 240;
+      const viewportH = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
+      const isShort = viewportH > 0 && viewportH <= 520;
+      const isCompact = isShort || (typeof window !== 'undefined' && window.innerWidth <= 768);
+      const minHeight = isShort ? 36 : isCompact ? 48 : 90;
+      const maxHeight = isShort ? 96 : isCompact ? 150 : 240;
       const scrollHeight = textarea.scrollHeight;
       const newHeight = Math.min(Math.max(scrollHeight, minHeight), maxHeight);
       textarea.style.height = `${newHeight}px`;

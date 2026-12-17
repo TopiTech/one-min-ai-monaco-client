@@ -1053,7 +1053,11 @@ export function createImageManager(dom, options = {}) {
       badge.classList?.toggle('u-hidden', count === 0);
     }
     if (switchToResultsOnMobile && typeof window !== 'undefined' && window.innerWidth <= 768) {
-      setStudioMobilePane('results');
+      const viewportH = window.innerHeight || 0;
+      const isShortLandscape = viewportH > 0 && viewportH <= 600 && window.innerWidth > viewportH;
+      if (!isShortLandscape) {
+        setStudioMobilePane('results');
+      }
     }
   }
 
