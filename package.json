@@ -43,7 +43,7 @@
     "tar": "^8.1.7"
   },
   "devDependencies": {
-    "@capacitor/android": "^9.1.1",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
     "@eslint/css": "^2.0.1",
