@@ -1,4 +1,4 @@
-import { buildXmlRepairPrompt, readIntInRange, stripSearchArtifacts } from './utils.js';
+import { buildXmlRepairPrompt, disposeRawResponse, readIntInRange, stripSearchArtifacts } from './utils.js';
 import { getActiveProvider } from './settings.js';
 
 // Cache for workspace file lists to avoid redundant API calls during agent loops.
@@ -421,6 +421,7 @@ async function processCommandStream(res, stepId, t, signal) {
 
   const reader = res?.body?.getReader?.();
   if (!reader) {
+    await disposeRawResponse(res);
     return null;
   }
   const decoder = new TextDecoder('utf-8');
@@ -709,6 +710,8 @@ export function createAgentRuntime({
     } else if (currentRes.status !== 404) {
       const errorData = await currentRes.json().catch(() => ({}));
       throw new Error(errorData?.error || errorData?.message || `HTTP ${currentRes.status}`);
+    } else {
+      await disposeRawResponse(currentRes);
     }
 
     const approved = await showDiffDialogEvent(displayPath, oldContent, content, signal);
@@ -736,6 +739,7 @@ export function createAgentRuntime({
       const latestContent = typeof recheckData?.content === 'string' ? recheckData.content : '';
       changedDuringReview = !existed || latestContent !== oldContent;
     } else if (recheckRes.status === 404) {
+      await disposeRawResponse(recheckRes);
       changedDuringReview = existed;
     } else {
       const errorData = await recheckRes.json().catch(() => ({}));

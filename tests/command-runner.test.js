@@ -350,5 +350,25 @@ describe('command-runner', () => {
         await fs.rm(tmpScript, { force: true });
       }
     });
+
+    test('blocks sensitive file paths attached to short or long option flags while allowing safe pattern flags', () => {
+      expect(checkCommandSafety('grep -f.onemin-ai/data/bff_session.token a').safe).toBe(false);
+      expect(checkCommandSafety('grep --file=.onemin-ai/data/api_keys.json a').safe).toBe(false);
+      expect(checkCommandSafety('grep --exclude-from=.onemin-ai/data/bff_session.token foo a').safe).toBe(
+        false,
+      );
+      expect(checkCommandSafety('grep -rf.env a').safe).toBe(false);
+      expect(checkCommandSafety('grep -f.env=a').safe).toBe(false);
+      expect(checkCommandSafety('git grep -f.onemin-ai/data/bff_session.token foo').safe).toBe(false);
+      expect(checkCommandSafety('git --git-dir=.onemin-ai status').safe).toBe(false);
+      expect(checkCommandSafety('git --work-tree=.ssh status').safe).toBe(false);
+      expect(checkCommandSafety('git -C.onemin-ai status').safe).toBe(false);
+      expect(checkCommandSafety('git diff --src-prefix=.onemin-ai/data/bff_session.token').safe).toBe(false);
+
+      expect(checkCommandSafety('git log --grep=.env -n 5').safe).toBe(true);
+      expect(checkCommandSafety('npm test -- --testNamePattern=.env').safe).toBe(true);
+      expect(checkCommandSafety('git status -u').safe).toBe(true);
+      expect(checkCommandSafety('grep -rn "foo" public/').safe).toBe(true);
+    });
   });
 });

@@ -234,6 +234,103 @@ function resolveOneMinModel(feature, requestedModel, fallbackModel) {
   return supported[0];
 }
 
+const TEXT_OUTPUT_IMAGE_FEATURES = new Set(['IMAGE_TO_PROMPT', 'IMAGE_ANALYSIS']);
+
+function hasNonEmptyMediaEntry(value) {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.some((item) => hasNonEmptyMediaEntry(item));
+  if (value && typeof value === 'object') {
+    return (
+      hasNonEmptyMediaEntry(value.temporaryUrl) ||
+      hasNonEmptyMediaEntry(value.url) ||
+      hasNonEmptyMediaEntry(value.url_file) ||
+      hasNonEmptyMediaEntry(value.images) ||
+      hasNonEmptyMediaEntry(value.resultObject)
+    );
+  }
+  return false;
+}
+
+function assertValidOneMinFeatureResponse(dataRes, feature) {
+  if (!dataRes || typeof dataRes !== 'object' || Array.isArray(dataRes)) {
+    throw new HttpError(
+      502,
+      `1min.ai ${feature.toLowerCase()} returned a malformed response`,
+      'UPSTREAM_INVALID_RESPONSE',
+      dataRes,
+    );
+  }
+  if ('aiRecord' in dataRes && dataRes.aiRecord === null) {
+    throw new HttpError(
+      502,
+      `1min.ai ${feature.toLowerCase()} returned null aiRecord`,
+      'UPSTREAM_INVALID_RESPONSE',
+      dataRes,
+    );
+  }
+
+  const aiRecord = dataRes.aiRecord;
+  const isTextFeature = TEXT_OUTPUT_IMAGE_FEATURES.has(feature);
+
+  if (isTextFeature) {
+    const textResult =
+      aiRecord?.aiRecordDetail?.resultObject ??
+      aiRecord?.output ??
+      aiRecord?.resultObject ??
+      dataRes.result ??
+      dataRes.text;
+    if (typeof textResult === 'string' && textResult.trim().length > 0) return;
+    if (
+      Array.isArray(textResult) &&
+      textResult.some((item) => typeof item === 'string' && item.trim().length > 0)
+    ) {
+      return;
+    }
+    if (aiRecord && typeof aiRecord === 'object' && !('aiRecordDetail' in aiRecord)) {
+      return;
+    }
+    throw new HttpError(
+      502,
+      `1min.ai ${feature.toLowerCase()} completed without text output`,
+      'UPSTREAM_INVALID_RESPONSE',
+      dataRes,
+    );
+  }
+
+  const hasAssetUrl =
+    hasNonEmptyMediaEntry(dataRes.temporaryUrl) ||
+    hasNonEmptyMediaEntry(dataRes.url) ||
+    hasNonEmptyMediaEntry(dataRes.urls) ||
+    hasNonEmptyMediaEntry(dataRes.images) ||
+    hasNonEmptyMediaEntry(dataRes.data) ||
+    hasNonEmptyMediaEntry(dataRes.result) ||
+    hasNonEmptyMediaEntry(aiRecord?.temporaryUrl) ||
+    hasNonEmptyMediaEntry(aiRecord?.aiRecordDetail?.resultObject) ||
+    hasNonEmptyMediaEntry(aiRecord?.output) ||
+    hasNonEmptyMediaEntry(aiRecord?.resultObject);
+
+  if (hasAssetUrl) return;
+
+  // Allow minimal stub aiRecord objects without aiRecordDetail only when they are not
+  // accompanied by explicitly empty result collections (e.g. `{ images: [] }`).
+  const hasExplicitEmptyCollection =
+    (aiRecord && typeof aiRecord === 'object' && 'aiRecordDetail' in aiRecord) ||
+    Array.isArray(dataRes.images) ||
+    Array.isArray(dataRes.data) ||
+    Array.isArray(dataRes.urls);
+
+  if (aiRecord && typeof aiRecord === 'object' && !hasExplicitEmptyCollection) {
+    return;
+  }
+
+  throw new HttpError(
+    502,
+    `1min.ai ${feature.toLowerCase()} completed without an asset URL`,
+    'UPSTREAM_INVALID_RESPONSE',
+    dataRes,
+  );
+}
+
 async function callOneMinFeature({ feature, model, promptObject, useAsync, signal }) {
   const payload = {
     type: feature,
@@ -275,6 +372,7 @@ async function callOneMinFeature({ feature, model, promptObject, useAsync, signa
       model,
     };
   }
+  assertValidOneMinFeatureResponse(dataRes, feature);
   return dataRes;
 }
 

@@ -1322,3 +1322,45 @@ export function extractText(record) {
     ''
   );
 }
+
+export const RAW_RESPONSE_DISPOSE_SYMBOL = Symbol.for('onemin.rawResponseDispose');
+const _rawResponseCleanups = new WeakMap();
+
+/**
+ * Associates a cleanup callback with a `raw: true` Response so callers can
+ * release its timeout timer and AbortSignal listener even if the object is non-extensible.
+ *
+ * @param {Response | null | undefined} res
+ * @param {() => void} cleanup
+ */
+export function registerRawResponseCleanup(res, cleanup) {
+  if (!res || typeof res !== 'object' || typeof cleanup !== 'function') return;
+  _rawResponseCleanups.set(res, cleanup);
+  if (Object.isExtensible(res)) {
+    Object.defineProperty(res, RAW_RESPONSE_DISPOSE_SYMBOL, {
+      value: cleanup,
+      configurable: true,
+    });
+  }
+}
+
+/**
+ * Releases any timeout timer, AbortSignal listener, and unconsumed body stream
+ * retained for a `raw: true` Response when the caller skips reading its body.
+ *
+ * @param {Response | null | undefined} res
+ */
+export async function disposeRawResponse(res) {
+  if (!res || typeof res !== 'object') return;
+  const cleanup = _rawResponseCleanups.get(res) || res[RAW_RESPONSE_DISPOSE_SYMBOL];
+  if (typeof cleanup === 'function') {
+    cleanup();
+  }
+  if (res.body && typeof res.body.cancel === 'function' && !res.body.locked && !res.bodyUsed) {
+    try {
+      await res.body.cancel();
+    } catch {
+      // ignore cancellation failures on already closed or locked streams
+    }
+  }
+}

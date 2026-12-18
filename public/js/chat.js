@@ -4,7 +4,7 @@
  */
 
 import { api, assetUrl } from './api.js';
-import { readIntInRange, renderMarkdownSafely } from './utils.js';
+import { disposeRawResponse, readIntInRange, renderMarkdownSafely } from './utils.js';
 import { t } from './i18n.js';
 import { findTextCandidate } from './one-min-response.js';
 import { toast } from './toast.js';
@@ -894,6 +894,7 @@ export function createChatManager(dom, state) {
           }
 
           if (!response.body) {
+            await disposeRawResponse(response);
             throw new Error(t('chat_stream_empty_body', 'Stream response body is empty'));
           }
           reader = response.body.getReader();

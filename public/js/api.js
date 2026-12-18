@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
+import { disposeRawResponse, registerRawResponseCleanup } from './utils.js';
 
-const statusEl = document.getElementById('status');
+const statusEl = typeof document !== 'undefined' ? (document.getElementById?.('status') ?? null) : null;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 // Keep data-i18n in sync with the displayed status text so a language switch
@@ -118,9 +119,17 @@ function createRequestSignal({ timeout, callerSignal }) {
     callerSignal.addEventListener('abort', abortFromCaller, { once: true });
   }
 
+  const cleanupCallerListener = () => {
+    if (canListenToCaller) {
+      callerSignal.removeEventListener('abort', abortFromCaller);
+    }
+  };
+
   if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
     timeoutId = setTimeout(() => {
+      timeoutId = null;
       didTimeout = true;
+      cleanupCallerListener();
       if (!controller.signal.aborted) {
         controller.abort(createTimeoutError(timeoutMs));
       }
@@ -141,7 +150,7 @@ function createRequestSignal({ timeout, callerSignal }) {
       const cleanupListener = () => {
         if (cleaned) return;
         cleaned = true;
-        callerSignal?.removeEventListener?.('abort', abortFromCaller);
+        cleanupCallerListener();
         // The streaming timeout must stay armed while the body is being read
         // (headers arriving is not the same as the response completing), and is
         // released here, exactly once, when the body settles.
@@ -150,13 +159,22 @@ function createRequestSignal({ timeout, callerSignal }) {
           timeoutId = null;
         }
       };
+      registerRawResponseCleanup(res, cleanupListener);
       for (const methodName of ['json', 'text', 'arrayBuffer', 'blob']) {
         if (typeof res[methodName] === 'function') {
           const origMethod = res[methodName].bind(res);
           res[methodName] = (...args) => Promise.resolve(origMethod(...args)).finally(cleanupListener);
         }
       }
-      if (!res.body || typeof res.body.getReader !== 'function') return;
+      if (!res.body) return;
+      if (typeof res.body.cancel === 'function') {
+        const origBodyCancel = res.body.cancel.bind(res.body);
+        res.body.cancel = (...cancelArgs) => {
+          cleanupListener();
+          return origBodyCancel(...cancelArgs);
+        };
+      }
+      if (typeof res.body.getReader !== 'function') return;
       const origGetReader = res.body.getReader.bind(res.body);
       res.body.getReader = (...readerArgs) => {
         const reader = origGetReader(...readerArgs);
@@ -187,7 +205,7 @@ function createRequestSignal({ timeout, callerSignal }) {
         timeoutId = null;
       }
       if (canListenToCaller && !keepCallerListener) {
-        callerSignal.removeEventListener('abort', abortFromCaller);
+        cleanupCallerListener();
       }
     },
   };
@@ -245,7 +263,7 @@ function assetUrl(path) {
   return `/api/assets/proxy?key=${encodeURIComponent(path)}`;
 }
 
-export { api, assetUrl, extractImages };
+export { api, assetUrl, disposeRawResponse, extractImages };
 
 function extractUrlFromImageItem(item) {
   if (typeof item === 'string') {

@@ -99,6 +99,22 @@ export function isOneMinCompatModel(model) {
   return runtimeCompatModels.has(model.trim());
 }
 
+export const REASONING_MIN_COMPLETION_TOKENS = 4096;
+
+/**
+ * Identifies reasoning models whose completion token limit is shared between
+ * internal reasoning tokens and visible output text.
+ *
+ * @param {string} model
+ */
+export function isReasoningModel(model) {
+  const normalized = String(model || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^[^/]+\//, '');
+  return /^(?:o[134](?:$|[-.])|gpt-[56](?:$|[-.])|deepseek-(?:reasoner|r\d|v4))/.test(normalized);
+}
+
 /**
  * 1min.ai /openai/v1/chat/completions rejects sampling controls (temperature, top_p)
  * for OpenAI reasoning models (o3/gpt-5/gpt-6), DeepSeek, and Z.AI GLM models.
@@ -197,7 +213,10 @@ export function buildOneMinOpenAiChatPayload({
   }
 
   const maxAllowed = selectedModel.toLowerCase().startsWith('gpt-4o') ? 16384 : 32768;
-  const maxCompletionTokens = Math.floor(Math.min(Math.max(Number(maxTokens) || 4096, 1), maxAllowed));
+  const parsedMaxTokens = typeof maxTokens === 'boolean' ? NaN : Number(maxTokens);
+  const requested = Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? parsedMaxTokens : 4096;
+  const floorTokens = isReasoningModel(selectedModel) ? REASONING_MIN_COMPLETION_TOKENS : 1;
+  const maxCompletionTokens = Math.floor(Math.min(Math.max(requested, floorTokens), maxAllowed));
 
   const payload = {
     model: selectedModel,

@@ -293,6 +293,30 @@ describe('round-4 frontend regressions', () => {
     expect(state.attachments[0].assetKey).toBe('files/spec.pdf');
   });
 
+  test('an empty stream response body disposes the raw timeout timer instead of leaking a 305s timer', async () => {
+    const { createChatManager, createChatState } = await loadChat();
+    const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+    try {
+      global.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map(),
+        body: null,
+        text: async () => '',
+      }));
+
+      const dom = chatDom();
+      const chat = createChatManager(dom, { chat: createChatState() });
+      dom.chatPrompt.value = 'hello';
+      await chat.sendChat(() => {});
+
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      expect(lastAiText(dom)).toContain('Stream response body is empty');
+    } finally {
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
   test('multi-line data frames are joined and parsed as one event', async () => {
     const { createChatManager, createChatState } = await loadChat();
     global.fetch = jest.fn(

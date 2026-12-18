@@ -5,6 +5,7 @@
  * without importing the provider (which would be a circular import).
  */
 import { serverConfig } from '../../config/server.js';
+import { isReasoningModel, REASONING_MIN_COMPLETION_TOKENS } from '../one-min/openai-compat.js';
 
 /** @type {Map<string, { minMaxTokens?: number, defaultMaxTokens?: number }>} */
 const modelTokenLimits = new Map();
@@ -58,6 +59,9 @@ export function resolveOneForAllMaxTokens({ task = 'chat', requestedMaxTokens, m
   // `default_max_tokens` is only the provider's own default when no value is
   // sent; the app deliberately keeps its smaller cost-capped defaults, so it is
   // not treated as an upper bound here.
-  const minTokens = limits?.minMaxTokens ?? 1;
+  const minTokens = Math.max(
+    limits?.minMaxTokens ?? 1,
+    isReasoningModel(model) ? REASONING_MIN_COMPLETION_TOKENS : 1,
+  );
   return Math.max(base, minTokens);
 }

@@ -4,6 +4,8 @@ import { isPendingStatusResponse } from '../utils/http-client.js';
 import { buildOneMinVideoPayload } from '../providers/one-min/video.js';
 import {
   buildOneMinOpenAiChatPayload,
+  isReasoningModel,
+  REASONING_MIN_COMPLETION_TOKENS,
   shouldUseOneMinOpenAiCompat,
   supportsSamplingControls,
 } from '../providers/one-min/openai-compat.js';
@@ -392,5 +394,58 @@ describe('1min.ai provider helpers and latest spec compliance', () => {
       params: { prompt: 'watercolor mountain' },
     });
     expect(qwenPlus).toMatchObject({ width: 1024, height: 1024 });
+  });
+
+  test('isReasoningModel and buildOneMinOpenAiChatPayload protect reasoning models from tiny max_completion_tokens', () => {
+    expect(isReasoningModel('o3')).toBe(true);
+    expect(isReasoningModel('o3-mini')).toBe(true);
+    expect(isReasoningModel('gpt-5')).toBe(true);
+    expect(isReasoningModel('gpt-5.4-mini')).toBe(true);
+    expect(isReasoningModel('gpt-6-astra')).toBe(true);
+    expect(isReasoningModel('openai/gpt-5-mini')).toBe(true);
+    expect(isReasoningModel('deepseek-reasoner')).toBe(true);
+    expect(isReasoningModel('gpt-4o-mini')).toBe(false);
+    expect(isReasoningModel('gpt-4.1')).toBe(false);
+    expect(isReasoningModel('deepseek-chat')).toBe(false);
+
+    expect(
+      buildOneMinOpenAiChatPayload({
+        model: 'o3-mini',
+        prompt: 'complete function',
+        maxTokens: 256,
+      }).max_completion_tokens,
+    ).toBe(REASONING_MIN_COMPLETION_TOKENS);
+
+    expect(
+      buildOneMinOpenAiChatPayload({
+        model: 'gpt-5',
+        prompt: 'inline refactor',
+        maxTokens: 1024,
+      }).max_completion_tokens,
+    ).toBe(REASONING_MIN_COMPLETION_TOKENS);
+
+    expect(
+      buildOneMinOpenAiChatPayload({
+        model: 'o3',
+        prompt: 'large output',
+        maxTokens: 8192,
+      }).max_completion_tokens,
+    ).toBe(8192);
+
+    expect(
+      buildOneMinOpenAiChatPayload({
+        model: 'gpt-4o-mini',
+        prompt: 'complete function',
+        maxTokens: 256,
+      }).max_completion_tokens,
+    ).toBe(256);
+
+    expect(
+      buildOneMinOpenAiChatPayload({
+        model: 'gpt-4o-mini',
+        prompt: 'bad boolean',
+        maxTokens: /** @type {any} */ (true),
+      }).max_completion_tokens,
+    ).toBe(4096);
   });
 });

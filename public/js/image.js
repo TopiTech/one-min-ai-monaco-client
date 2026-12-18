@@ -1417,12 +1417,12 @@ export function createImageManager(dom, options = {}) {
 
   function renderTextResultCard(data, feature) {
     const gallery = dom.imageGallery;
-    if (!gallery) return;
     const text = findTextCandidate(data?.aiRecord || data) || findTextCandidate(data) || '';
     if (!text) {
-      renderJsonFallback(gallery, data);
-      return;
+      if (gallery) renderJsonFallback(gallery, data);
+      return false;
     }
+    if (!gallery) return true;
 
     const card = document.createElement('div');
     card.className = 'imageCard textResultCard';
@@ -1462,17 +1462,18 @@ export function createImageManager(dom, options = {}) {
     pruneImageGallery();
     triggerHaptic('confirm');
     syncStudioResultsIndicators({ switchToResultsOnMobile: true });
+    return true;
   }
 
   function renderVideos(data) {
     const urls = extractImages(data);
     const gallery = dom.imageGallery;
-    if (!gallery) return;
 
     if (!urls.length) {
-      renderJsonFallback(gallery, data);
-      return;
+      if (gallery) renderJsonFallback(gallery, data);
+      return false;
     }
+    if (!gallery) return true;
 
     for (const rawUrl of urls) {
       const proxied = assetUrl(rawUrl);
@@ -1516,6 +1517,7 @@ export function createImageManager(dom, options = {}) {
     pruneImageGallery();
     triggerHaptic('confirm');
     syncStudioResultsIndicators({ switchToResultsOnMobile: true });
+    return true;
   }
 
   /**
@@ -1580,12 +1582,12 @@ export function createImageManager(dom, options = {}) {
   function renderImages(data, sourceImageUrl = null) {
     const images = extractImages(data);
     const gallery = dom.imageGallery;
-    if (!gallery) return;
 
     if (!images.length) {
-      renderJsonFallback(gallery, data);
-      return;
+      if (gallery) renderJsonFallback(gallery, data);
+      return false;
     }
+    if (!gallery) return true;
 
     // Compare the authored (relative/proxied) URLs. The .src/.href DOM
     // properties resolve to absolute URLs, while assetUrl() returns a
@@ -1783,6 +1785,7 @@ export function createImageManager(dom, options = {}) {
     } else {
       syncStudioResultsIndicators();
     }
+    return true;
   }
 
   async function pollJobUntilComplete({ provider, kind, jobId, signal }) {
@@ -1989,9 +1992,12 @@ export function createImageManager(dom, options = {}) {
         });
       }
 
-      toast.success(t('video_generated_toast'));
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
-      renderVideos(data);
+      if (renderVideos(data)) {
+        toast.success(t('video_generated_toast'));
+      } else {
+        toast.warning(t('video_no_result'));
+      }
     } catch (e) {
       if (!e?.cancelled && !generationController?.signal?.aborted) {
         toast.error(t('video_process_failed', { error: e.message }));
@@ -2037,13 +2043,47 @@ export function createImageManager(dom, options = {}) {
       const provider = getActiveProvider();
       const feature = currentFeature();
       const isFeatureMode = isGenericFeatureMode();
+      const modelParams = collectModelParams();
+      const referenceImages = currentReferenceImages();
 
-      if (!prompt && !isFeatureMode) {
+      let effectiveFeaturePrompt = prompt;
+      let effectiveFeatureImageUrl = imageUrl;
+
+      if (isFeatureMode) {
+        const capMatchesFeature =
+          Boolean(_capabilities) &&
+          (!_capabilities.provider || _capabilities.provider === provider) &&
+          (!_capabilities.feature || _capabilities.feature === feature) &&
+          (!model || !_capabilities.model || _capabilities.model === model) &&
+          Array.isArray(_capabilities.params);
+        if (capMatchesFeature) {
+          const capKeys = new Set(_capabilities.params.map((p) => p.key));
+          if (!capKeys.has('prompt')) effectiveFeaturePrompt = '';
+          if (!capKeys.has('imageUrl') && !capKeys.has('image_url') && !capKeys.has('image')) {
+            effectiveFeatureImageUrl = '';
+          }
+        }
+        const featureInputKeys = new Set(
+          (capMatchesFeature ? _capabilities.params : [])
+            .filter((p) => ['image', 'video', 'audio', 'text', 'array'].includes(p.type))
+            .map((p) => p.key),
+        );
+        const hasDynamicFeatureInput = Object.entries(modelParams).some(([key, value]) => {
+          if (capMatchesFeature && !featureInputKeys.has(key)) return false;
+          if (Array.isArray(value)) return value.length > 0;
+          return typeof value === 'string' && value.trim().length > 0;
+        });
+        if (
+          !effectiveFeaturePrompt &&
+          !effectiveFeatureImageUrl &&
+          referenceImages.length === 0 &&
+          !hasDynamicFeatureInput
+        ) {
+          toast.warning(t('img_enter_prompt_or_image', 'プロンプトまたは画像を指定してください'));
+          return;
+        }
+      } else if (!prompt) {
         toast.warning(t('img_enter_prompt'));
-        return;
-      }
-      if (!prompt && !imageUrl) {
-        toast.warning(t('img_enter_prompt_or_image', 'プロンプトまたは画像を指定してください'));
         return;
       }
 
@@ -2053,8 +2093,6 @@ export function createImageManager(dom, options = {}) {
         return;
       }
 
-      const modelParams = collectModelParams();
-      const referenceImages = currentReferenceImages();
       let data;
       if (isFeatureMode) {
         data = await api('/api/images/feature', {
@@ -2065,8 +2103,8 @@ export function createImageManager(dom, options = {}) {
             provider,
             feature,
             model,
-            prompt: prompt || undefined,
-            imageUrl: imageUrl || undefined,
+            prompt: effectiveFeaturePrompt || undefined,
+            imageUrl: effectiveFeatureImageUrl || undefined,
             referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
             params: modelParams,
           }),
@@ -2159,18 +2197,20 @@ export function createImageManager(dom, options = {}) {
         });
       }
 
-      toast.success(
-        isFeatureMode
-          ? t('img_feature_done', '画像処理が完了しました')
-          : isEditMode
-            ? t('img_edited')
-            : t('img_generated_toast'),
-      );
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
-      if (TEXT_OUTPUT_FEATURES.has(feature)) {
-        renderTextResultCard(data, feature);
+      const rendered = TEXT_OUTPUT_FEATURES.has(feature)
+        ? renderTextResultCard(data, feature)
+        : renderImages(data, isEditMode ? imageUrl : null);
+      if (rendered) {
+        toast.success(
+          isFeatureMode
+            ? t('img_feature_done', '画像処理が完了しました')
+            : isEditMode
+              ? t('img_edited')
+              : t('img_generated_toast'),
+        );
       } else {
-        renderImages(data, isEditMode ? imageUrl : null);
+        toast.warning(t('img_no_result'));
       }
     } catch (e) {
       if (!e?.cancelled && !generationController?.signal?.aborted) {

@@ -888,9 +888,51 @@ export function checkCommandSafety(command) {
   // search are not mistaken for paths.
   const SENSITIVE_PATH_TOKEN =
     /(?:^|[/\\:])(?:\.env(?:[.\w-]*)?|\.ssh|\.aws|\.kube|\.onemin-ai)(?:[/\\]|$)|(?:^|[/\\:])(?:api_keys\.json|credentials\.json|secrets\.json|id_rsa(?:\.pub)?|\.npmrc)$|(?:^|[/\\])[^/\\]+\.(?:pem|key)$/i;
+  const NON_PATH_VALUE_FLAGS = new Map([
+    ['git', new Set(['--grep', '--grep-reflog', '--author', '--committer'])],
+    ['jest', new Set(['--testnamepattern'])],
+    ['npm', new Set(['--testnamepattern'])],
+  ]);
+  const exeBase = normalizeCommandName(tokens[0].split(/[/\\]/).pop() || '');
+
+  const extractSensitivePathCandidates = (token) => {
+    if (!token || token === '-' || token === '--') return [];
+    if (!token.startsWith('-')) return [token];
+
+    const candidates = [];
+    const pushCandidate = (value) => {
+      if (!value) return;
+      candidates.push(value);
+      const eqIdx = value.indexOf('=');
+      if (eqIdx > 0) {
+        const left = value.slice(0, eqIdx);
+        const right = value.slice(eqIdx + 1);
+        if (left) candidates.push(left);
+        if (right) candidates.push(right);
+      }
+    };
+
+    if (token.startsWith('--')) {
+      const eqIdx = token.indexOf('=');
+      if (eqIdx === -1) return [];
+      const flagHead = token.slice(0, eqIdx).toLowerCase();
+      if (NON_PATH_VALUE_FLAGS.get(exeBase)?.has(flagHead)) return [];
+      pushCandidate(token.slice(eqIdx + 1));
+      return candidates;
+    }
+
+    const afterFirst = token.slice(2);
+    pushCandidate(afterFirst.startsWith('=') ? afterFirst.slice(1) : afterFirst);
+    const afterBundled = token.replace(/^-[a-zA-Z]+/, '');
+    if (afterBundled && afterBundled !== afterFirst) {
+      pushCandidate(afterBundled.startsWith('=') ? afterBundled.slice(1) : afterBundled);
+    }
+    return candidates;
+  };
+
   for (const token of tokens.slice(1)) {
-    if (token.startsWith('-')) continue;
-    if (SENSITIVE_PATH_TOKEN.test(token)) {
+    const candidates = extractSensitivePathCandidates(token);
+    if (candidates.some((candidate) => SENSITIVE_PATH_TOKEN.test(candidate))) {
       return { safe: false, reason: 'Command references a sensitive file path' };
     }
   }

@@ -255,6 +255,31 @@ describe('AI Routes Integration Tests', () => {
         }),
       );
     });
+
+    test('should raise max_completion_tokens floor for reasoning models in OpenAI-compat autocomplete', async () => {
+      callOneMin.mockResolvedValue({
+        choices: [{ message: { content: 'return x * 2;' } }],
+      });
+
+      const response = await request(app)
+        .post('/api/code/autocomplete')
+        .send({
+          ...testPayloads.codeAutocomplete,
+          model: 'o3-mini',
+          useOpenAiCompat: true,
+        });
+
+      expect(response.status).toBe(200);
+      expect(response.body.suggestion).toBe('return x * 2;');
+      expect(callOneMin).toHaveBeenCalledWith(
+        '/openai/v1/chat/completions',
+        expect.objectContaining({
+          method: 'POST',
+        }),
+      );
+      const sentPayload = JSON.parse(callOneMin.mock.calls.at(-1)[1].body);
+      expect(sentPayload.max_completion_tokens).toBe(4096);
+    });
   });
 
   describe('POST /api/code/inline-chat', () => {

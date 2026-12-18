@@ -842,6 +842,169 @@ describe('Deep Review Fixes Regression Suite', () => {
       }
     });
 
+    test('agent-core previewFullFileWrite disposes raw 404 responses before diff modal wait and after recheck', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevStorage = global.localStorage;
+      const prevFetch = global.fetch;
+      const prevDomParser = global.DOMParser;
+
+      jest.resetModules();
+      global.DOMParser = class MockDOMParser {
+        parseFromString() {
+          return { documentElement: makeDomNode('svg'), querySelector: () => null };
+        }
+      };
+      let listenersDuringDiffModal = -1;
+      let first404Cancelled = false;
+      let second404Cancelled = false;
+      let readCount = 0;
+      let activeLoopSignal = null;
+
+      const origAdd = AbortSignal.prototype.addEventListener;
+      const origRemove = AbortSignal.prototype.removeEventListener;
+      const trackedListeners = new WeakMap();
+      const addSpy = jest
+        .spyOn(AbortSignal.prototype, 'addEventListener')
+        .mockImplementation(function (evt, fn, opts) {
+          if (evt === 'abort') {
+            if (!trackedListeners.has(this)) trackedListeners.set(this, new Set());
+            trackedListeners.get(this).add(fn);
+          }
+          return origAdd.call(this, evt, fn, opts);
+        });
+      const removeSpy = jest
+        .spyOn(AbortSignal.prototype, 'removeEventListener')
+        .mockImplementation(function (evt, fn, opts) {
+          if (evt === 'abort') {
+            trackedListeners.get(this)?.delete(fn);
+          }
+          return origRemove.call(this, evt, fn, opts);
+        });
+
+      const agentHead = makeDomNode('head');
+      agentHead.contains = () => false;
+      const statusNode = makeDomNode('span', 'status');
+      global.document = {
+        body: makeDomNode('body'),
+        head: agentHead,
+        cookie: '',
+        getElementById: (id) => (id === 'status' ? statusNode : null),
+        createElement: (tag) => makeDomNode(tag),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        dispatchEvent: (evt) => {
+          if (evt.type === 'editor:show-diff') {
+            activeLoopSignal = evt.detail.signal;
+            listenersDuringDiffModal = trackedListeners.get(activeLoopSignal)?.size ?? 0;
+            evt.detail.resolve(true);
+          }
+        },
+      };
+      global.window = {
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      };
+      global.localStorage = { getItem: () => '1min', setItem: () => {}, removeItem: () => {} };
+
+      const jsonOk = (obj) =>
+        new Response(JSON.stringify(obj), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+
+      let turn = 0;
+      global.fetch = jest.fn(async (url) => {
+        const target = String(url);
+        if (target === '/api/agent/sessions') return jsonOk({ session: { id: 'sess-404-clean' } });
+        if (target === '/api/agent/config') return jsonOk({ maxLoops: 3 });
+        if (target.endsWith('/project-info')) return jsonOk({ project: null });
+        if (target.startsWith('/api/fs/list')) return jsonOk({ dir: '/ws', items: [] });
+        if (target.includes('/files?path=')) {
+          readCount += 1;
+          const idx = readCount;
+          return new Response(
+            new ReadableStream({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('{"error":"Not found"}'));
+              },
+              cancel() {
+                if (idx === 1) first404Cancelled = true;
+                else second404Cancelled = true;
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (target.endsWith('/files')) return jsonOk({ ok: true });
+        if (target === '/api/agent/tokenize') return jsonOk({ counts: [], total: 0 });
+        if (target === '/api/agent/chat') {
+          turn += 1;
+          if (turn === 1) {
+            return jsonOk({
+              text: '<call_tool name="write_file"><parameter name="path">new.js</parameter><parameter name="content">1</parameter></call_tool>',
+            });
+          }
+          return jsonOk({ text: '<finish>done</finish>' });
+        }
+        return jsonOk({});
+      });
+
+      try {
+        const { api } = await import('../public/js/api.js');
+        const { createAgentRuntime } = await import('../public/js/agent-core.js');
+        const dom = {
+          explorerPath: makeDomNode('input'),
+          agentStatus: makeDomNode('span'),
+          agentActivityLog: makeDomNode('div'),
+          startAgentBtn: makeDomNode('button'),
+          sendAgentFeedbackBtn: makeDomNode('button'),
+          stopAgentBtn: makeDomNode('button'),
+          resetAgentBtn: makeDomNode('button'),
+          agentInstruction: makeDomNode('textarea'),
+        };
+        dom.explorerPath.value = '/ws';
+
+        const runtime = createAgentRuntime({
+          dom,
+          state: {
+            agent: { active: true, sessionId: null, history: [], abortController: null },
+            editor: { activeFilePath: null },
+          },
+          api,
+          t: (key, vars) => (typeof vars === 'string' ? vars : key),
+          parseXMLTags: (txt) => {
+            if (txt.includes('write_file')) {
+              return { toolCall: { name: 'write_file', params: { path: 'new.js', content: '1' } } };
+            }
+            if (txt.includes('<finish>')) return { finish: 'done' };
+            return {};
+          },
+          setAgentStatus: () => {},
+          addAgentTimelineStep: () => {},
+          addAgentApprovalStep: () => {},
+        });
+
+        await runtime.runAgentLoop('create new.js');
+        expect(readCount).toBe(2);
+        expect(first404Cancelled).toBe(true);
+        expect(second404Cancelled).toBe(true);
+        expect(listenersDuringDiffModal).toBe(0);
+        expect(trackedListeners.get(activeLoopSignal)?.size ?? 0).toBe(0);
+      } finally {
+        addSpy.mockRestore();
+        removeSpy.mockRestore();
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.localStorage = prevStorage;
+        global.fetch = prevFetch;
+        if (prevDomParser === undefined) delete global.DOMParser;
+        else global.DOMParser = prevDomParser;
+      }
+    });
+
     test('image.js legacy gpt-image fallback clears previously hidden quick-edit wrappers', async () => {
       const prevDoc = global.document;
       const prevWin = global.window;
@@ -917,6 +1080,216 @@ describe('Deep Review Fixes Regression Suite', () => {
         expect(wrap.classList.contains('u-hidden')).toBe(false);
         expect(row.classList.contains('u-hidden')).toBe(false);
       } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.localStorage = prevStorage;
+        global.fetch = prevFetch;
+        global.DOMParser = prevDomParser;
+      }
+    });
+
+    test('image.js allows FACE_SWAPPER submission via dynamic model params and avoids false success toast on empty results', async () => {
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevStorage = global.localStorage;
+      const prevFetch = global.fetch;
+      const prevDomParser = global.DOMParser;
+
+      jest.resetModules();
+      global.DOMParser = class MockDOMParser {
+        parseFromString() {
+          return { documentElement: makeDomNode('svg'), querySelector: () => null };
+        }
+      };
+
+      const makeParamHost = (tag, id) => {
+        const el = makeDomNode(tag, id);
+        el.prepend = (child) => {
+          child.parentElement = el;
+          el.children.unshift(child);
+        };
+        const origQuery = el.querySelector;
+        el.querySelector = (sel) => {
+          if (sel === 'pre.json') {
+            return el.children.find((c) => c.tagName === 'PRE' && c.classList.contains('json')) || null;
+          }
+          return origQuery(sel);
+        };
+        const origQueryAll = el.querySelectorAll;
+        el.querySelectorAll = (sel) => {
+          if (sel === '[data-param-key]') {
+            const out = [];
+            const walk = (n) => {
+              for (const ch of n.children || []) {
+                if (ch.dataset?.paramKey) out.push(ch);
+                walk(ch);
+              }
+            };
+            walk(el);
+            return out;
+          }
+          return origQueryAll(sel);
+        };
+        return el;
+      };
+
+      const modelParamsSection = makeParamHost('div', 'modelParamsSection');
+      const modelParamsGrid = makeParamHost('div', 'modelParamsGrid');
+      const imageGallery = makeParamHost('div', 'imageGallery');
+      const imageFeature = makeDomNode('select', 'imageFeature');
+      imageFeature.value = 'FACE_SWAPPER';
+      const imageModel = makeDomNode('input', 'imageModel');
+      imageModel.value = 'dzine';
+      const imagePrompt = makeDomNode('textarea', 'imagePrompt');
+      const editorImageUrl = makeDomNode('input', 'editorImageUrl');
+      const assetResult = makeDomNode('pre', 'assetResult');
+      const generateImageBtn = makeDomNode('button', 'generateImageBtn');
+      const statusEl = makeDomNode('span', 'status');
+
+      const elements = new Map([
+        ['modelParamsSection', modelParamsSection],
+        ['modelParamsGrid', modelParamsGrid],
+        ['imageGallery', imageGallery],
+        ['imageFeature', imageFeature],
+        ['imageModel', imageModel],
+        ['imagePrompt', imagePrompt],
+        ['editorImageUrl', editorImageUrl],
+        ['assetResult', assetResult],
+        ['status', statusEl],
+      ]);
+
+      const head = makeDomNode('head');
+      head.contains = () => false;
+      global.document = {
+        body: makeDomNode('body'),
+        head,
+        cookie: '',
+        getElementById: (id) => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: (tag) => makeDomNode(tag),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      };
+      global.window = {
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      };
+      const storage = new Map([['monaco_client_provider', '1min']]);
+      global.localStorage = {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k),
+      };
+
+      const postedBodies = [];
+      let nextFeatureResponse = {
+        aiRecord: {
+          status: 'SUCCESS',
+          aiRecordDetail: { resultObject: ['https://cdn.example.com/swapped.png'] },
+        },
+      };
+      global.fetch = jest.fn(async (url, opts = {}) => {
+        const u = String(url);
+        if (u.startsWith('/api/images/capabilities')) {
+          return new Response(
+            JSON.stringify({
+              provider: '1min',
+              feature: 'FACE_SWAPPER',
+              model: 'dzine',
+              models: ['dzine'],
+              params: [
+                { key: 'swapImageUrl', type: 'image', required: true },
+                { key: 'targetImageUrl', type: 'image', required: true },
+                { key: 'n', type: 'number', required: true, default: 1 },
+                { key: 'output_format', type: 'select', options: ['png', 'jpg'], default: 'png' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (u === '/api/images/feature') {
+          postedBodies.push(JSON.parse(opts.body));
+          return new Response(JSON.stringify(nextFeatureResponse), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (u === '/api/videos/generate') {
+          return new Response(JSON.stringify({ status: 'SUCCESS' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      const { toast } = await import('../public/js/toast.js');
+      const warnSpy = jest.spyOn(toast, 'warning').mockImplementation(() => {});
+      const successSpy = jest.spyOn(toast, 'success').mockImplementation(() => {});
+
+      try {
+        const { createImageManager } = await import('../public/js/image.js');
+        const manager = createImageManager({
+          imageFeature,
+          imageModel,
+          imagePrompt,
+          editorImageUrl,
+          imageGallery,
+          assetResult,
+          generateImage: generateImageBtn,
+        });
+
+        await manager.refreshCapabilities({ force: true });
+
+        // 1. Default n=1 / output_format='png' alone without image inputs still triggers warning
+        await manager.generateImage();
+        expect(postedBodies).toHaveLength(0);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+
+        // 2. Populating swapImageUrl + targetImageUrl enables submission even with empty prompt/editorImageUrl,
+        // and stale prompt text unsupported by FACE_SWAPPER is not sent
+        const controls = modelParamsGrid.querySelectorAll('[data-param-key]');
+        controls.find((c) => c.dataset.paramKey === 'swapImageUrl').value = 'images/swap.png';
+        controls.find((c) => c.dataset.paramKey === 'targetImageUrl').value = 'images/target.png';
+        imagePrompt.value = 'stale generator prompt';
+
+        await manager.generateImage();
+        expect(postedBodies).toHaveLength(1);
+        expect(postedBodies[0]).toEqual({
+          provider: '1min',
+          feature: 'FACE_SWAPPER',
+          model: 'dzine',
+          params: {
+            swapImageUrl: 'images/swap.png',
+            targetImageUrl: 'images/target.png',
+            n: 1,
+            output_format: 'png',
+          },
+        });
+        expect(successSpy).toHaveBeenCalledTimes(1);
+
+        // 3. Empty completed response triggers JSON fallback + warning toast instead of false success toast
+        nextFeatureResponse = { aiRecord: { status: 'SUCCESS' } };
+        successSpy.mockClear();
+        warnSpy.mockClear();
+        await manager.generateImage();
+        expect(successSpy).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(imageGallery.querySelector('pre.json')).not.toBeNull();
+
+        // 4. Video mode empty completed response also warns instead of showing success toast
+        successSpy.mockClear();
+        warnSpy.mockClear();
+        manager.setMediaMode('video');
+        imagePrompt.value = 'mountain drone shot';
+        await manager.generateImage();
+        expect(successSpy).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+        successSpy.mockRestore();
         global.document = prevDoc;
         global.window = prevWin;
         global.localStorage = prevStorage;

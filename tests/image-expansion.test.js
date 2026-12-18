@@ -959,5 +959,74 @@ describe('Image generation expansion', () => {
       expect(missingUuidRes.status).toBe(502);
       expect(missingUuidRes.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
     });
+
+    test('callOneMinFeature rejects empty/HTML/empty-resultObject responses with 502 while allowing IMAGE_TO_PROMPT text output', async () => {
+      process.env.ONE_MIN_AI_API_KEY = 'test-1min-key';
+
+      for (const badBody of [
+        {},
+        { message: '<html>gateway</html>' },
+        { aiRecord: null },
+        { aiRecord: { uuid: 'done-1', status: 'SUCCESS', aiRecordDetail: { resultObject: [] } } },
+        { images: [] },
+      ]) {
+        globalThis.fetch = jest.fn(
+          async () =>
+            new Response(JSON.stringify(badBody), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+        );
+        const badRes = await request(app).post('/api/images/generate').send({
+          provider: '1min',
+          model: 'gpt-image-2',
+          prompt: 'a mountain',
+        });
+        expect(badRes.status).toBe(502);
+        expect(badRes.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
+      }
+
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              aiRecord: {
+                uuid: 'prompt-1',
+                status: 'SUCCESS',
+                aiRecordDetail: { resultObject: 'A serene mountain at sunrise' },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      );
+      const textFeatureRes = await request(app).post('/api/images/feature').send({
+        provider: '1min',
+        feature: 'IMAGE_TO_PROMPT',
+        imageUrl: 'images/src.png',
+      });
+      expect(textFeatureRes.status).toBe(200);
+      expect(textFeatureRes.body.aiRecord.aiRecordDetail.resultObject).toBe('A serene mountain at sunrise');
+
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              aiRecord: {
+                uuid: 'prompt-empty',
+                status: 'SUCCESS',
+                aiRecordDetail: { resultObject: '   ' },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      );
+      const emptyTextRes = await request(app).post('/api/images/feature').send({
+        provider: '1min',
+        feature: 'IMAGE_TO_PROMPT',
+        imageUrl: 'images/src.png',
+      });
+      expect(emptyTextRes.status).toBe(502);
+      expect(emptyTextRes.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
+    });
   });
 });

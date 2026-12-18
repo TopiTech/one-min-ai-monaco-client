@@ -58,6 +58,10 @@ describe('1forall.ai provider adapter and SSE/Asset handling', () => {
     expect(resolveOneForAllMaxTokens({ task: 'autocomplete', model: 'gpt-4o-mini' })).toBe(256);
     expect(resolveOneForAllMaxTokens({ task: 'inline', model: 'gpt-4o-mini' })).toBe(1024);
     expect(resolveOneForAllMaxTokens({ task: 'autocomplete', model: 'strict-model' })).toBe(512);
+    expect(
+      resolveOneForAllMaxTokens({ task: 'autocomplete', requestedMaxTokens: 256, model: 'openai/gpt-5' }),
+    ).toBe(4096);
+    expect(resolveOneForAllMaxTokens({ task: 'inline', model: 'openai/o3-mini' })).toBe(4096);
   });
 
   test('openChatStream falls back to non-streaming when model returns 400 stream unsupported', async () => {

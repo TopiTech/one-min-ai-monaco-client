@@ -418,4 +418,63 @@ describe('public api wrapper', () => {
     );
     expect(assetUrl('blob:null/1234')).toBe('/api/assets/proxy?key=blob%3Anull%2F1234');
   });
+
+  test('raw: true cleans callerSignal listeners and timers via body.cancel(), disposeRawResponse(), and timeout expiry', async () => {
+    jest.useFakeTimers();
+
+    // Case 1: direct res.body.cancel() detaches callerSignal listener and clears timeout
+    const cancelSpy1 = jest.fn(async () => {});
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      bodyUsed: false,
+      headers: new Map(),
+      body: {
+        locked: false,
+        cancel: cancelSpy1,
+        getReader: () => ({ read: async () => ({ done: true }), cancel: async () => {} }),
+      },
+    });
+
+    const { api, disposeRawResponse } = await loadApiModule({ cookie: '' });
+    const listeners1 = new Set();
+    const signal1 = {
+      aborted: false,
+      addEventListener: (_evt, fn) => listeners1.add(fn),
+      removeEventListener: (_evt, fn) => listeners1.delete(fn),
+    };
+
+    const res1 = await api('/api/files?path=missing.js', { raw: true, timeout: 60_000, signal: signal1 });
+    expect(listeners1.size).toBe(1);
+    await res1.body.cancel();
+    expect(cancelSpy1).toHaveBeenCalledTimes(1);
+    expect(listeners1.size).toBe(0);
+
+    // Case 2: disposeRawResponse() works even when res.body is null
+    global.fetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const listeners2 = new Set();
+    const signal2 = {
+      aborted: false,
+      addEventListener: (_evt, fn) => listeners2.add(fn),
+      removeEventListener: (_evt, fn) => listeners2.delete(fn),
+    };
+    const res2 = await api('/api/chat/stream', { raw: true, timeout: 305_000, signal: signal2 });
+    expect(listeners2.size).toBe(1);
+    await disposeRawResponse(res2);
+    expect(listeners2.size).toBe(0);
+
+    // Case 3: unconsumed raw response hitting timeout detaches callerSignal listener too
+    global.fetch.mockResolvedValueOnce(new Response('slow stream', { status: 200 }));
+    const listeners3 = new Set();
+    const signal3 = {
+      aborted: false,
+      addEventListener: (_evt, fn) => listeners3.add(fn),
+      removeEventListener: (_evt, fn) => listeners3.delete(fn),
+    };
+    await api('/api/stream', { raw: true, timeout: 5000, signal: signal3 });
+    expect(listeners3.size).toBe(1);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(listeners3.size).toBe(0);
+    expect(jest.getTimerCount()).toBe(0);
+  });
 });
