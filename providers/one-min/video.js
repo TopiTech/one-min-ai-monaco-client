@@ -102,7 +102,7 @@ export function buildOneMinVideoPayload({
     };
   } else if (baseModel.startsWith('veo3')) {
     promptObject = {
-      prompt: prompt || 'Animate this scene smoothly',
+      prompt: effectivePrompt || 'Animate this scene smoothly',
       aspect_ratio: aspect_ratio || '16:9',
       veo3_duration: '8s',
       resolution: String(resolution || '720p').toLowerCase() === '1080p' ? '1080p' : '720p',
@@ -115,7 +115,7 @@ export function buildOneMinVideoPayload({
     const seconds = d <= 4 ? 4 : d <= 8 ? 8 : 12;
     const effectiveResolution = lowerModel.includes('pro') ? resolution : '720p';
     promptObject = {
-      prompt: prompt || 'Animate this scene smoothly',
+      prompt: effectivePrompt || 'Animate this scene smoothly',
       seconds,
       size: mapAspectToSoraSize(aspect_ratio, effectiveResolution),
       ...(assetKey ? { reference_image_path: assetKey } : {}),
@@ -125,7 +125,7 @@ export function buildOneMinVideoPayload({
     const validRes = ['480P', '720P', '1080P'].includes(resUpper) ? resUpper : '720P';
     const numericDuration = Math.min(Math.max(Math.round(Number(duration) || 5), 2), 30);
     promptObject = {
-      prompt: prompt || 'Animate this scene smoothly',
+      prompt: effectivePrompt || 'Animate this scene smoothly',
       duration: numericDuration,
       ratio: aspect_ratio || '16:9',
       resolution: validRes,
@@ -150,7 +150,10 @@ export function buildOneMinVideoPayload({
     promptObject.speed = speed;
   }
   if (additionalFields && typeof additionalFields === 'object' && !Array.isArray(additionalFields)) {
-    Object.assign(promptObject, additionalFields);
+    for (const [k, v] of Object.entries(additionalFields)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      promptObject[k] = v;
+    }
   }
 
   return {

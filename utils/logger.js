@@ -37,6 +37,19 @@ export function guardOutputStream(stream) {
 guardOutputStream(process.stdout);
 guardOutputStream(process.stderr);
 
+function truncateWithoutSplittingSurrogate(str, maxLen) {
+  if (str.length <= maxLen) return str;
+  let truncated = str.slice(0, maxLen);
+  const last = truncated.length - 1;
+  if (last >= 0) {
+    const code = truncated.charCodeAt(last);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      truncated = truncated.slice(0, last);
+    }
+  }
+  return truncated;
+}
+
 const LOG_LEVELS = {
   error: 0,
   warn: 1,
@@ -150,15 +163,7 @@ class Logger {
         let serialized = JSON.stringify(sanitizedMeta, (_k, v) => {
           if (typeof v === 'string' && v.length > 1024) {
             // Q-5: Avoid splitting surrogate pairs when truncating
-            let truncated = v.slice(0, 1024);
-            const last = truncated.length - 1;
-            if (last >= 0) {
-              const code = truncated.charCodeAt(last);
-              if (code >= 0xd800 && code <= 0xdbff) {
-                truncated = truncated.slice(0, last);
-              }
-            }
-            return truncated + '...[truncated]';
+            return truncateWithoutSplittingSurrogate(v, 1024) + '...[truncated]';
           }
           if (typeof v === 'function' || typeof v === 'undefined') return undefined;
           // JSON.stringify throws on BigInt anywhere in the graph; without
@@ -167,7 +172,7 @@ class Logger {
           return v;
         }).replace(/\r\n|[\r\n]/g, '\\n');
         if (serialized && serialized.length > 8192) {
-          serialized = serialized.slice(0, 8192) + '...[truncated]';
+          serialized = truncateWithoutSplittingSurrogate(serialized, 8192) + '...[truncated]';
         }
         metaStr = ` ${serialized}`;
       } catch {
@@ -217,7 +222,8 @@ class Logger {
         if (!name.startsWith(this.logFilePrefix) || !name.endsWith('.log')) continue;
         const fullPath = path.join(this.logDir, name);
         try {
-          const stat = await fs.promises.stat(fullPath);
+          const stat = await fs.promises.lstat(fullPath);
+          if (!stat.isFile()) continue;
           if (stat.mtimeMs < cutoff) {
             await fs.promises.unlink(fullPath);
             deleted++;

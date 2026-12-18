@@ -184,11 +184,18 @@ export function applyProviderCapabilitiesToUi(providerId = getActiveProvider()) 
   setControlState('codeMaxWord', caps.webSearch);
 
   const numOutputsInput = document.getElementById('numOutputs');
+  const maxImgs = caps.maxImagesPerRequest || 4;
   if (numOutputsInput) {
-    const maxImgs = caps.maxImagesPerRequest || 4;
     numOutputsInput.max = String(maxImgs);
     if (Number(numOutputsInput.value) > maxImgs) {
       numOutputsInput.value = String(maxImgs);
+    }
+  }
+  const editorNInput = document.getElementById('editorN');
+  if (editorNInput) {
+    editorNInput.max = String(maxImgs);
+    if (Number(editorNInput.value) > maxImgs) {
+      editorNInput.value = String(maxImgs);
     }
   }
 
@@ -418,7 +425,17 @@ function initClearLocalData() {
     if (!confirmed) return;
 
     try {
-      await api('/api/agent/sessions/all', { method: 'DELETE' });
+      const res = await api('/api/agent/sessions/all', { method: 'DELETE' });
+      if (res?.skippedRunning > 0) {
+        toastApi?.warning?.(
+          t(
+            'clear_data_skipped_running',
+            { count: res.skippedRunning },
+            `${res.skippedRunning} running agent session(s) could not be deleted. Stop them first.`,
+          ),
+        );
+        return;
+      }
     } catch (err) {
       console.error('Failed to delete server sessions', err);
       toastApi?.error?.(t('failed_clear_data') || 'セッションの削除に失敗しました');
@@ -491,6 +508,10 @@ function initProviderAndApiKeySettings() {
           };
           renderKeyRowStatus(providerId, _providersMeta[providerId]);
           applyProviderCapabilitiesToUi(getActiveProvider());
+          if (getActiveProvider() === providerId) {
+            const chatBanner = document.getElementById('chatApiKeyBanner');
+            chatBanner?.classList?.toggle('u-hidden', Boolean(_providersMeta[providerId]?.configured));
+          }
         }
         const providerLabel = providerId === '1forall' ? '1forall.ai' : '1min.ai';
         if (res?.verification?.skipped) {
@@ -526,6 +547,10 @@ function initProviderAndApiKeySettings() {
           };
           renderKeyRowStatus(providerId, _providersMeta[providerId]);
           applyProviderCapabilitiesToUi(getActiveProvider());
+          if (getActiveProvider() === providerId) {
+            const chatBanner = document.getElementById('chatApiKeyBanner');
+            chatBanner?.classList?.toggle('u-hidden', Boolean(_providersMeta[providerId]?.configured));
+          }
         }
         toast?.success?.(
           t('key_deleted_success', { provider: providerId === '1forall' ? '1forall.ai' : '1min.ai' }),

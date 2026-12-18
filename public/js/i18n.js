@@ -66,13 +66,15 @@ async function loadTranslations(lang, reqId) {
     const data = await fetchTranslationJson(lang);
     if (reqId === _langRequestId) {
       _translations = data;
+      _currentLang = lang;
+      safeStorageSet(I18N_STORAGE_KEY, lang);
     }
     return true;
   } catch (err) {
     console.error(`[i18n] Failed to load translations for "${lang}":`, err);
     if (reqId !== _langRequestId) return false;
-    // If non-default language fails, fall back to default language
-    if (lang !== DEFAULT_LANG) {
+    // If non-default language fails and we have no loaded translations yet, try default language
+    if (lang !== DEFAULT_LANG && Object.keys(_translations).length === 0) {
       try {
         const fallbackData = await fetchTranslationJson(DEFAULT_LANG);
         if (reqId === _langRequestId) {
@@ -82,10 +84,8 @@ async function loadTranslations(lang, reqId) {
         }
         return true;
       } catch {
-        if (reqId === _langRequestId) _translations = {};
+        // Leave existing translations intact
       }
-    } else if (reqId === _langRequestId) {
-      _translations = {};
     }
     return false;
   }
@@ -107,14 +107,14 @@ function applyTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     const val = t(key);
-    if (val !== key) el.textContent = val;
+    if (typeof val === 'string' && val !== key) el.textContent = val;
   });
 
   // Inner HTML (for elements with code tags, etc.)
   document.querySelectorAll('[data-i18n-html]').forEach((el) => {
     const key = el.getAttribute('data-i18n-html');
     const val = t(key);
-    if (val !== key) {
+    if (typeof val === 'string' && val !== key) {
       if (typeof window !== 'undefined' && window.DOMPurify?.sanitize) {
         el.innerHTML = window.DOMPurify.sanitize(val, {
           ALLOWED_TAGS: ['code', 'strong', 'em', 'br', 'kbd', 'span'],
@@ -130,25 +130,29 @@ function applyTranslations() {
   document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
     const key = el.getAttribute('data-i18n-placeholder');
     const val = t(key);
-    if (val !== key) el.placeholder = val;
+    if (typeof val === 'string' && val !== key) el.placeholder = val;
   });
 
   // Title
   document.querySelectorAll('[data-i18n-title]').forEach((el) => {
     const key = el.getAttribute('data-i18n-title');
     const val = t(key);
-    if (val !== key) el.title = val;
+    if (typeof val === 'string' && val !== key) el.title = val;
+  });
+
+  // Alt text
+  document.querySelectorAll('[data-i18n-alt]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-alt');
+    const val = t(key);
+    if (typeof val === 'string' && val !== key) el.setAttribute('alt', val);
   });
 
   // aria-label
   document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
     const key = el.getAttribute('data-i18n-aria');
     const val = t(key);
-    if (val !== key) el.setAttribute('aria-label', val);
+    if (typeof val === 'string' && val !== key) el.setAttribute('aria-label', val);
   });
-
-  // Update html lang attribute
-  document.documentElement.lang = _currentLang;
 
   // Update language selector if present
   const langSelector = document.getElementById('langSelector');
@@ -174,15 +178,18 @@ export function t(key, params, fallback) {
     actualParams = undefined;
   }
 
+  if (typeof key !== 'string') {
+    return actualFallback !== undefined ? String(actualFallback) : '';
+  }
+
   let val = deepGet(_translations, key);
   if (val === undefined) {
     val = actualFallback !== undefined ? actualFallback : key;
   }
   if (actualParams && typeof val === 'string' && typeof actualParams === 'object') {
-    for (const [k, v] of Object.entries(actualParams)) {
-      const safeKey = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      val = val.replace(new RegExp(`\\{${safeKey}\\}`, 'g'), () => String(v));
-    }
+    val = val.replace(/\{([^{}]+)\}/g, (match, k) =>
+      Object.hasOwn(actualParams, k) ? String(actualParams[k]) : match,
+    );
   }
   return val;
 }
@@ -219,14 +226,14 @@ export async function setLanguage(lang) {
     return;
   }
   const reqId = ++_langRequestId;
-  _currentLang = lang;
-  safeStorageSet(I18N_STORAGE_KEY, lang);
   const loaded = await loadTranslations(lang, reqId);
   if (!loaded || reqId !== _langRequestId) return;
   applyTranslations();
 
   // Dispatch custom event so other modules can react
-  window.dispatchEvent(new CustomEvent('language-changed', { detail: { lang: _currentLang } }));
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('language-changed', { detail: { lang: _currentLang } }));
+  }
 }
 
 /**

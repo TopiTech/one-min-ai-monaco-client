@@ -369,7 +369,7 @@ export async function readBoundedJsonResponse(response, { maxBytes = DEFAULT_MAX
     if (signal?.aborted) {
       throwSignalAbort(signal);
     }
-    if (typeof rawText === 'string' && rawText.length > maxBytes) {
+    if (typeof rawText === 'string' && Buffer.byteLength(rawText, 'utf8') > maxBytes) {
       throw new HttpError(
         502,
         `Upstream response exceeded maximum buffered size (${maxBytes} bytes)`,

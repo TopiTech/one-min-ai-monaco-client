@@ -192,7 +192,37 @@ export function extractNumericRange(description) {
 
 const MAX_DOC_PAGE_BYTES = 10 * 1024 * 1024;
 
-async function fetchText(url, attempt = 1) {
+class SpecFetchError extends Error {
+  /**
+   * @param {string} message
+   * @param {boolean} retryable
+   */
+  constructor(message, retryable) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
+
+function createHttpError(message, retryable) {
+  return new SpecFetchError(message, retryable);
+}
+
+export async function renameWithRetry(from, to, { maxAttempts = 5, delayMs = 100 } = {}) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if (attempt === maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
+}
+
+export async function fetchText(url, attempt = 1) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -201,16 +231,21 @@ async function fetchText(url, attempt = 1) {
       headers: { 'user-agent': 'one-min-ai-monaco-client/spec-sync' },
     });
     if (!res.ok) {
-      throw new Error(`${res.status} ${res.statusText} for ${url}`);
+      const retryable = res.status === 429 || res.status >= 500;
+      throw createHttpError(`${res.status} ${res.statusText} for ${url}`, retryable);
     }
     // Bound the body read: docs pages are ~100KB, and an unbounded res.text()
     // would let a hostile/hung endpoint exhaust memory before the timeout.
     const declaredLength = Number(res.headers.get('content-length'));
     if (Number.isFinite(declaredLength) && declaredLength > MAX_DOC_PAGE_BYTES) {
-      throw new Error(`Response too large (${declaredLength} bytes) for ${url}`);
+      throw createHttpError(`Response too large (${declaredLength} bytes) for ${url}`, false);
     }
     if (!res.body || typeof res.body.getReader !== 'function') {
-      return await res.text();
+      const text = await res.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_DOC_PAGE_BYTES) {
+        throw createHttpError(`Response too large (> ${MAX_DOC_PAGE_BYTES} bytes) for ${url}`, false);
+      }
+      return text;
     }
     const reader = res.body.getReader();
     const chunks = [];
@@ -221,7 +256,7 @@ async function fetchText(url, attempt = 1) {
       totalBytes += value?.byteLength ?? value?.length ?? 0;
       if (totalBytes > MAX_DOC_PAGE_BYTES) {
         await reader.cancel().catch(() => {});
-        throw new Error(`Response too large (> ${MAX_DOC_PAGE_BYTES} bytes) for ${url}`);
+        throw createHttpError(`Response too large (> ${MAX_DOC_PAGE_BYTES} bytes) for ${url}`, false);
       }
       if (value && value.byteLength > 0) chunks.push(value);
     }
@@ -229,7 +264,8 @@ async function fetchText(url, attempt = 1) {
       'utf8',
     );
   } catch (err) {
-    if (attempt < MAX_RETRIES) {
+    clearTimeout(timer);
+    if (err?.retryable !== false && attempt < MAX_RETRIES) {
       await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
       return fetchText(url, attempt + 1);
     }
@@ -476,7 +512,7 @@ async function main() {
   let renamed = false;
   try {
     await fs.writeFile(tmpOutPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
-    await fs.rename(tmpOutPath, OUT_PATH);
+    await renameWithRetry(tmpOutPath, OUT_PATH);
     renamed = true;
   } finally {
     if (!renamed) {

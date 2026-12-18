@@ -26,7 +26,11 @@ export function parseWebSearchParams({ webSearch = false, numOfSite, maxWord } =
     if (typeof numOfSite !== 'number' && typeof numOfSite !== 'string') {
       throw new BadRequestError('numOfSite must be a number between 1 and 10');
     }
-    parsedNumOfSite = Number(numOfSite);
+    const raw = typeof numOfSite === 'string' ? numOfSite.trim() : numOfSite;
+    if (typeof raw === 'string' && !/^-?\d+$/.test(raw)) {
+      throw new BadRequestError('numOfSite must be a number between 1 and 10');
+    }
+    parsedNumOfSite = Number(raw);
     if (!Number.isInteger(parsedNumOfSite) || parsedNumOfSite < 1 || parsedNumOfSite > 10) {
       throw new BadRequestError('numOfSite must be a number between 1 and 10');
     }
@@ -37,7 +41,11 @@ export function parseWebSearchParams({ webSearch = false, numOfSite, maxWord } =
     if (typeof maxWord !== 'number' && typeof maxWord !== 'string') {
       throw new BadRequestError('maxWord must be a number between 100 and 10000');
     }
-    parsedMaxWord = Number(maxWord);
+    const raw = typeof maxWord === 'string' ? maxWord.trim() : maxWord;
+    if (typeof raw === 'string' && !/^-?\d+$/.test(raw)) {
+      throw new BadRequestError('maxWord must be a number between 100 and 10000');
+    }
+    parsedMaxWord = Number(raw);
     if (!Number.isInteger(parsedMaxWord) || parsedMaxWord < 100 || parsedMaxWord > 10000) {
       throw new BadRequestError('maxWord must be a number between 100 and 10000');
     }
@@ -103,18 +111,45 @@ export function cleanOutsideStructuralTags(text, cleanFn) {
   // (the previous lazy-regex matchAll rescanned to end-of-string per tag).
   // An opening tag without a matching close protects the remainder.
   const regions = [];
-  const openRe = /<(call_tool|tool_call|finish|artifact)\b[^>]*>/g;
+  const openRe = /<(call_tool|tool_call|finish|artifact)\b[^>]*>/gi;
   let scanCursor = 0;
   let openMatch;
   while ((openMatch = openRe.exec(text)) !== null) {
     if (openMatch.index < scanCursor) continue;
-    const closeTag = `</${openMatch[1]}>`;
-    const closeIdx = text.indexOf(closeTag, openRe.lastIndex);
-    if (closeIdx === -1) {
+    if (/\/\s*>$/.test(openMatch[0])) {
+      const regionEnd = openRe.lastIndex;
+      regions.push({ start: openMatch.index, end: regionEnd });
+      scanCursor = regionEnd;
+      continue;
+    }
+    const closePrefix = `</${openMatch[1].toLowerCase()}`;
+    let pos = openRe.lastIndex;
+    let regionEnd = -1;
+    while (pos < text.length) {
+      const lt = text.indexOf('<', pos);
+      if (lt === -1) break;
+      if (text.startsWith('<![CDATA[', lt)) {
+        const cdataEnd = text.indexOf(']]>', lt + 9);
+        if (cdataEnd === -1) {
+          break;
+        }
+        pos = cdataEnd + 3;
+        continue;
+      }
+      if (text.slice(lt, lt + closePrefix.length).toLowerCase() === closePrefix) {
+        let after = lt + closePrefix.length;
+        while (after < text.length && /\s/.test(text[after])) after++;
+        if (after < text.length && text[after] === '>') {
+          regionEnd = after + 1;
+          break;
+        }
+      }
+      pos = lt + 1;
+    }
+    if (regionEnd === -1) {
       regions.push({ start: openMatch.index, end: text.length });
       break;
     }
-    const regionEnd = closeIdx + closeTag.length;
     regions.push({ start: openMatch.index, end: regionEnd });
     scanCursor = regionEnd;
     openRe.lastIndex = regionEnd;

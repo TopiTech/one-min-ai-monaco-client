@@ -49,7 +49,11 @@ async function readErrorMessage(response) {
   if (!text) return fallback;
   try {
     const data = JSON.parse(text);
-    return data?.error || data?.message || data?.details || fallback;
+    const errText =
+      (typeof data?.error === 'string' ? data.error : data?.error?.message) ||
+      (typeof data?.message === 'string' ? data.message : '') ||
+      (typeof data?.details === 'string' ? data.details : '');
+    return errText || fallback;
   } catch {
     return text.slice(0, 500) || fallback;
   }
@@ -310,12 +314,15 @@ export function createChatManager(dom, state) {
       copyBtn.type = 'button';
       copyBtn.className = 'code-copy-btn';
       copyBtn.textContent = t('btn_copy');
+      let copyTimerId = null;
       copyBtn.onclick = async () => {
         const codeText = pre.querySelector?.('code')?.textContent || pre.textContent || '';
         const copied = await copyTextSmart(codeText).catch(() => false);
         if (copied) {
           copyBtn.textContent = t('btn_copied');
-          setTimeout(() => {
+          if (copyTimerId !== null) clearTimeout(copyTimerId);
+          copyTimerId = setTimeout(() => {
+            copyTimerId = null;
             copyBtn.textContent = t('btn_copy');
           }, 1500);
         }
@@ -340,11 +347,14 @@ export function createChatManager(dom, state) {
     copyBtn.type = 'button';
     copyBtn.className = 'msg-action-btn';
     copyBtn.textContent = t('btn_copy');
+    let copyTimerId = null;
     copyBtn.onclick = async () => {
       const copied = await copyTextSmart(getText()).catch(() => false);
       if (copied) {
         copyBtn.textContent = t('btn_copied');
-        setTimeout(() => {
+        if (copyTimerId !== null) clearTimeout(copyTimerId);
+        copyTimerId = setTimeout(() => {
+          copyTimerId = null;
           copyBtn.textContent = t('btn_copy');
         }, 1500);
       }
@@ -487,7 +497,7 @@ export function createChatManager(dom, state) {
         imgEl.className = 'msg-image';
         imgEl.alt = 'attached';
         const srcUrl = img.url || img.assetUrl || img;
-        if (typeof srcUrl === 'string' && srcUrl.startsWith('blob:')) {
+        if (typeof srcUrl === 'string' && srcUrl.startsWith('blob:') && !img?.ownedByComposer) {
           blobUrls.push(srcUrl);
         }
         imgEl.src = srcUrl;
@@ -519,13 +529,11 @@ export function createChatManager(dom, state) {
       appendMessageActions(div, () => content);
     }
 
+    // F-6: Measure near-bottom BEFORE appending so adding a tall message does
+    // not flip the check to false and suppress auto-scroll.
+    const isNearBottom = dom.chatLog.scrollTop + dom.chatLog.clientHeight >= dom.chatLog.scrollHeight - 120;
     dom.chatLog.appendChild(div);
     syncEmptyState();
-
-    // F-6: Only auto-scroll if the user was already at (or near) the bottom.
-    // This prevents yanking users back down when they've scrolled up to
-    // read history and a new message arrives.
-    const isNearBottom = dom.chatLog.scrollTop + dom.chatLog.clientHeight >= dom.chatLog.scrollHeight - 120;
     if (isNearBottom) {
       dom.chatLog.scrollTop = dom.chatLog.scrollHeight;
     }
@@ -584,7 +592,8 @@ export function createChatManager(dom, state) {
         };
         thumb.appendChild(img);
       } else {
-        const ext = att.file.name.split('.').pop().toUpperCase();
+        const nameParts = String(att.file?.name || '').split('.');
+        const ext = nameParts.length > 1 ? nameParts.pop().slice(0, 6).toUpperCase() : 'FILE';
         const icon = document.createElement('div');
         icon.className = 'attachment-file-icon';
         icon.textContent = ext;
@@ -621,7 +630,7 @@ export function createChatManager(dom, state) {
     updateSendButton();
   }
 
-  async function uploadAttachments(signal) {
+  async function uploadAttachments(signal, provider = getActiveProvider()) {
     const attachments = state.chat.attachments;
     const pending = attachments.filter((att) => !att.assetKey);
 
@@ -652,7 +661,6 @@ export function createChatManager(dom, state) {
         try {
           const fd = new FormData();
           fd.append('asset', att.file);
-          const provider = getActiveProvider();
           const data = await api(`/api/assets/upload?provider=${encodeURIComponent(provider)}`, {
             method: 'POST',
             body: fd,
@@ -716,6 +724,16 @@ export function createChatManager(dom, state) {
     const prompt = dom.chatPrompt.value.trim();
     const attachments = state.chat.attachments;
     if (!prompt && attachments.length === 0) return;
+    if (prompt.length > MAX_CHAT_LENGTH) {
+      toast.error(
+        t(
+          'chat_message_too_long',
+          { max: MAX_CHAT_LENGTH },
+          `Message exceeds maximum length (${MAX_CHAT_LENGTH} characters)`,
+        ),
+      );
+      return;
+    }
 
     const provider = getActiveProvider();
     if (provider === '1forall' && attachments.length > 0) {
@@ -745,7 +763,7 @@ export function createChatManager(dom, state) {
             // Fall back to existing previewUrl for mock attachment objects
           }
         }
-        return { url: att.previewUrl };
+        return { url: att.previewUrl, ownedByComposer: true };
       });
     addMsg('user', prompt || t('chat_image_only'), imagePreviews);
     const originSessionId = _activeSessionId || state.chat.currentSessionId || null;
@@ -820,7 +838,7 @@ export function createChatManager(dom, state) {
           model: dom.chatModel.value,
         };
       } else {
-        const uploadedAttachments = await uploadAttachments(abortController.signal);
+        const uploadedAttachments = await uploadAttachments(abortController.signal, provider);
 
         const apiAttachments = {};
         const imageKeys = uploadedAttachments
@@ -997,7 +1015,11 @@ export function createChatManager(dom, state) {
               };
 
               if (eventName === 'error') {
-                streamError = new Error(data?.error || data?.message || 'Stream error');
+                const errMsg =
+                  typeof data?.error === 'string'
+                    ? data.error
+                    : data?.error?.message || data?.message || 'Stream error';
+                streamError = new Error(errMsg);
                 streamError.nonRetryable = true;
                 streamDone = true;
                 return;
@@ -1126,12 +1148,13 @@ export function createChatManager(dom, state) {
 
           cancelPendingRender();
           if (streamError) throw streamError;
-          if (fullText) renderMarkdownSafely(aiContentDiv, fullText);
           break;
         } catch (e) {
           cancelPendingRender();
           const shouldRetry =
             e?.name !== 'AbortError' &&
+            e?.name !== 'TimeoutError' &&
+            e?.code !== 'REQUEST_TIMEOUT' &&
             !e?.nonRetryable &&
             !fullText &&
             attempt < MAX_STREAM_RETRIES &&
@@ -1208,6 +1231,15 @@ export function createChatManager(dom, state) {
         // marker; the session-switch path does the same, and without this the
         // partial answer vanished on reload while the user turn remained.
         if (fullText) {
+          if (Array.isArray(state.chat.history)) {
+            state.chat.history.push(
+              { role: 'user', content: prompt },
+              { role: 'assistant', content: fullText },
+            );
+            if (state.chat.history.length > 40) {
+              state.chat.history.splice(0, state.chat.history.length - 40);
+            }
+          }
           recordMessageToSession('ai', fullText, originSessionId);
           responsePersisted = true;
         }
@@ -1222,6 +1254,15 @@ export function createChatManager(dom, state) {
           // already-received text with the error, discarding it from the DOM
           // and from history. Keep the partial answer and append the reason.
           renderMarkdownSafely(aiContentDiv, `${fullText}\n\n> ${t('status_error')}: ${message}`);
+          if (Array.isArray(state.chat.history)) {
+            state.chat.history.push(
+              { role: 'user', content: prompt },
+              { role: 'assistant', content: fullText },
+            );
+            if (state.chat.history.length > 40) {
+              state.chat.history.splice(0, state.chat.history.length - 40);
+            }
+          }
           recordMessageToSession('ai', fullText, originSessionId);
           responsePersisted = true;
         } else {
@@ -1355,13 +1396,13 @@ export function createChatManager(dom, state) {
     state.chat.currentSessionId = session.id;
     clearLogDom();
     if (dom.conversationId) dom.conversationId.value = session.conversationId || '';
-    if (dom.conversationTitle && session.title) dom.conversationTitle.value = session.title;
+    if (dom.conversationTitle) dom.conversationTitle.value = session.title || '';
     window.__saveConvState?.(true);
     state.chat.history = [];
     for (const msg of session.messages || []) {
       addMsg(msg.role, msg.content, [], { persist: false });
       state.chat.history.push({
-        role: msg.role === 'user' ? 'user' : 'assistant',
+        role: msg.role === 'user' || msg.role === 'system' ? msg.role : 'assistant',
         content: msg.content,
       });
     }
@@ -1391,6 +1432,7 @@ export function createChatManager(dom, state) {
     if (session.conversationId === id) return;
     session.conversationId = id;
     session.updatedAt = Date.now();
+    _sessions.sort((a, b) => (b?.updatedAt || 0) - (a?.updatedAt || 0));
     writeStoredSessions();
   }
 

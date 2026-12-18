@@ -738,10 +738,10 @@ async function _runFetchOneMinModels({ includeExtended = false } = {}) {
     requestedFeatures.push(['imageToVideo', MODEL_FEATURES.imageToVideo]);
   }
 
-  const results = await Promise.allSettled(
-    requestedFeatures.map(([, feature]) => fetchFeatureModels(feature)),
-  );
-  const compatIds = includeExtended ? await fetchOneMinOpenAiCompatCatalog() : null;
+  const [results, compatIds] = await Promise.all([
+    Promise.allSettled(requestedFeatures.map(([, feature]) => fetchFeatureModels(feature))),
+    includeExtended ? fetchOneMinOpenAiCompatCatalog() : Promise.resolve(null),
+  ]);
 
   if (generationAtStart !== _oneMinResetGeneration || !hasApiKey('1min')) {
     return;

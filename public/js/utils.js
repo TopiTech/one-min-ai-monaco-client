@@ -116,7 +116,11 @@ function ensureDomPurifyHook(purify) {
       }
     } else if (tag === 'IMG' && node.hasAttribute('src')) {
       const src = node.getAttribute('src') || '';
-      if (!/^(?:\/api\/assets\/proxy|data:image\/|blob:)/i.test(src)) {
+      if (
+        !/^(?:\/api\/assets\/proxy(?:\?|$)|data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$|blob:)/i.test(
+          src,
+        )
+      ) {
         node.removeAttribute('src');
       }
     }
@@ -281,18 +285,45 @@ export function cleanOutsideStructuralTags(text, cleanFn) {
   // (the previous lazy-regex matchAll rescanned to end-of-string per tag).
   // An opening tag without a matching close protects the remainder.
   const regions = [];
-  const openRe = /<(call_tool|tool_call|finish|artifact)\b[^>]*>/g;
+  const openRe = /<(call_tool|tool_call|finish|artifact)\b[^>]*>/gi;
   let scanCursor = 0;
   let openMatch;
   while ((openMatch = openRe.exec(text)) !== null) {
     if (openMatch.index < scanCursor) continue;
-    const closeTag = `</${openMatch[1]}>`;
-    const closeIdx = text.indexOf(closeTag, openRe.lastIndex);
-    if (closeIdx === -1) {
+    if (/\/\s*>$/.test(openMatch[0])) {
+      const regionEnd = openRe.lastIndex;
+      regions.push({ start: openMatch.index, end: regionEnd });
+      scanCursor = regionEnd;
+      continue;
+    }
+    const closePrefix = `</${openMatch[1].toLowerCase()}`;
+    let pos = openRe.lastIndex;
+    let regionEnd = -1;
+    while (pos < text.length) {
+      const lt = text.indexOf('<', pos);
+      if (lt === -1) break;
+      if (text.startsWith('<![CDATA[', lt)) {
+        const cdataEnd = text.indexOf(']]>', lt + 9);
+        if (cdataEnd === -1) {
+          break;
+        }
+        pos = cdataEnd + 3;
+        continue;
+      }
+      if (text.slice(lt, lt + closePrefix.length).toLowerCase() === closePrefix) {
+        let after = lt + closePrefix.length;
+        while (after < text.length && /\s/.test(text[after])) after++;
+        if (after < text.length && text[after] === '>') {
+          regionEnd = after + 1;
+          break;
+        }
+      }
+      pos = lt + 1;
+    }
+    if (regionEnd === -1) {
       regions.push({ start: openMatch.index, end: text.length });
       break;
     }
-    const regionEnd = closeIdx + closeTag.length;
     regions.push({ start: openMatch.index, end: regionEnd });
     scanCursor = regionEnd;
     openRe.lastIndex = regionEnd;
@@ -396,7 +427,14 @@ export function stripSearchArtifacts(text) {
  * - JavaScript comments (// and /* ... *\/)
  * - Truncated JSON structures (auto-closing unclosed strings, braces, brackets)
  */
+const MAX_REPAIR_DEPTH = 4;
+const MAX_REPAIR_ATTEMPTS = 24;
+
 export function repairAndParseJson(text) {
+  return repairAndParseJsonInternal(text, 0, { remaining: MAX_REPAIR_ATTEMPTS });
+}
+
+function repairAndParseJsonInternal(text, depth, budget) {
   if (typeof text !== 'string') {
     throw new Error('Invalid JSON input: expected string');
   }
@@ -435,10 +473,13 @@ export function repairAndParseJson(text) {
     try {
       return JSON.parse(objSpan);
     } catch {
-      try {
-        return repairAndParseJson(objSpan);
-      } catch {
-        /* try next balanced object */
+      if (depth < MAX_REPAIR_DEPTH && budget.remaining > 0) {
+        budget.remaining--;
+        try {
+          return repairAndParseJsonInternal(objSpan, depth + 1, budget);
+        } catch {
+          /* try next balanced object */
+        }
       }
     }
   }
@@ -561,15 +602,110 @@ export function repairAndParseJson(text) {
     return out;
   }
 
+  function normalizeSmartQuotesOutsideStrings(str) {
+    let out = '';
+    let inString = false;
+    let closeQuote = '';
+    let escaped = false;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+          out += ch;
+          continue;
+        }
+        if (ch === '\\') {
+          escaped = true;
+          out += ch;
+          continue;
+        }
+        if (ch === closeQuote) {
+          inString = false;
+          out += closeQuote === '\u201D' ? '"' : closeQuote === '\u2019' ? "'" : ch;
+          closeQuote = '';
+          continue;
+        }
+        out += ch;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inString = true;
+        closeQuote = ch;
+        out += ch;
+        continue;
+      }
+      if (ch === '\u201C') {
+        inString = true;
+        closeQuote = '\u201D';
+        out += '"';
+        continue;
+      }
+      if (ch === '\u2018') {
+        inString = true;
+        closeQuote = '\u2019';
+        out += "'";
+        continue;
+      }
+      if (ch === '\u201D') {
+        out += '"';
+        continue;
+      }
+      if (ch === '\u2019') {
+        out += "'";
+        continue;
+      }
+      out += ch;
+    }
+    return out;
+  }
+
+  function stripTrailingCommasOutsideStrings(str) {
+    let out = '';
+    let inString = false;
+    let quoteChar = '';
+    let escaped = false;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (inString) {
+        out += ch;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === quoteChar) {
+          inString = false;
+          quoteChar = '';
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inString = true;
+        quoteChar = ch;
+        out += ch;
+        continue;
+      }
+      if (ch === ',') {
+        let j = i + 1;
+        while (j < str.length && /\s/.test(str[j])) j++;
+        if (j < str.length && (str[j] === '}' || str[j] === ']')) {
+          continue;
+        }
+      }
+      out += ch;
+    }
+    return out;
+  }
+
   let repaired = candidate;
-  // 5. Normalize smart quotes before fallback comment/quote repair
-  repaired = repaired.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+  // 5. Normalize smart quotes outside ASCII string literals before fallback repair
+  repaired = normalizeSmartQuotesOutsideStrings(repaired);
 
   // 6. Remove comments (single-line // and multi-line /* ... */) outside string literals
   repaired = stripJsonCommentsOutsideStrings(repaired);
 
-  // 7. Remove trailing commas before } or ]
-  repaired = repaired.replace(/,(\s*[}\]])/g, '$1');
+  // 7. Remove trailing commas before } or ] outside string literals
+  repaired = stripTrailingCommasOutsideStrings(repaired);
   try {
     return JSON.parse(repaired);
   } catch {
@@ -627,7 +763,7 @@ export function repairAndParseJson(text) {
   }
 
   let escaped = escapeNewlinesInStrings(repaired);
-  escaped = escaped.replace(/,(\s*[}\]])/g, '$1');
+  escaped = stripTrailingCommasOutsideStrings(escaped);
   try {
     return JSON.parse(escaped);
   } catch {
@@ -636,7 +772,7 @@ export function repairAndParseJson(text) {
 
   // 9. Handle single quotes for keys and string values outside valid double-quoted strings
   let sqFixed = convertSingleQuotedJsonOutsideDoubleStrings(escaped);
-  sqFixed = sqFixed.replace(/,(\s*[}\]])/g, '$1');
+  sqFixed = stripTrailingCommasOutsideStrings(sqFixed);
   try {
     return JSON.parse(sqFixed);
   } catch {
@@ -959,6 +1095,32 @@ export function parseXMLTags(text) {
     const containerTags = new Set(['call_tool', 'tool_call', 'artifact']);
     const allTopTags = ['call_tool', 'tool_call', 'artifact', 'thinking', 'thought', 'think', 'finish'];
 
+    // Skip CDATA ranges so literal closing/control tags inside tool payloads
+    // (e.g. `<![CDATA[</call_tool><finish>...</finish>]]>`) cannot terminate
+    // the enclosing container and hijack control directives.
+    const cdataSpans = [];
+    let cdataPos = 0;
+    while (cdataPos < lower.length) {
+      const start = lower.indexOf('<![cdata[', cdataPos);
+      if (start === -1) break;
+      const end = lower.indexOf(']]>', start + 9);
+      if (end === -1) {
+        cdataSpans.push([start, lower.length]);
+        break;
+      }
+      cdataSpans.push([start, end + 3]);
+      cdataPos = end + 3;
+    }
+    const createCdataFilter = () => {
+      let spanIdx = 0;
+      return (pos) => {
+        while (spanIdx < cdataSpans.length && cdataSpans[spanIdx][1] <= pos) spanIdx++;
+        return spanIdx < cdataSpans.length && pos >= cdataSpans[spanIdx][0] && pos < cdataSpans[spanIdx][1];
+      };
+    };
+    const isOpenerInCdata = createCdataFilter();
+    const isCloserInCdata = createCdataFilter();
+
     // One pass for openers and one for closers keeps the walk below linear.
     // The previous implementation re-scanned the remainder of the input for
     // every unclosed tag, which is quadratic on repeated openers (a runaway
@@ -967,11 +1129,13 @@ export function parseXMLTags(text) {
     const openerRe = new RegExp(`<(${allTopTags.join('|')})(?=[\\s>/]|$)`, 'g');
     let match;
     while ((match = openerRe.exec(lower)) !== null) {
+      if (isOpenerInCdata(match.index)) continue;
       openings.push({ index: match.index, tag: match[1], startEnd: lower.indexOf('>', match.index) });
     }
     const closePositions = new Map();
     const closerRe = new RegExp(`</(${allTopTags.join('|')})>`, 'g');
     while ((match = closerRe.exec(lower)) !== null) {
+      if (isCloserInCdata(match.index)) continue;
       const positions = closePositions.get(match[1]);
       if (positions) positions.push(match.index);
       else closePositions.set(match[1], [match.index]);
@@ -1063,6 +1227,7 @@ export function parseXMLTags(text) {
           name: nameAttr[1],
           startIndex: paramStart,
           contentStart: tagClose + 1,
+          selfClosing: /\/\s*>$/.test(openTag),
         });
       }
       cursor = tagClose + 1;
@@ -1071,14 +1236,16 @@ export function parseXMLTags(text) {
     for (let i = 0; i < matches.length; i++) {
       const current = matches[i];
       const next = matches[i + 1];
-      const endTagIdx = findOutsideCdataInInner('</parameter>', current.contentStart);
+      const endTagIdx = current.selfClosing
+        ? -1
+        : findOutsideCdataInInner('</parameter>', current.contentStart);
       const endBound =
         endTagIdx !== -1 && (!next || endTagIdx < next.startIndex)
           ? endTagIdx
           : next
             ? next.startIndex
             : innerText.length;
-      const rawVal = innerText.substring(current.contentStart, endBound);
+      const rawVal = current.selfClosing ? '' : innerText.substring(current.contentStart, endBound);
       if (!FORBIDDEN_TOOL_PARAM_KEYS.has(current.name)) {
         params[current.name] = unwrapCdataOrUnescape(rawVal);
       }
@@ -1257,45 +1424,52 @@ function extractBalancedObjects(text) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escape = true;
-      continue;
-    }
-    if (!inString && (ch === '"' || ch === "'" || ch === '\u201C' || ch === '\u2018')) {
-      inString = true;
-      quoteChar = ch;
-      continue;
-    }
-    if (
-      inString &&
-      (ch === quoteChar ||
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escape = true;
+        continue;
+      }
+      if (
+        ch === quoteChar ||
         (quoteChar === '\u201C' && ch === '\u201D') ||
-        (quoteChar === '\u2018' && ch === '\u2019'))
-    ) {
-      inString = false;
-      quoteChar = '';
+        (quoteChar === '\u2018' && ch === '\u2019')
+      ) {
+        inString = false;
+        quoteChar = '';
+      }
       continue;
     }
-    if (!inString) {
-      if (ch === '{') {
-        openStack.push(i);
-      } else if (ch === '}') {
-        if (openStack.length > 0) {
-          const start = openStack.pop();
-          const candidate = text.substring(start, i + 1);
-          // If this span looks like a top-level candidate or contains agent keys, record it
-          if (
-            openStack.length === 0 ||
-            /["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|toolName|action|finish)["'\u201D\u2019]?\s*:/i.test(
-              candidate,
-            )
-          ) {
-            results.push(candidate);
-          }
+    if (openStack.length > 0 && (ch === '"' || ch === "'" || ch === '\u201C' || ch === '\u2018')) {
+      const isApostrophe =
+        (ch === "'" || ch === '\u2018') &&
+        i > 0 &&
+        /[A-Za-z0-9]/.test(text[i - 1]) &&
+        i + 1 < text.length &&
+        /[A-Za-z0-9]/.test(text[i + 1]);
+      if (!isApostrophe) {
+        inString = true;
+        quoteChar = ch;
+        continue;
+      }
+    }
+    if (ch === '{') {
+      openStack.push(i);
+    } else if (ch === '}') {
+      if (openStack.length > 0) {
+        const start = openStack.pop();
+        const candidate = text.substring(start, i + 1);
+        // If this span looks like a top-level candidate or contains agent keys, record it
+        if (
+          openStack.length === 0 ||
+          /["'\u201C\u2018]?(?:thought|thinking|think|tool|call_tool|toolName|action|finish)["'\u201D\u2019]?\s*:/i.test(
+            candidate,
+          )
+        ) {
+          results.push(candidate);
         }
       }
     }

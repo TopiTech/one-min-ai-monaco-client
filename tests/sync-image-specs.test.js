@@ -1,9 +1,12 @@
+import { jest } from '@jest/globals';
 import {
   extractParameterTables,
   extractNumericRange,
   toParam,
   buildSpec,
+  fetchText,
 } from '../scripts/sync-image-specs.js';
+import { validateGradleArgs } from '../scripts/android-build.js';
 
 describe('scripts/sync-image-specs', () => {
   test('extractParameterTables handles tables/rows with HTML attributes and deduplicates params', () => {
@@ -149,5 +152,46 @@ describe('scripts/sync-image-specs', () => {
     expect(spec.features.IMAGE_GENERATOR.models['flux-pro'].source).toBe(
       'https://docs.1min.ai/docs/api/ai-for-image/image-generator/alias-b',
     );
+  });
+
+  test('fetchText does not retry 404 responses and enforces MAX_DOC_PAGE_BYTES on text fallback', async () => {
+    const origFetch = global.fetch;
+    try {
+      const mock404 = jest.fn(async () => ({
+        ok: false,
+        status: 404,
+        statusText: 'Not Found',
+        headers: new Headers(),
+      }));
+      global.fetch = mock404;
+      await expect(fetchText('https://example.invalid/missing')).rejects.toThrow('404 Not Found');
+      expect(mock404).toHaveBeenCalledTimes(1);
+
+      const mockHuge = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers(),
+        body: null,
+        text: async () => 'x'.repeat(10 * 1024 * 1024 + 1),
+      }));
+      global.fetch = mockHuge;
+      await expect(fetchText('https://example.invalid/huge')).rejects.toThrow('Response too large');
+      expect(mockHuge).toHaveBeenCalledTimes(1);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  test('android-build validateGradleArgs rejects Windows cmd.exe metacharacters and allows safe flags', () => {
+    expect(validateGradleArgs(['assembleDebug', ':app:assembleRelease', '-Pabis=arm64-v8a'], true)).toEqual([
+      'assembleDebug',
+      ':app:assembleRelease',
+      '-Pabis=arm64-v8a',
+    ]);
+    for (const bad of ['%TEMP%', 'assembleDebug&whoami', 'a|b', 'a^b', '"quoted"', 'a\nb', '']) {
+      expect(() => validateGradleArgs([bad], true)).toThrow();
+    }
+    expect(() => validateGradleArgs(['ok\0bad'], false)).toThrow();
   });
 });

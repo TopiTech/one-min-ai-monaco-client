@@ -26,6 +26,9 @@ let _editorState = null;
 let _outputVisible = false;
 let _isRunning = false;
 let _languageChangedHandler = null;
+let _cursorDisposable = null;
+let _modelDisposable = null;
+let _modelLangDisposable = null;
 
 function safeStorageGet(key) {
   try {
@@ -227,7 +230,8 @@ function _bindCursorPositionUpdate() {
   };
 
   update();
-  instance.onDidChangeCursorPosition(update);
+  _cursorDisposable?.dispose?.();
+  _cursorDisposable = instance.onDidChangeCursorPosition(update);
 }
 
 function _bindLanguageBadge() {
@@ -241,8 +245,10 @@ function _bindLanguageBadge() {
   };
 
   update();
-  instance.onDidChangeModel(update);
-  instance.onDidChangeModelLanguage(update);
+  _modelDisposable?.dispose?.();
+  _modelLangDisposable?.dispose?.();
+  _modelDisposable = instance.onDidChangeModel(update);
+  _modelLangDisposable = instance.onDidChangeModelLanguage(update);
 
   badge.onclick = () => {
     const instance = _editorManager?.instance;
@@ -358,17 +364,27 @@ async function _runCurrentFile() {
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
       if (outputContent) {
         outputContent.textContent = res.output || res.stdout || '(出力なし)';
+        if (res.stdoutTruncated) {
+          outputContent.textContent += `\n... (${t('output_truncated', 'output truncated')})`;
+        }
         if (res.stderr) {
           outputContent.textContent += '\n\n--- stderr ---\n' + res.stderr;
+          if (res.stderrTruncated) {
+            outputContent.textContent += `\n... (${t('output_truncated', 'output truncated')})`;
+          }
+        }
+        if (res.timedOut) {
+          outputContent.textContent += `\n\n[${t('run_timed_out', 'Execution timed out')}]`;
         }
       }
       if (outputStatus) {
         const exitCode = res.exitCode ?? 0;
-        outputStatus.textContent =
-          exitCode === 0
+        outputStatus.textContent = res.timedOut
+          ? t('run_timed_out', 'Execution timed out')
+          : exitCode === 0
             ? t('run_success', { time: elapsed })
             : t('run_failed', { code: exitCode, time: elapsed });
-        outputStatus.className = `code-output-status ${exitCode === 0 ? 'ok' : 'err'}`;
+        outputStatus.className = `code-output-status ${!res.timedOut && exitCode === 0 ? 'ok' : 'err'}`;
       }
     } catch (e) {
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);

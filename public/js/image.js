@@ -41,7 +41,7 @@ function parseArrayParamValue(raw) {
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const dataMatch = /(?:^|,\s*)(data:)/i.exec(line);
+    const dataMatch = /(?:^|,\s*)(data:[a-z0-9.+-]+\/)/i.exec(line);
     if (!dataMatch) {
       for (const part of line.split(',')) {
         const trimmed = part.trim();
@@ -276,6 +276,15 @@ export function createImageManager(dom, options = {}) {
 
   function getSupportedQuickEditMap(capabilities = _capabilities) {
     if (!capabilities || !Array.isArray(capabilities.params)) return null;
+    if (capabilities.provider && capabilities.provider !== getActiveProvider()) {
+      return null;
+    }
+    if (capabilities.feature && capabilities.feature !== effectiveFeature()) {
+      return null;
+    }
+    if (capabilities.model && dom.imageModel?.value && capabilities.model !== dom.imageModel.value) {
+      return null;
+    }
     const byKey = new Map(capabilities.params.map((p) => [p.key, p]));
     const firstKey = (keys) => keys.find((k) => byKey.has(k)) || null;
 
@@ -428,7 +437,7 @@ export function createImageManager(dom, options = {}) {
     writeParamStore(videoCapabilityStoreKey(), collectVideoParams());
   }
 
-  function buildParamField(param, storedValue) {
+  function buildParamField(param, storedValue, scope = 'image') {
     const field = document.createElement('div');
     field.className =
       param.type === 'text' && param.multiline
@@ -449,9 +458,10 @@ export function createImageManager(dom, options = {}) {
         // model's enum and returns the accepted list when it rejects one.
         control = document.createElement('input');
         control.type = 'text';
-        control.setAttribute('list', `cap-options-${param.key}`);
+        const datalistId = `cap-options-${scope}-${param.key}`;
+        control.setAttribute('list', datalistId);
         const datalist = document.createElement('datalist');
-        datalist.id = `cap-options-${param.key}`;
+        datalist.id = datalistId;
         for (const option of param.options || []) {
           const optionEl = document.createElement('option');
           optionEl.value = String(option);
@@ -537,7 +547,15 @@ export function createImageManager(dom, options = {}) {
     return field;
   }
 
-  function renderGridParamControls({ sectionId, gridId, capabilities, storeKey, hiddenKeys, onPersist }) {
+  function renderGridParamControls({
+    sectionId,
+    gridId,
+    capabilities,
+    storeKey,
+    hiddenKeys,
+    onPersist,
+    scope = 'image',
+  }) {
     if (typeof document === 'undefined') return;
     const section = document.getElementById(sectionId);
     const grid = document.getElementById(gridId);
@@ -553,7 +571,7 @@ export function createImageManager(dom, options = {}) {
     }
     const stored = readParamStore(storeKey);
     for (const param of params) {
-      grid.appendChild(buildParamField(param, stored[param.key]));
+      grid.appendChild(buildParamField(param, stored[param.key], scope));
     }
     section.classList.remove('u-hidden');
 
@@ -588,11 +606,10 @@ export function createImageManager(dom, options = {}) {
   function syncVideoAspectOptions(aspectSelect, sizes) {
     if (!aspectSelect || typeof aspectSelect.appendChild !== 'function') return;
     if (_defaultVideoAspectOptions === null) {
-      const existing = Array.isArray(aspectSelect.children)
-        ? aspectSelect.children
-            .filter((el) => el && el.value !== undefined)
-            .map((el) => ({ value: String(el.value), label: String(el.textContent || el.value) }))
-        : [];
+      const children = aspectSelect.children ? Array.from(aspectSelect.children) : [];
+      const existing = children
+        .filter((el) => el && el.value !== undefined)
+        .map((el) => ({ value: String(el.value), label: String(el.textContent || el.value) }));
       _defaultVideoAspectOptions =
         existing.length > 0
           ? existing
@@ -666,6 +683,7 @@ export function createImageManager(dom, options = {}) {
       storeKey: videoCapabilityStoreKey(),
       hiddenKeys: videoHiddenParamKeys(capabilities),
       onPersist: () => persistCurrentVideoParams(),
+      scope: 'video',
     });
   }
 
@@ -819,7 +837,7 @@ export function createImageManager(dom, options = {}) {
             break;
           }
           const value = uploadedAssetValue(data);
-          if (!value) throw new Error(t('img_upload_failed', { error: 'no asset key returned' }));
+          if (!value) throw new Error('no asset key returned');
           addReferenceImage(value);
         } catch (err) {
           if (
@@ -1012,7 +1030,7 @@ export function createImageManager(dom, options = {}) {
     for (const control of grid.querySelectorAll('[data-param-key]')) {
       const key = control.dataset.paramKey;
       const type = control.dataset.paramType;
-      if (!key) continue;
+      if (!key || FORBIDDEN_PARAM_STORE_KEYS.has(key)) continue;
       if (type === 'boolean') {
         params[key] = Boolean(control.checked);
         continue;
@@ -1094,6 +1112,15 @@ export function createImageManager(dom, options = {}) {
       }
     }
     removeCardCriticalStyles(card);
+    card.querySelectorAll?.('video')?.forEach?.((vid) => {
+      try {
+        vid.pause?.();
+        vid.removeAttribute?.('src');
+        vid.load?.();
+      } catch {
+        // ignore video teardown errors
+      }
+    });
     releaseLazyImages(card, lazyObserver);
   }
 
@@ -1193,12 +1220,14 @@ export function createImageManager(dom, options = {}) {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('model-selected', (event) => {
         if (event?.detail?.type === 'video') {
+          clearStaleVideoCapabilities();
           if (_mediaMode === 'video' && hasVideoCapabilityUi()) {
             loadVideoCapabilities({ force: true });
           }
           return;
         }
         if (event?.detail?.type !== 'image' || _mediaMode === 'video') return;
+        clearStaleCapabilities();
         loadCapabilities({ force: true, fallbackOnUnsupported: true });
       });
       window.addEventListener('provider-changed', () => {
@@ -1250,6 +1279,7 @@ export function createImageManager(dom, options = {}) {
           }
         } else {
           clearStaleVideoCapabilities();
+          clearStaleCapabilities();
           loadCapabilities({ force: true, fallbackOnUnsupported: true });
         }
       });
@@ -1596,6 +1626,7 @@ export function createImageManager(dom, options = {}) {
     const existingCards = new Map();
     const cardUrls = new Map();
     gallery.querySelectorAll('.imageCard').forEach((card) => {
+      if (card.classList?.contains?.('videoCard') || card.classList?.contains?.('textResultCard')) return;
       const urls = new Set();
       card.querySelectorAll('img:not(.image-before)').forEach((imgEl) => {
         const key = imgEl.getAttribute?.('src') || imgEl.dataset?.src;
@@ -1631,16 +1662,26 @@ export function createImageManager(dom, options = {}) {
           const slider = document.createElement('div');
           slider.className = `image-comparison-slider ${cmpId}`;
 
+          const handleSliderImgError = function () {
+            this.classList.add('is-error-hidden');
+            const errorSpan = document.createElement('span');
+            errorSpan.className = 'img-error-placeholder';
+            errorSpan.textContent = t('img_load_failed');
+            this.after(errorSpan);
+          };
+
           const afterImg = document.createElement('img');
           afterImg.src = url;
           afterImg.alt = 'After';
           afterImg.className = 'image-after';
+          afterImg.onerror = handleSliderImgError;
           slider.appendChild(afterImg);
 
           const beforeImg = document.createElement('img');
           beforeImg.src = sourceUrl;
           beforeImg.alt = 'Before';
           beforeImg.className = 'image-before';
+          beforeImg.onerror = handleSliderImgError;
           slider.appendChild(beforeImg);
 
           const range = document.createElement('input');
@@ -1899,19 +1940,25 @@ export function createImageManager(dom, options = {}) {
     const provider = getActiveProvider();
     const model = effectiveVideoModelId();
 
+    const videoCapsMatch =
+      Boolean(_videoCapabilities) &&
+      (!_videoCapabilities.provider || _videoCapabilities.provider === provider) &&
+      (!_videoCapabilities.model || _videoCapabilities.model === model);
     const hasCatalogParams =
       provider === '1forall' &&
+      videoCapsMatch &&
       _videoCapabilities?.provider === '1forall' &&
       Array.isArray(_videoCapabilities?.params) &&
       _videoCapabilities.params.length > 0;
     const hasCatalogSizes =
       provider === '1forall' &&
+      videoCapsMatch &&
       _videoCapabilities?.provider === '1forall' &&
       Array.isArray(_videoCapabilities?.sizes) &&
       _videoCapabilities.sizes.length > 0;
     const videoParams = hasCatalogParams ? collectVideoParams() : {};
     const videoMediaKeys = new Set(
-      (_videoCapabilities?.params || [])
+      (videoCapsMatch ? _videoCapabilities?.params || [] : [])
         .filter(
           (p) =>
             p.type === 'image' ||
@@ -1935,7 +1982,11 @@ export function createImageManager(dom, options = {}) {
     // offers 1:1, so surface that before spending a request instead of letting
     // the server reject it as a generic failure.
     const aspectRatio = document.getElementById('videoAspectRatio')?.value || '16:9';
-    if (String(model).toLowerCase().includes('sora') && !['16:9', '9:16'].includes(aspectRatio)) {
+    if (
+      provider === '1min' &&
+      String(model).toLowerCase().includes('sora') &&
+      !['16:9', '9:16'].includes(aspectRatio)
+    ) {
       toast.warning(t('video_sora_aspect_unsupported', { aspect: aspectRatio }));
       return;
     }
@@ -1975,6 +2026,7 @@ export function createImageManager(dom, options = {}) {
         signal: generationController?.signal,
         body: JSON.stringify(requestBody),
       });
+      if (generationController?.signal?.aborted) return;
       if (dom.assetResult) dom.assetResult.textContent = JSON.stringify(data, null, 2);
 
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
@@ -2180,13 +2232,18 @@ export function createImageManager(dom, options = {}) {
         });
       }
 
+      if (generationController?.signal?.aborted) return;
       const jobId = data?.jobId || data?.code_ref || data?.aiRecord?.uuid;
+      const hasImmediateTextResult =
+        TEXT_OUTPUT_FEATURES.has(feature) &&
+        Boolean(findTextCandidate(data?.aiRecord || data) || findTextCandidate(data));
       // Both providers can answer with an async job id for generate as well as
       // edit (1forall forces the native route when reference images are used),
       // so poll whenever the response carries no finished images and is not already complete.
       const isPending =
-        hasPendingJobStatus(data) ||
-        Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0);
+        !hasImmediateTextResult &&
+        (hasPendingJobStatus(data) ||
+          Boolean(jobId && !isCompletedStatus(data) && extractImages(data).length === 0));
 
       if (isPending && jobId) {
         data = await pollJobUntilComplete({
@@ -2297,7 +2354,7 @@ export function createImageManager(dom, options = {}) {
     const clearBtn = dom.clearImageBtn;
     const imgToImgParams = document.getElementById('imageToImageParams');
     const textToImgParams = document.getElementById('textToImageParams');
-    const value = (imageUrl || input?.value || '').trim();
+    const value = String(imageUrl !== undefined ? imageUrl : input?.value || '').trim();
     const isFeatureMode = isGenericFeatureMode();
 
     const currentModelId = dom.imageModel?.value;

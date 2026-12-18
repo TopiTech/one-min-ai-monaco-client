@@ -137,11 +137,14 @@ function decodeDataUrl(dataUrl) {
   // payloads as PNG uploads. Types the upload format mapping cannot express
   // are rejected instead of mislabeled.
   const sniffed = sniffImageMimeType(buffer);
-  const mimeType = sniffed || match[1].toLowerCase();
-  if (!SNIFFABLE_IMAGE_MIMES.includes(mimeType)) {
-    throw new HttpError(415, `unsupported image type for upload: ${mimeType}`, 'INVALID_IMAGE_TYPE');
+  if (!sniffed || !SNIFFABLE_IMAGE_MIMES.includes(sniffed)) {
+    throw new HttpError(
+      415,
+      `unsupported image type for upload: ${sniffed || match[1].toLowerCase()}`,
+      'INVALID_IMAGE_TYPE',
+    );
   }
-  return new Blob([buffer], { type: mimeType });
+  return new Blob([buffer], { type: sniffed });
 }
 
 async function readBoundedUploadBytes(response, maxBytes) {
@@ -316,11 +319,12 @@ function extensionForMimeType(type) {
 
 /** Filename wins over MIME type because it is what the user picked. */
 function resolveUploadFormat(blob, filename) {
-  const match = String(filename || '').match(/\.(jpe?g|png|webp)$/i);
+  const match = String(filename || '').match(/\.(jpe?g|png|webp|gif)$/i);
   if (match) {
     const ext = match[1].toLowerCase();
     if (ext.startsWith('jp')) return { ext: 'jpg', format: 'jpeg' };
     if (ext === 'webp') return { ext: 'webp', format: 'webp' };
+    if (ext === 'gif') return { ext: 'gif', format: 'gif' };
     return { ext: 'png', format: 'png' };
   }
   return extensionForMimeType(blob?.type);

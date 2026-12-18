@@ -412,6 +412,7 @@ async function processCommandStream(res, stepId, t, signal) {
     const toggle = resultBox.previousElementSibling;
     if (toggle) {
       toggle.classList.remove('u-hidden');
+      toggle.setAttribute('aria-expanded', 'true');
       const span = toggle.querySelector('span');
       if (span) span.textContent = t('hide_output');
     }
@@ -446,16 +447,17 @@ async function processCommandStream(res, stepId, t, signal) {
 
   const processBlock = (block) => {
     let eventName = 'message';
-    let data = '';
+    const dataLines = [];
     for (const line of block.split(/\r?\n/)) {
       const trimmedLine = line.trim();
       if (trimmedLine.startsWith('event:')) {
         eventName = trimmedLine.slice(6).trim() || 'message';
       } else if (trimmedLine.startsWith('data:')) {
         const val = trimmedLine.slice(5);
-        data += val.startsWith(' ') ? val.slice(1) : val;
+        dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
       }
     }
+    const data = dataLines.join('\n');
 
     if (data) {
       try {
@@ -702,7 +704,7 @@ export function createAgentRuntime({
     let oldContent = '';
     let existed = false;
 
-    const currentRes = await api(readUrl, { raw: true, manageStatus: true, signal });
+    const currentRes = await api(readUrl, { raw: true, manageStatus: false, signal });
     if (currentRes.ok) {
       const currentData = await currentRes.json().catch(() => ({}));
       oldContent = typeof currentData?.content === 'string' ? currentData.content : '';
@@ -732,7 +734,7 @@ export function createAgentRuntime({
     // Re-read immediately before writing: the approval dialog may have sat
     // open while the file changed on disk (another tab or editor). Never
     // overwrite intervening changes the user never saw in the diff.
-    const recheckRes = await api(readUrl, { raw: true, manageStatus: true, signal });
+    const recheckRes = await api(readUrl, { raw: true, manageStatus: false, signal });
     let changedDuringReview;
     if (recheckRes.ok) {
       const recheckData = await recheckRes.json().catch(() => ({}));
@@ -819,6 +821,16 @@ export function createAgentRuntime({
       if (
         await showDiffDialogEvent(filePath, current.content, preview.newContent ?? current.content, signal)
       ) {
+        const recheck = await api(
+          `/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(fullPath)}`,
+          { signal },
+        );
+        if (recheck.content !== current.content) {
+          return {
+            text: `ファイル ${filePath} は確認中に変更されました。中止しました。最新の内容を確認してから再実行してください。`,
+            success: false,
+          };
+        }
         const res = await api(`/api/agent/sessions/${sessionId}/diff`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -926,7 +938,7 @@ export function createAgentRuntime({
         body: JSON.stringify({ command, cwd: workspaceRoot }),
         signal,
         raw: true,
-        manageStatus: true,
+        manageStatus: false,
         // A streamed command can run up to COMMAND_TIMEOUT_MS (10 min max).
         // Without an explicit timeout the default 60 s request deadline would
         // abort the body mid-command.
@@ -999,7 +1011,7 @@ export function createAgentRuntime({
                 body: JSON.stringify({ approvalToken: runRes.approvalToken }),
                 signal,
                 raw: true,
-                manageStatus: true,
+                manageStatus: false,
                 // Same 10-minute ceiling as the command stream itself.
                 timeout: 600000,
               });
@@ -1103,7 +1115,7 @@ export function createAgentRuntime({
             `エージェントセッションが開始されました。\nワークスペース: ${workspaceRoot}`,
           );
         } catch (e) {
-          if (e?.name === 'AbortError') return;
+          if (e?.name === 'AbortError' || loopSignal.aborted) return;
           addTimelineStepAndPrune(
             'error',
             'セッション作成失敗',
@@ -1183,6 +1195,16 @@ export function createAgentRuntime({
 
       while (state.agent.active && !loopSignal.aborted && loopCount < maxLoops) {
         loopCount++;
+        if (Array.isArray(state.agent.pendingFeedback) && state.agent.pendingFeedback.length > 0) {
+          const queued = state.agent.pendingFeedback.splice(0);
+          for (const fb of queued) {
+            state.agent.history.push({
+              role: 'user',
+              content: capAgentMessageContent(`【ユーザーの追加フィードバック】\n${fb}`),
+            });
+          }
+          await trimHistory(state.agent.history, undefined, loopSignal);
+        }
         setAgentStatus(t('agent_status_thinking', '思考中...'), 'thinking');
 
         // Re-inject a fresh system prompt on every iteration so the model
@@ -1272,7 +1294,7 @@ export function createAgentRuntime({
             if (networkRetryCount < maxNetworkRetries) {
               addTimelineStepAndPrune(
                 'warn',
-                `AI通信リトライ (${networkRetryCount}/${maxNetworkRetries})`,
+                `AI通信リトライ (${networkRetryCount}/${Math.max(1, maxNetworkRetries - 1)})`,
                 `AIとの通信に失敗しました (${e.message})。3秒後に自動再試行します...`,
               );
               try {
@@ -1514,6 +1536,9 @@ export function createAgentRuntime({
 
   return {
     runAgentLoop,
+    invalidateActiveRun: () => {
+      _activeRunId++;
+    },
     cleanupPendingApprovals,
     pruneAgentTimeline,
   };

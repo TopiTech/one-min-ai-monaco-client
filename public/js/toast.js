@@ -327,21 +327,43 @@ function toastInfo(message, options = {}) {
   return showToast(message, { ...options, type: 'info' });
 }
 
+let _toastDialogSeq = 0;
+
+function restoreFocusIfConnected(el) {
+  if (el && el.isConnected !== false && typeof el.focus === 'function') {
+    try {
+      el.focus();
+    } catch {
+      // Ignore focus restoration errors
+    }
+  }
+}
+
 /**
  * Prompt dialog replacement (returns Promise resolving to string or null)
  */
 function toastPrompt(message, defaultValue = '', options = {}) {
   return new Promise((resolve) => {
-    const { confirmText = t('toast_confirm'), cancelText = t('btn_cancel'), type = 'info' } = options;
+    const { confirmText = t('toast_confirm'), cancelText = t('btn_cancel'), type = 'info', signal } = options;
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
 
+    const previouslyFocused = document.activeElement;
+    const msgId = `toast-dialog-msg-${++_toastDialogSeq}`;
     const toast = document.createElement('div');
     toast.className = `toast toast-${type} toast--prompt`;
+    toast.setAttribute?.('role', 'dialog');
+    toast.setAttribute?.('aria-modal', 'true');
+    toast.setAttribute?.('aria-labelledby', msgId);
 
     const content = document.createElement('div');
     content.className = 'toast-content';
 
     const msgEl = document.createElement('div');
     msgEl.className = 'toast-prompt-message';
+    msgEl.id = msgId;
     msgEl.textContent = message;
 
     const inputEl = document.createElement('input');
@@ -357,13 +379,16 @@ function toastPrompt(message, defaultValue = '', options = {}) {
 
     let settled = false;
     let onKey;
+    const onAbort = () => finish(null);
     const dialogToken = {};
     const finish = (value) => {
       if (settled) return;
       settled = true;
       unregisterDialog(dialogToken);
       if (onKey) document.removeEventListener('keydown', onKey);
+      signal?.removeEventListener?.('abort', onAbort);
       removeToast(toast);
+      restoreFocusIfConnected(previouslyFocused);
       resolve(value);
     };
 
@@ -387,6 +412,7 @@ function toastPrompt(message, defaultValue = '', options = {}) {
 
     toastContainer.appendChild(toast);
     registerDialog(dialogToken);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
 
     inputEl.focus();
     inputEl.select();
@@ -395,6 +421,8 @@ function toastPrompt(message, defaultValue = '', options = {}) {
       if (e.isComposing || e.keyCode === 229) return;
       if (!isTopDialog(dialogToken)) return;
       if (e.key === 'Escape') {
+        e.preventDefault?.();
+        e.stopPropagation?.();
         finish(null);
       } else if (
         e.key === 'Enter' &&
@@ -413,13 +441,28 @@ function toastPrompt(message, defaultValue = '', options = {}) {
  */
 function toastConfirm(message, options = {}) {
   return new Promise((resolve) => {
-    const { confirmText = t('toast_confirm'), cancelText = t('btn_cancel'), type = 'warning' } = options;
+    const {
+      confirmText = t('toast_confirm'),
+      cancelText = t('btn_cancel'),
+      type = 'warning',
+      signal,
+    } = options;
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
 
+    const previouslyFocused = document.activeElement;
+    const msgId = `toast-dialog-msg-${++_toastDialogSeq}`;
     const toast = document.createElement('div');
     toast.className = `toast toast-${type} toast--confirm`;
+    toast.setAttribute?.('role', 'dialog');
+    toast.setAttribute?.('aria-modal', 'true');
+    toast.setAttribute?.('aria-labelledby', msgId);
 
     const content = document.createElement('div');
     content.className = 'toast-content';
+    content.id = msgId;
     content.textContent = message;
 
     const actions = document.createElement('div');
@@ -427,13 +470,16 @@ function toastConfirm(message, options = {}) {
 
     let settled = false;
     let onKey;
+    const onAbort = () => finish(false);
     const dialogToken = {};
     const finish = (value) => {
       if (settled) return;
       settled = true;
       unregisterDialog(dialogToken);
       if (onKey) document.removeEventListener('keydown', onKey);
+      signal?.removeEventListener?.('abort', onAbort);
       removeToast(toast);
+      restoreFocusIfConnected(previouslyFocused);
       resolve(value);
     };
 
@@ -457,11 +503,16 @@ function toastConfirm(message, options = {}) {
 
     toastContainer.appendChild(toast);
     registerDialog(dialogToken);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    cancelBtn.focus?.();
 
     // Escape key to cancel (only the newest dialog reacts)
     onKey = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (!isTopDialog(dialogToken)) return;
       if (e.key === 'Escape') {
+        e.preventDefault?.();
+        e.stopPropagation?.();
         finish(false);
       }
     };

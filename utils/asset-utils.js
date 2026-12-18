@@ -36,6 +36,43 @@ export function isS3BucketUrl(parsed, buckets, { allowExactHost = false, allowDa
   return false;
 }
 
+function hasDisallowedProxyKeyChar(value) {
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i);
+    if (ch <= 0x1f || ch === 0x7f || ch === 0x3f || ch === 0x23 || ch === 0x5c) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a proxy `key` parameter is safe to append to the asset base URL.
+ * Rejects control characters, `?`, `#`, `\`, path-traversal segments (`.`, `..`)
+ * across repeated percent-decoding passes, and malformed or over-encoded escapes.
+ * @param {unknown} key
+ * @returns {boolean}
+ */
+export function isSafeAssetProxyKey(key) {
+  if (typeof key !== 'string' || !key || key.length > 2048) return false;
+  let decoded = key;
+  for (let pass = 0; pass < 4; pass++) {
+    if (hasDisallowedProxyKeyChar(decoded)) return false;
+    if (decoded.split('/').some((segment) => segment === '..' || segment === '.')) return false;
+    let next;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) return true;
+    decoded = next;
+  }
+  // Still encoded after four passes: refuse rather than guess what a server
+  // further down the chain would decode it to.
+  return false;
+}
+
 /**
  * Unwraps an internal `/api/assets/proxy?url=...` reference back to its decoded
  * upstream HTTPS/HTTP URL so external provider endpoints (e.g. 1forall.ai) receive
@@ -57,7 +94,10 @@ export function unwrapAssetProxyUrl(rawUrl) {
       }
       const keyParam = parsedProxy.searchParams.get('key');
       if (keyParam && keyParam.trim()) {
-        return `${serverConfig.assetBaseUrl.replace(/\/$/, '')}/${keyParam.trim().replace(/^\//, '')}`;
+        const trimmedKey = keyParam.trim();
+        if (isSafeAssetProxyKey(trimmedKey)) {
+          return `${serverConfig.assetBaseUrl.replace(/\/$/, '')}/${trimmedKey.replace(/^\//, '')}`;
+        }
       }
     }
   } catch {

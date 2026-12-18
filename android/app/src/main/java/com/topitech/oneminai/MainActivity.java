@@ -52,7 +52,10 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.file.Files;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +65,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -626,6 +630,19 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private static final String ACTION_OPEN_VIEW = "com.topitech.oneminai.ACTION_OPEN_VIEW";
+
+    private void executeShareTask(Runnable task) {
+        if (isDestroyed() || isFinishing() || shareExecutor.isShutdown()) {
+            return;
+        }
+        try {
+            shareExecutor.execute(task);
+        } catch (RejectedExecutionException e) {
+            Log.w(TAG, "Share executor rejected task during teardown", e);
+        }
+    }
+
     private void handleIncomingIntent(Intent intent, boolean notifyWhenReady) {
         if (intent == null) {
             return;
@@ -636,15 +653,21 @@ public class MainActivity extends BridgeActivity {
         final List<Uri> streamUris = new ArrayList<>();
 
         try {
-            String targetView = intent.getStringExtra("target_view");
-            boolean newChat = intent.getBooleanExtra("new_chat", false);
-            if (targetView != null && !targetView.isEmpty()) {
-                payload.put("view", targetView);
-                hasPayload = true;
-            }
-            if (newChat) {
-                payload.put("newChat", true);
-                hasPayload = true;
+            if (ACTION_OPEN_VIEW.equals(action)) {
+                String targetView = intent.getStringExtra("target_view");
+                boolean newChat = intent.getBooleanExtra("new_chat", false);
+                if (
+                    "chat".equals(targetView) ||
+                    "image".equals(targetView) ||
+                    "settings".equals(targetView)
+                ) {
+                    payload.put("view", targetView);
+                    hasPayload = true;
+                }
+                if (newChat) {
+                    payload.put("newChat", true);
+                    hasPayload = true;
+                }
             }
 
             if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
@@ -680,7 +703,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         final boolean baseHasPayload = hasPayload;
-        shareExecutor.execute(() -> {
+        executeShareTask(() -> {
             List<StagedShareFile> newlyStaged = new ArrayList<>();
             JSONArray filesArr = new JSONArray();
             try {
@@ -738,6 +761,7 @@ public class MainActivity extends BridgeActivity {
         if (prevFiles == null) {
             return;
         }
+        final List<StagedShareFile> toDelete = new ArrayList<>();
         for (int i = 0; i < prevFiles.length(); i++) {
             JSONObject item = prevFiles.optJSONObject(i);
             if (item == null) {
@@ -746,11 +770,18 @@ public class MainActivity extends BridgeActivity {
             String fileId = item.optString("id", "");
             if (!fileId.isEmpty()) {
                 StagedShareFile removed = stagedShareFiles.remove(fileId);
-                if (removed != null && removed.file.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    removed.file.delete();
+                if (removed != null) {
+                    toDelete.add(removed);
                 }
             }
+        }
+        if (toDelete.isEmpty()) {
+            return;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            executeShareTask(() -> deleteStagedList(toDelete));
+        } else {
+            deleteStagedList(toDelete);
         }
     }
 
@@ -942,9 +973,11 @@ public class MainActivity extends BridgeActivity {
         Uri parsed = Uri.parse(url);
         String scheme = parsed.getScheme();
         String host = parsed.getHost();
+        int port = parsed.getPort();
         return (
-            ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) &&
-            ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host))
+            "https".equalsIgnoreCase(scheme) &&
+            ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equalsIgnoreCase(host)) &&
+            (port == -1 || port == 443)
         );
     }
 
@@ -1510,10 +1543,22 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static boolean isSymbolicLink(File target) throws IOException {
+        try {
+            StructStat stat = Os.lstat(target.getAbsolutePath());
+            return OsConstants.S_ISLNK(stat.st_mode);
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ENOENT) {
+                return false;
+            }
+            throw new IOException("Failed to inspect path: " + target, e);
+        }
+    }
+
     private static void deleteRecursively(File target) throws IOException {
         // Never follow symlinks during upgrade cleanup: delete the link
         // itself instead of recursively deleting its target's contents.
-        if (Files.isSymbolicLink(target.toPath())) {
+        if (isSymbolicLink(target)) {
             if (!target.delete()) {
                 throw new IOException("Failed to delete old asset path: " + target);
             }

@@ -558,7 +558,8 @@ describe('Frontend review fixes', () => {
 
   test('createConversation forwards the active provider to the BFF', async () => {
     const source = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf-8');
-    expect(source).toMatch(/api\('\/api\/conversations'[\s\S]{0,240}provider: getActiveProvider\(\)/);
+    expect(source).toContain('const requestProvider = getActiveProvider();');
+    expect(source).toMatch(/api\('\/api\/conversations'[\s\S]{0,240}provider: requestProvider/);
   });
 });
 

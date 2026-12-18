@@ -77,6 +77,24 @@ export function booleanFlagInput(defaultValue = false) {
 }
 
 /**
+ * Strictly parses optional boolean flags, returning `undefined` when omitted,
+ * null, or blank so provider/catalog defaults remain intact.
+ */
+export function optionalBooleanFlagInput() {
+  return z.preprocess((val) => {
+    if (val === undefined || val === null) return undefined;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'string') {
+      const trimmed = val.trim().toLowerCase();
+      if (trimmed === '') return undefined;
+      if (trimmed === 'true') return true;
+      if (trimmed === 'false') return false;
+    }
+    return val;
+  }, z.boolean().optional());
+}
+
+/**
  * Binds an AbortController to `res` close before headers finish so upstream
  * calls abort promptly on client disconnect, with a cleanup callback for finally.
  *
@@ -125,7 +143,7 @@ export const outputCompressionSchema = z
       return val;
     },
     z
-      .any()
+      .unknown()
       .superRefine((val, ctx) => {
         if (val === undefined) return;
         if (typeof val !== 'number' && typeof val !== 'string') {
@@ -135,7 +153,15 @@ export const outputCompressionSchema = z
           });
           return;
         }
-        const n = Number(val);
+        const trimmed = typeof val === 'string' ? val.trim() : null;
+        if (trimmed !== null && !/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'output_compression must be a finite number',
+          });
+          return;
+        }
+        const n = trimmed !== null ? Number(trimmed) : Number(val);
         if (isNaN(n) || !Number.isFinite(n)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -152,7 +178,7 @@ export const outputCompressionSchema = z
       })
       .transform((val) => {
         if (val === undefined) return undefined;
-        return Number(val);
+        return typeof val === 'string' ? Number(val.trim()) : Number(val);
       }),
   )
   .optional();

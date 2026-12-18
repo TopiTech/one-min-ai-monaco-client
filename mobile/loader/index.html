@@ -41,7 +41,8 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
+        padding: calc(24px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px))
+          calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px));
         background: radial-gradient(circle at 20% 15%, var(--accent-tint), transparent 55%), var(--bg);
         color: var(--fg);
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -144,8 +145,8 @@
       <div class="brand-badge" aria-hidden="true">1m</div>
       <div id="spinner" class="spinner" aria-hidden="true"></div>
       <h1 id="statusTitle">1min AI Client</h1>
-      <p id="statusMessage">ローカル AI エンジンを起動しています...</p>
-      <div id="stagePill" class="stage-pill">Node.js BFF 初期化中</div>
+      <p id="statusMessage" role="status" aria-live="polite">ローカル AI エンジンを起動しています...</p>
+      <div id="stagePill" class="stage-pill" aria-live="polite">Node.js BFF 初期化中</div>
       <div id="errorBox" class="error-box" role="alert"></div>
       <button id="retryBtn" type="button" class="retry-btn">再試行</button>
     </main>

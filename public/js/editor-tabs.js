@@ -387,7 +387,8 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const normCand = normalizePathForCompare(candidatePath);
     const normBase = normalizePathForCompare(basePath);
     if (!normBase) return false;
-    return normCand === normBase || normCand.startsWith(normBase + '/');
+    const prefix = normBase.endsWith('/') ? normBase : normBase + '/';
+    return normCand === normBase || normCand.startsWith(prefix);
   }
 
   function computeRenamedPath(candidatePath, oldBase, newBase) {
@@ -399,9 +400,12 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
     const normOld = normalizePathForCompare(oldBase);
     if (!normOld) return null;
     if (normCand === normOld) return strippedNew;
-    if (!normCand.startsWith(normOld + '/')) return null;
-    const suffix = strippedCand.slice(normOld.length);
-    return strippedNew + suffix;
+    const prefix = normOld.endsWith('/') ? normOld : normOld + '/';
+    if (!normCand.startsWith(prefix)) return null;
+    const suffix = normOld.endsWith('/')
+      ? strippedCand.slice(normOld.length - 1)
+      : strippedCand.slice(normOld.length);
+    return strippedNew === '/' ? suffix : strippedNew + suffix;
   }
 
   function handlePathDeleted(deletedPath) {
@@ -472,12 +476,12 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
         editorState.openTabs[i] = updatedPath;
       }
 
-      if (
-        editorState.readOnlyFiles &&
-        Object.prototype.hasOwnProperty.call(editorState.readOnlyFiles, tabPath)
-      ) {
-        editorState.readOnlyFiles[updatedPath] = editorState.readOnlyFiles[tabPath];
-        delete editorState.readOnlyFiles[tabPath];
+      if (_saveChains.has(tabPath)) {
+        const movedWrite = _saveChains.get(tabPath);
+        _saveChains.delete(tabPath);
+        if (!_saveChains.has(updatedPath)) {
+          _saveChains.set(updatedPath, movedWrite);
+        }
       }
 
       const wasDirty = editorManager.isDirty?.(tabPath) || false;
@@ -501,6 +505,16 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
             newModel.setValue(content);
           }
         }
+      }
+
+      if (
+        editorState.readOnlyFiles &&
+        Object.prototype.hasOwnProperty.call(editorState.readOnlyFiles, tabPath)
+      ) {
+        if (!destPreservedDirty) {
+          editorState.readOnlyFiles[updatedPath] = editorState.readOnlyFiles[tabPath];
+        }
+        delete editorState.readOnlyFiles[tabPath];
       }
 
       if (editorState.activeFilePath === tabPath) {

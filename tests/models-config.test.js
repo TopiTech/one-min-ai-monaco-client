@@ -431,20 +431,13 @@ describe('config/models.js', () => {
         for (const r of resolversWave1) r(okJson([{ type: 'CHAT', id: 'm1', label: 'M1' }]));
         await p1;
 
-        // Now p2's wave 2 starts (6 feature calls, then 1 compat catalog call)
-        for (let i = 0; i < 20 && resolversWave2.length < 6; i++) {
+        // Now p2's wave 2 starts (6 feature calls + 1 compat catalog call in parallel)
+        for (let i = 0; i < 20 && resolversWave2.length < 7; i++) {
           await new Promise((r) => setTimeout(r, 5));
         }
-        expect(resolversWave2).toHaveLength(6);
+        expect(resolversWave2).toHaveLength(7);
         for (const r of resolversWave2.splice(0)) {
           r(okJson([{ type: 'CHAT', id: 'm2', label: 'M2' }]));
-        }
-        // Resolve the compat catalog call that follows Promise.allSettled
-        for (let i = 0; i < 20 && resolversWave2.length < 1; i++) {
-          await new Promise((r) => setTimeout(r, 5));
-        }
-        for (const r of resolversWave2.splice(0)) {
-          r(okJson([]));
         }
         await p2;
       } finally {

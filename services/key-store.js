@@ -407,11 +407,23 @@ export async function deleteApiKey(providerId) {
  * Returns safe status metadata for all supported providers (never plaintext keys).
  */
 export function getProvidersKeyStatus() {
+  const stored = loadStoredKeysSync();
   /** @type {Record<string, {provider: string, configured: boolean, source: string, masked: string|null}>} */
   const status = {};
   for (const providerId of SUPPORTED_PROVIDERS) {
-    const key = getApiKey(providerId);
-    const source = getApiKeySource(providerId);
+    if (storedKeysUnavailable) {
+      status[providerId] = {
+        provider: providerId,
+        configured: false,
+        source: 'none',
+        masked: null,
+      };
+      continue;
+    }
+    const uiKey = stored && Object.hasOwn(stored, providerId) ? stored[providerId] : '';
+    const envKey = uiKey ? '' : getEnvApiKey(providerId);
+    const key = uiKey || envKey;
+    const source = uiKey ? 'ui' : envKey ? 'env' : 'none';
     status[providerId] = {
       provider: providerId,
       configured: Boolean(key),

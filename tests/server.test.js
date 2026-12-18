@@ -425,10 +425,12 @@ describe('Server Factory', () => {
     });
 
     test('does not mark first-party JS as immutable but keeps nosniff', () => {
-      const res = makeRes();
-      setStaticCacheHeaders(res, path.join('repo', 'public', 'js', 'api.js'));
-      expect(res.headers['Cache-Control']).toBeUndefined();
-      expect(res.headers['X-Content-Type-Options']).toBe('nosniff');
+      for (const file of ['api.js', 'mod.mjs', 'UPPER.JS']) {
+        const res = makeRes();
+        setStaticCacheHeaders(res, path.join('repo', 'public', 'js', file));
+        expect(res.headers['Cache-Control']).toBeUndefined();
+        expect(res.headers['X-Content-Type-Options']).toBe('nosniff');
+      }
     });
 
     test('non-JS static files get no nosniff or cache override', () => {

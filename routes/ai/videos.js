@@ -8,8 +8,8 @@ import { getOneForAllVideoModel, getVideoModels } from '../../config/models.js';
 import { describeOneForAllVideo, normalizeReferenceImages } from '../../services/image-schema.js';
 import {
   bindRequestAbortSignal,
-  booleanFlagInput,
   handleAbortedOrNext,
+  optionalBooleanFlagInput,
   optionalNumberInput,
   optionalTrimmedString,
 } from './utils.js';
@@ -160,8 +160,8 @@ const videoGenerateSchema = z
         .optional(),
     ),
     resolution: optionalTrimmedString(32),
-    audio: booleanFlagInput(undefined),
-    generateAudio: booleanFlagInput(undefined),
+    audio: optionalBooleanFlagInput(),
+    generateAudio: optionalBooleanFlagInput(),
     negativePrompt: optionalTrimmedString(5000),
     mode: optionalTrimmedString(64),
     version: optionalTrimmedString(32),

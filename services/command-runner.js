@@ -175,8 +175,13 @@ function parseCommand(command) {
     }
 
     if (quote) {
-      // Handle escaped quotes inside quoted strings (e.g., "it's", "say \"hello\"")
-      if (char === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === quote) {
+      // Handle escaped quotes and escaped backslashes inside quoted strings
+      // (e.g., "say \"hello\"", "foo\\" so the trailing quote closes properly)
+      if (
+        char === '\\' &&
+        i + 1 < trimmed.length &&
+        (trimmed[i + 1] === quote || (quote === '"' && trimmed[i + 1] === '\\'))
+      ) {
         escaped = true;
         continue;
       }
@@ -543,7 +548,11 @@ function stripQuotedContents(command) {
       continue;
     }
     if (quote) {
-      if (char === '\\' && i + 1 < command.length && command[i + 1] === quote) {
+      if (
+        char === '\\' &&
+        i + 1 < command.length &&
+        (command[i + 1] === quote || (quote === '"' && command[i + 1] === '\\'))
+      ) {
         escaped = true;
         continue;
       }

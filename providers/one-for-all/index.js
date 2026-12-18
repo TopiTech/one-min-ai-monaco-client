@@ -638,7 +638,11 @@ export const oneForAllProvider = {
       return buildOneForAllSubmitResponse(data, selectedModel, 'image');
     }
 
-    const requested = Number(effectiveParams.num_outputs ?? effectiveParams.n ?? 1);
+    const rawRequested = effectiveParams.num_outputs ?? effectiveParams.n ?? 1;
+    const requested =
+      typeof rawRequested === 'number' || (typeof rawRequested === 'string' && rawRequested.trim() !== '')
+        ? Number(rawRequested)
+        : 1;
     const n = Math.min(
       Math.max(Number.isFinite(requested) ? Math.round(requested) : 1, 1),
       ONE_FOR_ALL_SYNC_MAX_IMAGES,

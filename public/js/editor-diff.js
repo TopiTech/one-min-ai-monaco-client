@@ -251,9 +251,80 @@ export function createDiffDialog({ t, getThemeName }) {
       });
       resizeObserver.observe(container);
 
-      await waitForDiffLayout(container, diffEditor);
-      if (signal?.aborted) {
+      if (signal) {
+        onAbort = () => settleRef.current?.(false);
+        if (signal.aborted) {
+          cleanupSession();
+          return false;
+        }
+        signal.addEventListener?.('abort', onAbort, { once: true });
+      }
+
+      const settleRef = { current: null };
+      let settled = false;
+      let resolveDialog = null;
+      const settle = (accepted) => {
+        if (settled) return;
+        settled = true;
         cleanupSession();
+        if (resolveDialog) resolveDialog(accepted);
+      };
+      settleRef.current = settle;
+
+      onKeyDown = (event) => {
+        if (event.key === 'Escape' && modal && !modal.classList.contains('u-hidden')) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          settle(false);
+          return;
+        }
+        if (event.key === 'Tab' && modal && !modal.classList.contains('u-hidden')) {
+          const focusable = modal.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          );
+          if (focusable.length > 0) {
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+        }
+      };
+
+      onBackdropClick = (event) => {
+        if (event.target === modal) {
+          settle(false);
+        }
+      };
+
+      if (inlineToggle) {
+        inlineToggle.onchange = (event) => {
+          const inline = event.target.checked;
+          try {
+            localStorage.setItem('diffRenderInline', String(inline));
+          } catch {
+            // Ignore storage quota/access errors
+          }
+          if (diffEditor) {
+            diffEditor.updateOptions({ renderSideBySide: !inline });
+            diffEditor.layout();
+          }
+        };
+      }
+
+      applyButton.onclick = () => settle(true);
+      cancelButton.onclick = () => settle(false);
+      document.addEventListener('keydown', onKeyDown);
+      modal.addEventListener('click', onBackdropClick);
+
+      await waitForDiffLayout(container, diffEditor);
+      if (settled || signal?.aborted) {
+        settle(false);
         return false;
       }
 
@@ -264,72 +335,10 @@ export function createDiffDialog({ t, getThemeName }) {
       }, 200);
 
       return await new Promise((resolve) => {
-        let settled = false;
-
-        const settle = (accepted) => {
-          if (settled) return;
-          settled = true;
-          cleanupSession();
-          resolve(accepted);
-        };
-
-        if (signal) {
-          onAbort = () => settle(false);
-          if (signal.aborted) {
-            settle(false);
-            return;
-          }
-          signal.addEventListener?.('abort', onAbort, { once: true });
+        resolveDialog = resolve;
+        if (settled) {
+          resolve(false);
         }
-
-        onKeyDown = (event) => {
-          if (event.key === 'Escape' && modal && !modal.classList.contains('u-hidden')) {
-            settle(false);
-            return;
-          }
-          if (event.key === 'Tab' && modal && !modal.classList.contains('u-hidden')) {
-            const focusable = modal.querySelectorAll(
-              'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-            );
-            if (focusable.length > 0) {
-              const first = focusable[0];
-              const last = focusable[focusable.length - 1];
-              if (event.shiftKey && document.activeElement === first) {
-                event.preventDefault();
-                last.focus();
-              } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-              }
-            }
-          }
-        };
-
-        onBackdropClick = (event) => {
-          if (event.target === modal) {
-            settle(false);
-          }
-        };
-
-        if (inlineToggle) {
-          inlineToggle.onchange = (event) => {
-            const inline = event.target.checked;
-            try {
-              localStorage.setItem('diffRenderInline', String(inline));
-            } catch {
-              // Ignore storage quota/access errors
-            }
-            if (diffEditor) {
-              diffEditor.updateOptions({ renderSideBySide: !inline });
-              diffEditor.layout();
-            }
-          };
-        }
-
-        applyButton.onclick = () => settle(true);
-        cancelButton.onclick = () => settle(false);
-        document.addEventListener('keydown', onKeyDown);
-        modal.addEventListener('click', onBackdropClick);
       });
     } catch (error) {
       cleanupSession();

@@ -225,7 +225,7 @@ describe('Mobile UI/UX & Android Native Bridge', () => {
       expect(copyVendorSrc).toContain('renameSync');
       expect(copyVendorSrc).toContain('unlinkSync');
       expect(syncSpecsSrc).toMatch(
-        /try\s*\{[\s\S]*await fs\.writeFile\(tmpOutPath[\s\S]*await fs\.rename\(tmpOutPath,\s*OUT_PATH\)[\s\S]*\}\s*finally\s*\{[\s\S]*unlink\(tmpOutPath\)/,
+        /try\s*\{[\s\S]*await fs\.writeFile\(tmpOutPath[\s\S]*await (?:fs\.rename|renameWithRetry)\(tmpOutPath,\s*OUT_PATH\)[\s\S]*\}\s*finally\s*\{[\s\S]*unlink\(tmpOutPath\)/,
       );
       expect(androidBuildSrc).toContain('process.argv.slice(2)');
     });

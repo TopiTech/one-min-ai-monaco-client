@@ -26,9 +26,7 @@ function setStatus(text, cls = '') {
 let _activeRequests = 0;
 
 async function api(path, options = {}) {
-  _activeRequests++;
-  setStatus(t('status_communicating'), 'warn');
-
+  const hasExplicitManageStatus = Object.hasOwn(options, 'manageStatus');
   const {
     timeout = DEFAULT_REQUEST_TIMEOUT_MS,
     signal: callerSignal,
@@ -37,12 +35,22 @@ async function api(path, options = {}) {
     headers: optionHeaders,
     ...fetchOptions
   } = options;
+  if (manageStatus) {
+    _activeRequests++;
+    setStatus(t('status_communicating'), 'warn');
+  }
+
   const requestSignal = createRequestSignal({ timeout, callerSignal });
 
   let outcome = 'ok';
   let keepCallerAbortForRawResponse = false;
   try {
-    const headers = { ...optionHeaders };
+    const headers =
+      typeof Headers !== 'undefined' && optionHeaders instanceof Headers
+        ? Object.fromEntries(optionHeaders.entries())
+        : Array.isArray(optionHeaders)
+          ? Object.fromEntries(optionHeaders)
+          : { ...optionHeaders };
     const csrfToken = getCookie('__bff_csrf');
     if (csrfToken) {
       headers['x-local-bff-token'] = csrfToken;
@@ -51,6 +59,9 @@ async function api(path, options = {}) {
     const res = await fetch(path, { ...fetchOptions, headers, signal: requestSignal.signal });
 
     if (raw) {
+      if (!res.ok) {
+        outcome = 'err';
+      }
       // Streaming response: caller owns the body. Don't parse here.
       // Keep caller abort wired after returning so cancelling chat/agent
       // streams can still abort the in-progress response body read.
@@ -71,8 +82,9 @@ async function api(path, options = {}) {
 
     return data;
   } catch (e) {
-    outcome = 'err';
-    throw normalizeRequestError(e, requestSignal);
+    const normalized = normalizeRequestError(e, requestSignal);
+    outcome = normalized?.name === 'AbortError' || callerSignal?.aborted ? 'abort' : 'err';
+    throw normalized;
   } finally {
     requestSignal.dispose({
       keepCallerListener: keepCallerAbortForRawResponse,
@@ -81,12 +93,13 @@ async function api(path, options = {}) {
       // hang the reader forever. attachRawBodyCleanup releases it on settle.
       keepTimeout: keepCallerAbortForRawResponse,
     });
-    // L-6: Always decrement the in-flight counter and reflect terminal
-    // status, regardless of which return path we took. Centralising this
-    // avoids the prior bug where the streaming branch forgot to clear it.
-    _activeRequests = Math.max(0, _activeRequests - 1);
-    if (_activeRequests === 0 && (outcome === 'err' || !raw || manageStatus)) {
-      setStatus(outcome === 'err' ? t('status_error') : t('status_done'), outcome === 'err' ? 'err' : 'ok');
+    if (manageStatus) {
+      _activeRequests = Math.max(0, _activeRequests - 1);
+      if (_activeRequests === 0 && outcome !== 'abort') {
+        setStatus(outcome === 'err' ? t('status_error') : t('status_done'), outcome === 'err' ? 'err' : 'ok');
+      }
+    } else if (raw && !hasExplicitManageStatus && outcome === 'err' && _activeRequests === 0) {
+      setStatus(t('status_error'), 'err');
     }
   }
 }
@@ -246,7 +259,7 @@ async function parseJsonOrTextResponse(res) {
 }
 
 function assetUrl(path) {
-  if (!path) return '';
+  if (typeof path !== 'string' || !path) return '';
   if (
     /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp)|video\/(?:mp4|webm|quicktime|ogg));base64,[A-Za-z0-9+/=\s]+$/i.test(
       path,
@@ -271,7 +284,13 @@ function extractUrlFromImageItem(item) {
     return trimmed || null;
   }
   if (item && typeof item === 'object') {
-    return item.url || item.temporaryUrl || item.url_file || item.path || item.key || item.location || null;
+    const candidate =
+      item.url || item.temporaryUrl || item.url_file || item.path || item.key || item.location || null;
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      return trimmed || null;
+    }
+    return candidate || null;
   }
   return null;
 }
@@ -326,6 +345,7 @@ function extractImages(data) {
 }
 
 function getCookie(name) {
+  if (typeof document === 'undefined' || typeof document.cookie !== 'string') return null;
   // SECURITY: Reject cookies that are missing OR duplicated in the
   // document.cookie string. A duplicated CSRF cookie is a sign of cookie
   // injection by a sibling subdomain or an extension, and we must NOT

@@ -403,7 +403,9 @@ export function normalizePersistedPendingCommand(pending, now) {
   if (typeof cwd !== 'string' || !cwd) return null;
   if (typeof sessionId !== 'string' || !sessionId) return null;
   const createdAt = Number(record.createdAt);
-  if (!Number.isFinite(createdAt) || now - createdAt > PENDING_COMMAND_TTL_MS) return null;
+  if (!Number.isFinite(createdAt) || now - createdAt > PENDING_COMMAND_TTL_MS || createdAt > now + 60_000) {
+    return null;
+  }
   return { command, cwd, sessionId, createdAt };
 }
 
@@ -934,7 +936,7 @@ router.get('/sessions', (_req, res) => {
 });
 
 function initAgentSseStream(res) {
-  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
@@ -1848,7 +1850,7 @@ router.get('/sessions/:id/search', async (req, res, next) => {
       results,
     });
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, requestAbort.controller, res, next);
   } finally {
     requestAbort.cleanup();
   }
@@ -2246,7 +2248,7 @@ router.get('/sessions/:id/find-files', async (req, res, next) => {
       files,
     });
   } catch (err) {
-    next(err);
+    handleAbortedOrNext(err, requestAbort.controller, res, next);
   } finally {
     requestAbort.cleanup();
   }
@@ -2905,10 +2907,13 @@ router.delete('/sessions/:id', async (req, res, next) => {
 
     const result = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
       if (sessions.get(session.id) !== session) {
-        return { status: 404, body: { error: 'Session not found' } };
+        return { status: 404, body: { error: 'Session not found', code: 'SESSION_NOT_FOUND' } };
       }
       if (session.status === 'running') {
-        return { status: 409, body: { error: 'Cannot delete a running session' } };
+        return {
+          status: 409,
+          body: { error: 'Cannot delete a running session', code: 'SESSION_RUNNING' },
+        };
       }
 
       const sessionId = session.id;

@@ -138,8 +138,11 @@ export function createAgentTimeline(dom) {
       renderMarkdownSafely(bodyEl, body);
     }
 
+    const wasNearBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 120;
     log.appendChild(step);
-    log.scrollTop = log.scrollHeight;
+    if (wasNearBottom) {
+      log.scrollTop = log.scrollHeight;
+    }
     return stepId;
   }
 
@@ -250,8 +253,11 @@ export function createAgentTimeline(dom) {
     step.textContent = '';
     step.appendChild(card);
 
+    const wasNearBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 120;
     log.appendChild(step);
-    log.scrollTop = log.scrollHeight;
+    if (wasNearBottom) {
+      log.scrollTop = log.scrollHeight;
+    }
     // Deliberately do NOT move focus to the approve button. The agent panel is
     // visible while the user types elsewhere; focusing a button that executes a
     // shell command means the next Enter (meant for the chat composer) would
@@ -260,6 +266,18 @@ export function createAgentTimeline(dom) {
 
     // M-9: Fade out the approval step once it has been resolved.
     let finalized = false;
+    let fadeTimerId = null;
+    let removeTimerId = null;
+    const cancelApprovalTimers = () => {
+      if (fadeTimerId !== null) {
+        clearTimeout(fadeTimerId);
+        fadeTimerId = null;
+      }
+      if (removeTimerId !== null) {
+        clearTimeout(removeTimerId);
+        removeTimerId = null;
+      }
+    };
     const finalizeStep = () => {
       if (finalized) return;
       finalized = true;
@@ -268,16 +286,20 @@ export function createAgentTimeline(dom) {
       feedbackInput.disabled = true;
       approveBtn.classList.add('is-disabled');
       rejectBtn.classList.add('is-disabled');
-      setTimeout(() => {
+      fadeTimerId = setTimeout(() => {
+        fadeTimerId = null;
+        if (step.isConnected === false) return;
         step.classList.add('is-fading');
-        setTimeout(() => {
-          step.remove();
+        removeTimerId = setTimeout(() => {
+          removeTimerId = null;
+          if (step.isConnected !== false) step.remove();
         }, 450);
       }, 1500);
     };
     // M-2: Expose finalizeStep on the step element so external flows
     // (reset, stop) can clean up pending approval cards.
     step.__finalizeApproval = finalizeStep;
+    step.__cancelApprovalTimers = cancelApprovalTimers;
 
     approveBtn.onclick = () => {
       approveBtn.disabled = true;

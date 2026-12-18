@@ -449,5 +449,10 @@
   "video_sora_aspect_unsupported": "Sora models support only 16:9 or 9:16 aspect ratios (selected: {aspect}).",
   "video_model_params_title": "Video model parameters",
   "video_param_video_hint": "Video URL (https://...)",
-  "video_param_audio_hint": "Audio URL (https://...)"
+  "video_param_audio_hint": "Audio URL (https://...)",
+  "chat_message_too_long": "Message exceeds maximum length ({max} characters).",
+  "explorer_truncated": "Directory listing was truncated due to item limit.",
+  "clear_data_skipped_running": "{count} running agent session(s) could not be deleted. Stop them first.",
+  "run_timed_out": "Execution timed out",
+  "conversation_create_missing_id": "Server returned an empty conversation ID."
 }

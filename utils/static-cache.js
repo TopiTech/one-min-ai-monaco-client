@@ -19,7 +19,7 @@
  */
 export function setStaticCacheHeaders(res, filePath) {
   const normalized = String(filePath || '');
-  if (normalized.endsWith('.js')) {
+  if (/\.(?:m?js)$/i.test(normalized)) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
   }
   if (/(\/|\\)public(\/|\\)(vs|vendor)(\/|\\)/.test(normalized)) {

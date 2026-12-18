@@ -155,8 +155,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     getPosition: () => {
       const instance = editorManager.instance;
       if (!instance) return null;
+      const pos = instance.getPosition();
+      if (!pos) return null;
       return {
-        position: instance.getPosition(),
+        position: pos,
         preference: [
           monaco.editor.ContentWidgetPositionPreference.BELOW,
           monaco.editor.ContentWidgetPositionPreference.ABOVE,
@@ -191,6 +193,15 @@ export function createInlineChatManager(editorState, editorManager, dom) {
     const targetModel = editorManager.instance.getModel();
     const code = editorManager.instance.getValue();
     const position = editorManager.instance.getPosition();
+    if (!position) {
+      _isSubmitting = false;
+      if (statusDiv) {
+        statusDiv.className = 'inline-chat-status';
+        statusDiv.classList.remove('is-shown', 'loading');
+      }
+      if (input) input.disabled = false;
+      return;
+    }
     const fileName = targetFilePath.split(/[\\/]/).pop();
     const language = targetModel?.getLanguageId() || 'plaintext';
     const slicedPayload = sliceCodeWindow(code, position.lineNumber, position.column);
@@ -238,6 +249,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
           confirmText: t('btn_apply'),
           cancelText: t('btn_discard'),
           type: 'info',
+          signal: abortController.signal,
         });
 
         if (abortController.signal.aborted || sessionAtSubmit !== widgetSession) {
@@ -245,6 +257,10 @@ export function createInlineChatManager(editorState, editorManager, dom) {
         }
 
         if (accepted) {
+          if (editorState.readOnlyFiles?.[targetFilePath]) {
+            toast.warning(t('inline_chat_read_only'));
+            return;
+          }
           const sameFilePath = editorState.activeFilePath === targetFilePath;
           const sameModel = editorManager.instance?.getModel() === targetModel;
           if (!sameFilePath || !sameModel) {
@@ -321,7 +337,7 @@ export function createInlineChatManager(editorState, editorManager, dom) {
       return;
     }
     if (!isOpen && editorState.readOnlyFiles?.[editorState.activeFilePath]) {
-      toast.warning(t('file_read_only_save_blocked'));
+      toast.warning(t('inline_chat_read_only'));
       return;
     }
     if (isOpen) {

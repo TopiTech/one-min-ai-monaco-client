@@ -499,7 +499,7 @@ function checkBracketsBalance(code, options = {}) {
       }
 
       if (isJsx && inJsxTag && ch === '>') {
-        const selfClosing = i > 0 && code[i - 1] === '/';
+        const selfClosing = i > 0 && code[i - 1] === '/' && !isJsxClosingTag;
         inJsxTag = false;
         if (!selfClosing) {
           if (isJsxClosingTag) {

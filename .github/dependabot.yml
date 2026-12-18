@@ -11,11 +11,12 @@ updates:
     labels:
       - 'dependencies'
       - 'automerge'
+    # Security-sensitive packages (marked, dompurify, helmet) are intentionally
+    # excluded from all groups so Dependabot opens individual PRs for audits.
     groups:
       runtime-minor:
         patterns:
           - 'express'
-          - 'helmet'
           - 'multer'
         update-types:
           - 'minor'
@@ -23,7 +24,6 @@ updates:
       runtime-major:
         patterns:
           - 'express'
-          - 'helmet'
           - 'multer'
         update-types:
           - 'major'
@@ -34,12 +34,6 @@ updates:
         update-types:
           - 'minor'
           - 'patch'
-      # Security-sensitive packages: always open individual PRs for audits
-      security:
-        patterns:
-          - 'marked'
-          - 'dompurify'
-          - 'helmet'
     ignore:
       # GH-5: monaco-editor major versions require manual verification
       # because the bundled vs/ directory must be synced.

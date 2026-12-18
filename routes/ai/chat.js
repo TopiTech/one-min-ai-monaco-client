@@ -281,7 +281,7 @@ router.post('/', async (req, res, next) => {
 });
 
 function setSseHeaders(res) {
-  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
@@ -349,6 +349,7 @@ async function handleOneForAllChatStream(req, res, data, controller) {
       } else if (!res.writableEnded && !res.destroyed) {
         try {
           res.write(`event: error\ndata: ${JSON.stringify({ error: 'Upstream stream interrupted' })}\n\n`);
+          flushRes(res);
         } catch {
           // Best-effort write on tearing-down stream
         }

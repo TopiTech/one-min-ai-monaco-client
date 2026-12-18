@@ -169,6 +169,53 @@ function extractZip(zipPath, destDir) {
   );
 }
 
+async function renameWithRetry(from, to, maxAttempts = 5, delayMs = 100) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await fsp.rename(from, to);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if (attempt === maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
+}
+
+async function swapDirectoryAtomic(stagingDir, targetDir) {
+  const backupDir = `${targetDir}.bak-${process.pid}-${Date.now()}`;
+  let movedExisting = false;
+  let swapped = false;
+  let restoredBackup = false;
+  try {
+    if (fs.existsSync(targetDir)) {
+      await renameWithRetry(targetDir, backupDir);
+      movedExisting = true;
+    }
+    await renameWithRetry(stagingDir, targetDir);
+    swapped = true;
+  } catch (err) {
+    if (movedExisting && !swapped) {
+      try {
+        await renameWithRetry(backupDir, targetDir);
+        restoredBackup = true;
+      } catch (restoreErr) {
+        console.warn(`[android-prepare] Failed to restore backup ${backupDir}: ${restoreErr.message}`);
+      }
+    }
+    throw err;
+  } finally {
+    if (!swapped) {
+      await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (movedExisting && (swapped || restoredBackup) && fs.existsSync(backupDir)) {
+      await fsp.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
 export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
   const libnodeDir = path.join(projectRoot, 'android', 'app', 'libnode');
   const stampMatches = (() => {
@@ -198,6 +245,11 @@ export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
     await fsp.chmod(tmpWorkDir, 0o700).catch(() => {});
   }
   const tmpZip = path.join(tmpWorkDir, NODEJS_MOBILE_ASSET);
+  const stagingLibnodeDir = path.join(
+    path.dirname(libnodeDir),
+    `.libnode-staging-${process.pid}-${Date.now()}`,
+  );
+  let swapped = false;
   try {
     console.log(`[android-prepare] Downloading nodejs-mobile ${NODEJS_MOBILE_VERSION}...`);
     await downloadFile(NODEJS_MOBILE_URL, tmpZip);
@@ -209,25 +261,32 @@ export async function ensureLibnode(projectRoot = DEFAULT_PROJECT_ROOT) {
       );
     }
 
-    await fsp.rm(libnodeDir, { recursive: true, force: true });
-    extractZip(tmpZip, libnodeDir);
+    await fsp.rm(stagingLibnodeDir, { recursive: true, force: true });
+    await fsp.mkdir(path.dirname(libnodeDir), { recursive: true });
+    extractZip(tmpZip, stagingLibnodeDir);
+
+    for (const abi of UNUSED_ABIS) {
+      await fsp.rm(path.join(stagingLibnodeDir, 'bin', abi), { recursive: true, force: true });
+    }
+
+    for (const abi of TARGET_ABIS) {
+      const soPath = path.join(stagingLibnodeDir, 'bin', abi, 'libnode.so');
+      if (!fs.existsSync(soPath)) {
+        throw new Error(`Missing expected native library after extraction: ${soPath}`);
+      }
+    }
+
+    assertIcuEnabled(stagingLibnodeDir);
+    await fsp.writeFile(path.join(stagingLibnodeDir, RUNTIME_STAMP_FILE), `${NODEJS_MOBILE_VERSION}\n`);
+
+    await swapDirectoryAtomic(stagingLibnodeDir, libnodeDir);
+    swapped = true;
   } finally {
     await fsp.rm(tmpWorkDir, { recursive: true, force: true }).catch(() => {});
-  }
-
-  for (const abi of UNUSED_ABIS) {
-    await fsp.rm(path.join(libnodeDir, 'bin', abi), { recursive: true, force: true });
-  }
-
-  for (const abi of TARGET_ABIS) {
-    const soPath = path.join(libnodeDir, 'bin', abi, 'libnode.so');
-    if (!fs.existsSync(soPath)) {
-      throw new Error(`Missing expected native library after extraction: ${soPath}`);
+    if (!swapped) {
+      await fsp.rm(stagingLibnodeDir, { recursive: true, force: true }).catch(() => {});
     }
   }
-
-  assertIcuEnabled(libnodeDir);
-  await fsp.writeFile(path.join(libnodeDir, RUNTIME_STAMP_FILE), `${NODEJS_MOBILE_VERSION}\n`);
 
   console.log(`[android-prepare] Extracted libnode (${TARGET_ABIS.join(', ')}) into ${libnodeDir}`);
   return libnodeDir;
@@ -295,53 +354,67 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
 
 export async function stageNodeProject(projectRoot = DEFAULT_PROJECT_ROOT, { installProdDeps = true } = {}) {
   const stagedDir = path.join(projectRoot, 'android', 'app', 'src', 'main', 'assets', 'nodejs-project');
+  const stagingDir = path.join(
+    path.dirname(stagedDir),
+    `.nodejs-project-staging-${process.pid}-${Date.now()}`,
+  );
+  let swapped = false;
 
-  await fsp.rm(stagedDir, { recursive: true, force: true });
-  await fsp.mkdir(stagedDir, { recursive: true });
+  try {
+    await fsp.rm(stagingDir, { recursive: true, force: true });
+    await fsp.mkdir(stagingDir, { recursive: true });
 
-  for (const file of COPY_FILES) {
-    const src = path.join(projectRoot, file);
-    if (!fs.existsSync(src)) {
-      throw new Error(`Required project file missing: ${src}`);
+    for (const file of COPY_FILES) {
+      const src = path.join(projectRoot, file);
+      if (!fs.existsSync(src)) {
+        throw new Error(`Required project file missing: ${src}`);
+      }
+      await fsp.cp(src, path.join(stagingDir, file));
     }
-    await fsp.cp(src, path.join(stagedDir, file));
-  }
 
-  for (const dir of COPY_DIRS) {
-    const src = path.join(projectRoot, dir);
-    if (!fs.existsSync(src)) {
-      throw new Error(`Required project directory missing: ${src}`);
+    for (const dir of COPY_DIRS) {
+      const src = path.join(projectRoot, dir);
+      if (!fs.existsSync(src)) {
+        throw new Error(`Required project directory missing: ${src}`);
+      }
+      await fsp.cp(src, path.join(stagingDir, dir), { recursive: true });
     }
-    await fsp.cp(src, path.join(stagedDir, dir), { recursive: true });
-  }
 
-  // Copy public/ excluding public/vs (Monaco Editor assets are not needed on Android)
-  const publicSrc = path.join(projectRoot, 'public');
-  const publicDest = path.join(stagedDir, 'public');
-  await fsp.cp(publicSrc, publicDest, {
-    recursive: true,
-    filter: (srcPath) => {
-      const rel = path.relative(publicSrc, srcPath).replace(/\\/g, '/');
-      const topSegment = rel.split('/')[0];
-      return (
-        rel !== 'vs' &&
-        !rel.startsWith('vs/') &&
-        !topSegment.startsWith('.vs-staging-') &&
-        !topSegment.startsWith('.vs-old-')
+    // Copy public/ excluding public/vs (Monaco Editor assets are not needed on Android)
+    const publicSrc = path.join(projectRoot, 'public');
+    const publicDest = path.join(stagingDir, 'public');
+    await fsp.cp(publicSrc, publicDest, {
+      recursive: true,
+      filter: (srcPath) => {
+        const rel = path.relative(publicSrc, srcPath).replace(/\\/g, '/');
+        const topSegment = rel.split('/')[0];
+        return (
+          rel !== 'vs' &&
+          !rel.startsWith('vs/') &&
+          !topSegment.startsWith('.vs-staging-') &&
+          !topSegment.startsWith('.vs-old-')
+        );
+      },
+    });
+
+    if (installProdDeps) {
+      console.log(
+        '[android-prepare] Installing production dependencies (npm ci --omit=dev --ignore-scripts)...',
       );
-    },
-  });
+      runChecked('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], stagingDir);
+      // monaco-editor is in dependencies for desktop copy-monaco, but unused on Android (~80MB)
+      await fsp.rm(path.join(stagingDir, 'node_modules', 'monaco-editor'), { recursive: true, force: true });
+    }
 
-  if (installProdDeps) {
-    console.log(
-      '[android-prepare] Installing production dependencies (npm ci --omit=dev --ignore-scripts)...',
-    );
-    runChecked('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], stagedDir);
-    // monaco-editor is in dependencies for desktop copy-monaco, but unused on Android (~80MB)
-    await fsp.rm(path.join(stagedDir, 'node_modules', 'monaco-editor'), { recursive: true, force: true });
+    await assertNoSecretsInStagedDir(stagingDir);
+    await swapDirectoryAtomic(stagingDir, stagedDir);
+    swapped = true;
+  } finally {
+    if (!swapped) {
+      await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
-  await assertNoSecretsInStagedDir(stagedDir);
   console.log(`[android-prepare] Staged secret-free Node.js project at ${stagedDir}`);
   return stagedDir;
 }

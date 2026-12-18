@@ -138,13 +138,15 @@ function inferFilename(url, mimeType, fallbackPrefix = '1min-ai') {
 
 function parseBase64DataUrl(url) {
   if (typeof url !== 'string') return null;
-  const match = url.trim().match(/^data:([^;,]+);base64,(.+)$/i);
+  const match = url.trim().match(/^data:([^;,]+)(?:;[^,]*)*;base64,([\s\S]+)$/i);
   if (!match) return null;
   return {
     mimeType: match[1].trim() || 'application/octet-stream',
     base64: match[2].replace(/\s+/g, ''),
   };
 }
+
+const MEDIA_FETCH_TIMEOUT_MS = 30_000;
 
 async function fetchMediaBlob(url) {
   const dataParts = parseBase64DataUrl(url);
@@ -153,13 +155,19 @@ async function fetchMediaBlob(url) {
     const blob = new Blob([bytes], { type: dataParts.mimeType });
     return { blob, mimeType: dataParts.mimeType };
   }
-  const response = await fetch(url, { credentials: 'same-origin' });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MEDIA_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    const mimeType = blob.type || response.headers.get('content-type') || 'application/octet-stream';
+    return { blob, mimeType: mimeType.split(';')[0].trim() };
+  } finally {
+    clearTimeout(timer);
   }
-  const blob = await response.blob();
-  const mimeType = blob.type || response.headers.get('content-type') || 'application/octet-stream';
-  return { blob, mimeType: mimeType.split(';')[0].trim() };
 }
 
 export async function saveMediaSmart(url, suggestedName = '') {
@@ -269,10 +277,11 @@ function readStagedShareFile(fileMeta) {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.readSharedFileChunk !== 'function') return null;
   const chunkSize = 256 * 1024;
+  const expectedSize = Number(fileMeta.size) > 0 ? Number(fileMeta.size) : 0;
   const parts = [];
   let offset = 0;
   try {
-    while (offset < (fileMeta.size || 0) || offset === 0) {
+    while (expectedSize === 0 || offset < expectedSize) {
       const b64 = bridge.readSharedFileChunk(fileMeta.id, offset, chunkSize);
       if (!b64) break;
       const bytes = base64ToUint8Array(b64);
@@ -293,6 +302,8 @@ function readStagedShareFile(fileMeta) {
     }
   }
 }
+
+let _androidViewportListenersBound = false;
 
 export function initAndroidIntegration({ onAction, onBackRequest } = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -318,7 +329,8 @@ export function initAndroidIntegration({ onAction, onBackRequest } = {}) {
   // visual viewport, so reserve exactly the covered height for the app shell.
   // The native shell reports its IME state above and Capacitor already resizes the
   // WebView, so this must not run there or the inset would be counted twice.
-  if (!getNativeBridge()) {
+  if (!getNativeBridge() && !_androidViewportListenersBound) {
+    _androidViewportListenersBound = true;
     let frameId = 0;
     const syncViewportIme = () => {
       frameId = 0;
@@ -372,8 +384,12 @@ export function initAndroidIntegration({ onAction, onBackRequest } = {}) {
       const files = [];
       if (Array.isArray(action.shareFiles)) {
         for (const meta of action.shareFiles) {
-          const file = readStagedShareFile(meta);
-          if (file) files.push(file);
+          try {
+            const file = readStagedShareFile(meta);
+            if (file) files.push(file);
+          } catch (fileErr) {
+            console.warn('Failed reading staged Android share file:', fileErr);
+          }
         }
       }
       if (typeof onAction === 'function') {

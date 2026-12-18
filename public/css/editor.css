@@ -155,6 +155,12 @@
   color: var(--text);
 }
 
+@media (hover: none) and (pointer: coarse) {
+  .editor-tab .close-tab-btn {
+    opacity: 0.72;
+  }
+}
+
 /* File Explorer */
 .explorer-toolbar {
   display: flex;

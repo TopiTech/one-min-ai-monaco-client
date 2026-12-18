@@ -38,7 +38,18 @@ const IS_ANDROID = document.documentElement.dataset.platform === 'android';
 // Initialize i18n first — but never let a stalled translation fetch gate the
 // whole workbench: race a short budget, then let initI18n finish and apply
 // translations in the background when it resolves.
-await Promise.race([initI18n().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1500))]);
+let i18nBootTimerId = null;
+await Promise.race([
+  initI18n().catch(() => {}),
+  new Promise((resolve) => {
+    i18nBootTimerId = setTimeout(resolve, 1500);
+  }),
+]).finally(() => {
+  if (i18nBootTimerId !== null) {
+    clearTimeout(i18nBootTimerId);
+    i18nBootTimerId = null;
+  }
+});
 
 function getNavTitle(navBtn) {
   return navBtn?.querySelector?.('.nav-label-full')?.textContent?.trim() || navBtn?.textContent?.trim() || '';
@@ -128,6 +139,7 @@ const state = {
     active: false,
     sessionId: null,
     history: [],
+    pendingFeedback: [],
     chatId: null,
     resolver: null,
   },
@@ -176,19 +188,46 @@ if (document.readyState === 'loading') {
 const navBtns = document.querySelectorAll('.nav');
 const views = document.querySelectorAll('.view');
 
+const ALLOWED_VIEWS = new Set(['chat', 'image', 'coding', 'settings']);
+
+function isCompactDrawerViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= 900;
+}
+
 function closeChatDrawer() {
-  $('chatSideCard')?.classList.remove('is-open');
+  const sideCard = $('chatSideCard');
+  sideCard?.classList.remove('is-open');
+  if (sideCard && isCompactDrawerViewport()) {
+    sideCard.inert = true;
+  }
   $('chatDrawerBackdrop')?.classList.add('u-hidden');
   $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'false');
 }
 
 function openChatDrawer() {
-  $('chatSideCard')?.classList.add('is-open');
+  const sideCard = $('chatSideCard');
+  sideCard?.classList.add('is-open');
+  if (sideCard) {
+    sideCard.inert = false;
+  }
   $('chatDrawerBackdrop')?.classList.remove('u-hidden');
   $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'true');
 }
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('resize', () => {
+    const sideCard = $('chatSideCard');
+    if (!sideCard) return;
+    if (!isCompactDrawerViewport() || sideCard.classList.contains('is-open')) {
+      sideCard.inert = false;
+    } else {
+      sideCard.inert = true;
+    }
+  });
+}
+
 function switchView(viewName) {
+  if (!ALLOWED_VIEWS.has(viewName)) return;
   if (viewName === 'coding' && IS_ANDROID) return;
   const targetView = $(viewName);
   const targetNav = document.querySelector(`.nav[data-view="${viewName}"]`);
@@ -225,7 +264,7 @@ async function runHealthCheck(triggerBtn) {
     const details = [
       `Status: ${data.ok ? 'OK 🟢' : 'Error 🔴'}`,
       `Version: ${data.version || 'N/A'}`,
-      `Uptime: ${data.uptime ? Math.round(data.uptime) + 's' : 'N/A'}`,
+      `Uptime: ${data.uptime !== undefined && data.uptime !== null && Number.isFinite(Number(data.uptime)) ? Math.round(Number(data.uptime)) + 's' : 'N/A'}`,
       `Models (${activeProvider}): ${providerModels?.ok ? 'Synced 🟢' : 'Error 🔴'}`,
     ].join('\n');
     toast.success(`${t('health_status_title')}:\n${details}`, { duration: 8000 });
@@ -431,20 +470,23 @@ const MAX_CHAT_ATTACHMENTS = 10;
 const MAX_CHAT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 function appendFilesToChatAttachments(files) {
-  if (!Array.isArray(files) || files.length === 0) return;
+  if (!Array.isArray(files) || files.length === 0) return 0;
   const seen = new Set(
     state.chat.attachments.map((a) => `${a.file?.name}|${a.file?.size}|${a.file?.lastModified}`),
   );
-  let skipped = 0;
+  let limitSkipped = 0;
+  let added = 0;
   for (const file of files) {
     const dedupeKey = `${file.name}|${file.size}|${file.lastModified}`;
-    if (seen.has(dedupeKey) || state.chat.attachments.length >= MAX_CHAT_ATTACHMENTS) {
-      skipped++;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    if (state.chat.attachments.length >= MAX_CHAT_ATTACHMENTS) {
+      limitSkipped++;
       continue;
     }
     if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
       toast.warning(t('chat_attachment_too_large', { file: file.name }));
-      skipped++;
       continue;
     }
     seen.add(dedupeKey);
@@ -458,11 +500,13 @@ function appendFilesToChatAttachments(files) {
       uploading: false,
       type: isImage ? 'image' : 'file',
     });
+    added++;
   }
-  if (skipped > 0) {
-    toast.warning(t('chat_attachments_limit', { max: MAX_CHAT_ATTACHMENTS, count: skipped }));
+  if (limitSkipped > 0) {
+    toast.warning(t('chat_attachments_limit', { max: MAX_CHAT_ATTACHMENTS, count: limitSkipped }));
   }
   chatManager.updateAttachmentPreview();
+  return added;
 }
 
 // File input change
@@ -577,8 +621,10 @@ initAndroidIntegration({
       toast.info(t('android_shared_received'));
     }
     if (action.files && action.files.length > 0) {
-      appendFilesToChatAttachments(action.files);
-      toast.info(t('android_shared_files_attached', { count: action.files.length }));
+      const attachedCount = appendFilesToChatAttachments(action.files);
+      if (attachedCount > 0) {
+        toast.info(t('android_shared_files_attached', { count: attachedCount }));
+      }
     }
   },
   onBackRequest: () => {
@@ -637,10 +683,14 @@ async function checkHealth() {
 }
 checkHealth();
 
+let _createConversationSeq = 0;
+
 $('createConversation').onclick = async () => {
   const btn = $('createConversation');
   if (btn?.disabled) return;
+  const reqSeq = ++_createConversationSeq;
   const requestProvider = getActiveProvider();
+  const originSessionId = state.chat.currentSessionId;
   const title = dom.conversationTitle?.value?.trim() || 'New AI Conversation';
   if (btn) btn.disabled = true;
   try {
@@ -648,14 +698,24 @@ $('createConversation').onclick = async () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        provider: getActiveProvider(),
+        provider: requestProvider,
         title,
         model: dom.chatModel.value,
       }),
     });
-    if (getActiveProvider() !== requestProvider) return;
-    const id =
-      data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '';
+    if (
+      reqSeq !== _createConversationSeq ||
+      getActiveProvider() !== requestProvider ||
+      state.chat.currentSessionId !== originSessionId
+    ) {
+      return;
+    }
+    const id = String(
+      data?.conversation?.uuid || data?.uuid || data?.aiRecord?.conversationId || data?.conversationId || '',
+    ).trim();
+    if (!id) {
+      throw new Error(t('conversation_create_missing_id', 'Server returned an empty conversation ID'));
+    }
     dom.conversationId.value = id;
     // Persist the id on the session too: the composer field alone is lost when
     // this session is reloaded (loadSession restores the session's own copy).
@@ -663,10 +723,10 @@ $('createConversation').onclick = async () => {
     window.__saveConvState?.(true);
     toast.success(t('conversation_created'), { duration: 5000 });
   } catch (e) {
-    if (getActiveProvider() !== requestProvider) return;
+    if (reqSeq !== _createConversationSeq || getActiveProvider() !== requestProvider) return;
     toast.error(t('conversation_create_failed', { error: e.message }));
   } finally {
-    if (btn && getActiveProvider() === requestProvider) btn.disabled = false;
+    if (btn && reqSeq === _createConversationSeq) btn.disabled = false;
   }
 };
 
@@ -687,7 +747,10 @@ window.addEventListener?.('provider-changed', () => {
   _assetUploadInFlight = false;
   if (dom.uploadAsset) {
     dom.uploadAsset.disabled = false;
-    if (_assetUploadBtnOriginalText !== null) {
+    const i18nKey = dom.uploadAsset.getAttribute?.('data-i18n');
+    if (i18nKey) {
+      dom.uploadAsset.textContent = t(i18nKey);
+    } else if (_assetUploadBtnOriginalText !== null) {
       dom.uploadAsset.textContent = _assetUploadBtnOriginalText;
     }
   }
@@ -715,7 +778,8 @@ async function handleAssetUpload(file) {
       _assetUploadBtnOriginalText = null;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = originalText;
+        const i18nKey = btn.getAttribute?.('data-i18n');
+        btn.textContent = i18nKey ? t(i18nKey) : originalText;
       }
     }
   }
@@ -734,6 +798,11 @@ let _editorImageUrlDebounceTimer = null;
 dom.editorImageUrl.oninput = () => {
   if (_editorImageUrlDebounceTimer !== null) {
     clearTimeout(_editorImageUrlDebounceTimer);
+    _editorImageUrlDebounceTimer = null;
+  }
+  if (!dom.editorImageUrl.value.trim()) {
+    imageManager.updateEditorImagePreview('');
+    return;
   }
   _editorImageUrlDebounceTimer = setTimeout(() => {
     _editorImageUrlDebounceTimer = null;
@@ -966,6 +1035,7 @@ dom.resetAgentBtn.onclick = async () => {
   });
   if (accepted) {
     ++_agentUiRunId;
+    agentRuntime.invalidateActiveRun?.();
     const previousSessionId = state.agent.sessionId;
     state.agent.active = false;
     if (state.agent.abortController) {
@@ -978,10 +1048,14 @@ dom.resetAgentBtn.onclick = async () => {
     // M-2: Clean up any pending approval cards so they don't outlive the
     // session (they would otherwise become "orphan" cards that fail if the
     // user clicks approve after reset).
-    document.querySelectorAll('.agent-step.approval').forEach((el) => el.__finalizeApproval?.());
+    document.querySelectorAll('.agent-step.approval').forEach((el) => {
+      el.__finalizeApproval?.();
+      el.__cancelApprovalTimers?.();
+    });
     state.agent.sessionId = null;
     state.agent.sessionWorkspaceRoot = undefined;
     state.agent.history = [];
+    state.agent.pendingFeedback = [];
     if (previousSessionId) {
       api(`/api/agent/sessions/${encodeURIComponent(previousSessionId)}`, { method: 'DELETE' }).catch(
         () => {},
@@ -1018,10 +1092,10 @@ dom.sendAgentFeedbackBtn.onclick = () => {
     state.agent.resolver({ approved: false, reason: `ユーザー指示: ${feedback}` });
     agentRuntime.cleanupPendingApprovals();
   } else {
-    state.agent.history.push({
-      role: 'user',
-      content: `【ユーザーの追加フィードバック】\n${feedback}`,
-    });
+    if (!Array.isArray(state.agent.pendingFeedback)) {
+      state.agent.pendingFeedback = [];
+    }
+    state.agent.pendingFeedback.push(feedback);
   }
 };
 
@@ -1041,11 +1115,44 @@ dom.agentInstruction.addEventListener('keydown', (e) => {
 });
 
 async function initWorkspace() {
+  const rootSelector = $('rootSelector');
+  const openFolderBtn = $('openFolderBtn');
+
+  const bindBrowseControls = (fallbackRoot = '') => {
+    if (rootSelector) {
+      rootSelector.onchange = async () => {
+        if (rootSelector.value === '__browse__') {
+          const prevRoot = rootSelector.dataset.lastRoot || fallbackRoot;
+          openFolderPicker(prevRoot);
+          rootSelector.value = prevRoot;
+          return;
+        }
+
+        rootSelector.dataset.lastRoot = rootSelector.value;
+        $('explorerPath').value = rootSelector.value;
+        await loadWorkspace(rootSelector.value);
+      };
+    }
+
+    if (openFolderBtn) {
+      openFolderBtn.onclick = () => {
+        if (rootSelector && [...rootSelector.options].some((opt) => opt.value === '__browse__')) {
+          rootSelector.value = '__browse__';
+          rootSelector.onchange?.();
+        } else {
+          openFolderPicker($('explorerPath')?.value || fallbackRoot);
+        }
+      };
+    }
+  };
+
+  // Bind browse/openFolder immediately so the picker still works even if /api/fs/config fails.
+  bindBrowseControls('');
+
   try {
     const config = await api('/api/fs/config');
 
     // Populate root selector
-    const rootSelector = $('rootSelector');
     if (rootSelector) {
       rootSelector.textContent = '';
 
@@ -1079,29 +1186,9 @@ async function initWorkspace() {
         rootSelector.value = initialSelectedRoot;
       }
       rootSelector.dataset.lastRoot = rootSelector.value || config.root;
-
-      rootSelector.onchange = async () => {
-        if (rootSelector.value === '__browse__') {
-          const prevRoot = rootSelector.dataset.lastRoot || config.root;
-          openFolderPicker(prevRoot);
-          rootSelector.value = prevRoot;
-          return;
-        }
-
-        rootSelector.dataset.lastRoot = rootSelector.value;
-        $('explorerPath').value = rootSelector.value;
-        await loadWorkspace(rootSelector.value);
-      };
     }
 
-    // Open folder button
-    const openFolderBtn = $('openFolderBtn');
-    if (openFolderBtn && rootSelector) {
-      openFolderBtn.onclick = () => {
-        rootSelector.value = '__browse__';
-        rootSelector.onchange();
-      };
-    }
+    bindBrowseControls(config.root);
 
     const initialRoot = config.defaultRoot || config.root;
     if (rootSelector && initialRoot && [...rootSelector.options].some((opt) => opt.value === initialRoot)) {
@@ -1302,6 +1389,7 @@ function initFolderPicker() {
 
   closeFolderPicker = () => {
     folderPickerReqSeq++;
+    openButton.disabled = false;
     if (folderPickerFocusTimerId !== null) {
       clearTimeout(folderPickerFocusTimerId);
       folderPickerFocusTimerId = null;
@@ -1415,7 +1503,9 @@ function initFolderPicker() {
       errorBox.textContent = `フォルダ選択失敗: ${err.message}`;
       errorBox.classList.add('is-shown');
     } finally {
-      openButton.disabled = false;
+      if (reqSeq === folderPickerReqSeq) {
+        openButton.disabled = false;
+      }
     }
   };
 
@@ -1534,7 +1624,9 @@ function applyCreditSavingMode() {
       editorN.disabled = true;
     }
     if (editorQuality) {
-      editorQuality.value = 'medium';
+      if (editorQuality.value === 'high') {
+        editorQuality.value = 'medium';
+      }
       for (let i = 0; i < editorQuality.options.length; i++) {
         if (editorQuality.options[i].value === 'high') {
           editorQuality.options[i].disabled = true;

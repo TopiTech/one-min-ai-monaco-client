@@ -237,6 +237,7 @@ export function createEditorManager(state) {
                   maxWord: readIntInRange(document.getElementById('codeMaxWord'), 100, 10000),
                 }),
                 signal: abortController.signal,
+                manageStatus: false,
               });
             } finally {
               cancelSub?.dispose?.();

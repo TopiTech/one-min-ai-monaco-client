@@ -388,7 +388,9 @@ export async function buildOneForAllVideoBody({
 
     const effectiveAudio = audio !== undefined ? audio : generateAudio;
     const combinedAdditionalFields = {};
-    if (duration !== undefined) combinedAdditionalFields.duration = duration;
+    if (duration !== undefined && duration !== null && duration !== '') {
+      combinedAdditionalFields.duration = duration;
+    }
     if (resolution) combinedAdditionalFields.resolution = resolution;
     if (effectiveAudio !== undefined) combinedAdditionalFields.audio = effectiveAudio;
     if (negativePrompt) combinedAdditionalFields.negative_prompt = negativePrompt;

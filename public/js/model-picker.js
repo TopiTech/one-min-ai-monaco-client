@@ -298,6 +298,84 @@ function syncPickerSelectionsToCatalog(providerId = getActiveProvider(), { notif
   }
 }
 
+function computeModelsForPicker(type) {
+  let models =
+    type === 'video'
+      ? _allVideoModels
+      : type === 'image'
+        ? _allImageModels
+        : type === 'code'
+          ? _allCodeModels
+          : _allChatModels;
+
+  if (type === 'image') {
+    const featureEl = document.getElementById('imageFeature');
+    const selectedFeature = featureEl?.value || 'IMAGE_GENERATOR';
+    const hasSourceImage = !!document.getElementById('editorImageUrl')?.value?.trim();
+    const isEditMode =
+      selectedFeature === 'IMAGE_EDITOR' || (selectedFeature === 'IMAGE_GENERATOR' && hasSourceImage);
+    const activeFeature =
+      selectedFeature !== 'IMAGE_GENERATOR' && selectedFeature !== 'IMAGE_EDITOR'
+        ? selectedFeature
+        : isEditMode
+          ? 'IMAGE_EDITOR'
+          : 'IMAGE_GENERATOR';
+
+    let supportedSet = null;
+    if (featureEl?.dataset?.supportedFeature === activeFeature && featureEl.dataset.supportedModels) {
+      try {
+        const parsedModels = JSON.parse(featureEl.dataset.supportedModels);
+        if (Array.isArray(parsedModels) && parsedModels.length > 0) {
+          supportedSet = new Set(parsedModels);
+        }
+      } catch {
+        // Ignore malformed capability cache metadata
+      }
+    }
+
+    if (supportedSet) {
+      const featureModels = models.filter((m) => supportedSet.has(m.id));
+      if (featureModels.length > 0) {
+        models = featureModels;
+      } else if (isEditMode) {
+        const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
+        models = editorModels.length > 0 ? editorModels : models;
+      }
+    } else if (isEditMode) {
+      const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
+      models = editorModels.length > 0 ? editorModels : models;
+    } else {
+      models = models.filter((m) => {
+        if (!m.tags) return true;
+        if (m.tags.includes('editor') && !m.tags.includes('flagship') && !m.tags.includes('fast'))
+          return false;
+        return true;
+      });
+    }
+  }
+
+  if (type === 'video') {
+    const isI2V = !!document.getElementById('editorImageUrl')?.value?.trim();
+    if (isI2V) {
+      const i2vModels = models.filter(
+        (m) =>
+          !m.meta?.mode ||
+          m.meta.mode === 'IMAGE_TO_VIDEO' ||
+          m.tags?.includes('image-to-video') ||
+          getActiveProvider() === '1min',
+      );
+      if (i2vModels.length > 0) models = i2vModels;
+    }
+  }
+
+  if (_creditSaving) {
+    const fastModels = models.filter((m) => m.tags && m.tags.includes('fast'));
+    if (fastModels.length > 0) models = fastModels;
+  }
+
+  return models;
+}
+
 export async function loadModels() {
   const reqSeq = ++_loadModelsSeq;
   try {
@@ -332,9 +410,8 @@ export async function loadModels() {
     }
 
     if (isModelPickerOpen() && _activePickerBtn && _activePickerType) {
-      // Re-render only: calling openModelPicker() here reset the active tag and
-      // the search box and stole focus mid-typing when a background catalog
-      // refresh completed.
+      // Rebuild cache from fresh catalog and re-render without resetting search/tag/focus.
+      _modelsCache = computeModelsForPicker(_activePickerType);
       refreshPickerList();
     }
 
@@ -394,9 +471,6 @@ async function handleModelRefreshClick(e) {
   const btn = document.getElementById('modelPickerRefresh');
   if (!btn || btn.disabled) return;
 
-  const pickerBtn = _activePickerBtn;
-  const pickerType = _activePickerType;
-
   btn.disabled = true;
   btn.classList.add('is-loading');
   btn.setAttribute('aria-busy', 'true');
@@ -408,18 +482,6 @@ async function handleModelRefreshClick(e) {
     btn.disabled = false;
     btn.classList.remove('is-loading');
     btn.removeAttribute('aria-busy');
-    // Re-open the picker if it is still showing so the list reflects the
-    // freshly fetched catalog (and any newly available models).
-    const dropdown = document.getElementById('modelPickerDropdown');
-    if (
-      pickerBtn &&
-      dropdown &&
-      !dropdown.classList.contains('u-hidden') &&
-      _activePickerBtn === pickerBtn &&
-      _activePickerType === pickerType
-    ) {
-      openModelPicker(pickerBtn, pickerType);
-    }
   }
 }
 
@@ -470,9 +532,15 @@ function renderPickerList(models, search = '', tag = 'all') {
   if (q) {
     filtered = filtered.filter(
       (m) =>
-        m.label.toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q) ||
-        m.provider.toLowerCase().includes(q),
+        String(m.label || '')
+          .toLowerCase()
+          .includes(q) ||
+        String(m.id || '')
+          .toLowerCase()
+          .includes(q) ||
+        String(m.provider || '')
+          .toLowerCase()
+          .includes(q),
     );
   }
 
@@ -555,10 +623,10 @@ function renderPickerList(models, search = '', tag = 'all') {
       if (m.tags && m.tags.length > 0) {
         const tagsDiv = document.createElement('div');
         tagsDiv.className = 'model-picker-item-tags';
-        for (const t of m.tags) {
+        for (const tagName of m.tags) {
           const tSpan = document.createElement('span');
-          tSpan.className = `model-tag tag-${t}`;
-          tSpan.textContent = t;
+          tSpan.className = `model-tag tag-${tagName}`;
+          tSpan.textContent = tagName;
           tagsDiv.appendChild(tSpan);
         }
         contentRow.appendChild(tagsDiv);
@@ -568,12 +636,12 @@ function renderPickerList(models, search = '', tag = 'all') {
 
       const idSpan = document.createElement('span');
       idSpan.className = 'model-picker-item-id';
-      idSpan.textContent = m.id;
+      idSpan.textContent = String(m.id || '');
       item.appendChild(idSpan);
 
       // Assign a unique, stable id for aria-activedescendant support
       if (!item.id) {
-        const baseId = `picker-opt-${m.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+        const baseId = `picker-opt-${String(m.id || '').replace(/[^a-zA-Z0-9_-]/g, '-')}`;
         let candidateId = baseId;
         let suffix = 1;
         while (usedOptionIds.has(candidateId)) {
@@ -627,81 +695,7 @@ function openModelPicker(btn, type) {
   _activeTag = 'all';
 
   btn.setAttribute('aria-expanded', 'true');
-  let models =
-    type === 'video'
-      ? _allVideoModels
-      : type === 'image'
-        ? _allImageModels
-        : type === 'code'
-          ? _allCodeModels
-          : _allChatModels;
-
-  if (type === 'image') {
-    const featureEl = document.getElementById('imageFeature');
-    const selectedFeature = featureEl?.value || 'IMAGE_GENERATOR';
-    const hasSourceImage = !!document.getElementById('editorImageUrl')?.value?.trim();
-    const isEditMode =
-      selectedFeature === 'IMAGE_EDITOR' || (selectedFeature === 'IMAGE_GENERATOR' && hasSourceImage);
-    const activeFeature =
-      selectedFeature !== 'IMAGE_GENERATOR' && selectedFeature !== 'IMAGE_EDITOR'
-        ? selectedFeature
-        : isEditMode
-          ? 'IMAGE_EDITOR'
-          : 'IMAGE_GENERATOR';
-
-    let supportedSet = null;
-    if (featureEl?.dataset?.supportedFeature === activeFeature && featureEl.dataset.supportedModels) {
-      try {
-        const parsedModels = JSON.parse(featureEl.dataset.supportedModels);
-        if (Array.isArray(parsedModels) && parsedModels.length > 0) {
-          supportedSet = new Set(parsedModels);
-        }
-      } catch {
-        // Ignore malformed capability cache metadata
-      }
-    }
-
-    if (supportedSet) {
-      const featureModels = models.filter((m) => supportedSet.has(m.id));
-      if (featureModels.length > 0) {
-        models = featureModels;
-      } else if (isEditMode) {
-        const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
-        models = editorModels.length > 0 ? editorModels : models;
-      }
-    } else if (isEditMode) {
-      const editorModels = models.filter((m) => m.tags && m.tags.includes('editor'));
-      models = editorModels.length > 0 ? editorModels : models;
-    } else {
-      models = models.filter((m) => {
-        if (!m.tags) return true;
-        if (m.tags.includes('editor') && !m.tags.includes('flagship') && !m.tags.includes('fast'))
-          return false;
-        return true;
-      });
-    }
-  }
-
-  if (type === 'video') {
-    const isI2V = !!document.getElementById('editorImageUrl')?.value?.trim();
-    if (isI2V) {
-      const i2vModels = models.filter(
-        (m) =>
-          !m.meta?.mode ||
-          m.meta.mode === 'IMAGE_TO_VIDEO' ||
-          m.tags?.includes('image-to-video') ||
-          getActiveProvider() === '1min',
-      );
-      if (i2vModels.length > 0) models = i2vModels;
-    }
-  }
-
-  if (_creditSaving) {
-    const fastModels = models.filter((m) => m.tags && m.tags.includes('fast'));
-    if (fastModels.length > 0) models = fastModels;
-  }
-
-  _modelsCache = models;
+  _modelsCache = computeModelsForPicker(type);
 
   const dropdown = document.getElementById('modelPickerDropdown');
   const search = document.getElementById('modelPickerSearch');
@@ -956,7 +950,7 @@ export function initModelPickers() {
   const backdrop = document.getElementById('modelPickerBackdrop');
   if (backdrop && backdrop.dataset?.pickerBound !== 'true') {
     if (backdrop.dataset) backdrop.dataset.pickerBound = 'true';
-    backdrop.addEventListener('click', closeModelPicker);
+    backdrop.addEventListener('click', () => closeModelPicker());
   }
 
   document.querySelectorAll('.model-picker-btn').forEach((btn) => {
@@ -980,13 +974,21 @@ export function initModelPickers() {
   ) {
     _boundPickerDocuments?.add(document);
     document.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && _activePickerType) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
         closeModelPicker();
+        return;
       }
       if (_activePickerType) {
+        const dropdown = document.getElementById('modelPickerDropdown');
+        const insideDropdown = Boolean(dropdown?.contains?.(e.target));
+        const isTrigger = e.target === _activePickerBtn;
+        if (!insideDropdown && !isTrigger) return;
         const tag = e.target?.tagName;
         const isPickerItem = e.target?.classList?.contains('model-picker-item');
-        if (tag === 'TEXTAREA' || (tag === 'BUTTON' && !isPickerItem)) return;
+        if (tag === 'TEXTAREA' || (tag === 'BUTTON' && !isPickerItem && !isTrigger)) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           navigatePickerItems('down');

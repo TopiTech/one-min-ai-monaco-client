@@ -120,7 +120,10 @@ export function isReasoningModel(model) {
  * for OpenAI reasoning models (o3/gpt-5/gpt-6), DeepSeek, and Z.AI GLM models.
  */
 export function supportsSamplingControls(model) {
-  const m = String(model || '').toLowerCase();
+  const m = String(model || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^[^/]+\//, '');
   if (/^(?:o[134]|gpt-5|gpt-6|deepseek|glm)/.test(m)) return false;
   return true;
 }

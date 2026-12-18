@@ -61,7 +61,7 @@ function isSearchMetadataObject(obj) {
 
 function isCrawlStatusString(str) {
   if (typeof str !== 'string') return false;
-  return /^(?:⚙\s*|[•\-*]\s*)?(?:Crawling(?:\s+site)?|Crawled(?:\s+site)?|Browsing(?:\s+page|\s+site)?|Searching(?:\s+the\s+web|\s+for)?|Navigating\s+to|Fetching(?:\s+URL)?)[^\n]*$/i.test(
+  return /^(?:⚙\s*|[•\-*]\s*)?(?:(?:Crawling(?:\s+site)?|Crawled(?:\s+site)?|Browsing(?:\s+page|\s+site)?|Searching(?:\s+the\s+web|\s+for)?|Navigating\s+to|Fetching(?:\s+URL)?)[^\n]*https?:\/\/\S*|Searching\s+the\s+web[^\n]*)$/i.test(
     str.trim(),
   );
 }
@@ -76,8 +76,10 @@ function normalizeTextValue(value, seen = new WeakSet(), { stringifyObjects = fa
   }
   if (Array.isArray(value)) {
     const nonSearch = value.filter((item) => !isSearchMetadataObject(item) && !isCrawlStatusString(item));
-    const target = nonSearch.length > 0 ? nonSearch : value;
-    const parts = target.map((item) => normalizeTextValue(item, seen, { stringifyObjects })).filter(Boolean);
+    if (nonSearch.length === 0) return undefined;
+    const parts = nonSearch
+      .map((item) => normalizeTextValue(item, seen, { stringifyObjects }))
+      .filter(Boolean);
     return parts.length > 0 ? parts.join('\n') : undefined;
   }
   if (typeof value === 'object') {

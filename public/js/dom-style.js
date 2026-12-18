@@ -55,10 +55,19 @@ function ensureStyleElement() {
 }
 
 function ruleKey(css) {
-  // Use the first selector-like token (text before "{") as the dedup key.
+  // Use the selector before "{" as the dedup key; for conditional group
+  // rules (@media, @supports, @container, @layer), include the nested selector
+  // so distinct rules under the same condition do not overwrite each other.
   const idx = css.indexOf('{');
   if (idx === -1) return css;
-  return css.slice(0, idx).trim();
+  const header = css.slice(0, idx).trim();
+  if (/^@(?:media|supports|container|layer)\b/i.test(header)) {
+    const nestedIdx = css.indexOf('{', idx + 1);
+    if (nestedIdx !== -1) {
+      return `${header} { ${css.slice(idx + 1, nestedIdx).trim()}`;
+    }
+  }
+  return header;
 }
 
 function serialize() {

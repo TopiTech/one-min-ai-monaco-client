@@ -693,7 +693,7 @@ export function createApp(options = {}) {
     // failure kind, so they move under `details` (when details are exposed).
     const explicitCode =
       err instanceof HttpError && typeof err.code === 'string' && err.code ? err.code : null;
-    let details = exposeDetails ? sanitizePayload(err?.payload) || null : null;
+    let details = exposeDetails ? (sanitizePayload(err?.payload) ?? null) : null;
     if (exposeDetails && !explicitCode && typeof err?.code === 'string' && err.code) {
       if (details === null) {
         details = { reason: err.code };

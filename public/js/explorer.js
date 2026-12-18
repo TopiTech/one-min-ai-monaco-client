@@ -192,7 +192,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
         body: JSON.stringify({ path: newPath, type }),
       });
       toast.success(type === 'directory' ? t('folder_created') : t('file_created'));
-      await loadWorkspace(_currentDir);
+      await loadWorkspace(_currentDir || basePath);
     } catch (e) {
       toast.error(t('create_failed', { error: e.message }));
     }
@@ -268,7 +268,6 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
   async function loadWorkspace(dirPath = null) {
     const loadSeq = ++_loadSeq;
     try {
-      _currentDir = dirPath;
       const tree = dom.fileTree;
       tree.textContent = '';
       for (let i = 0; i < 6; i++) {
@@ -290,6 +289,9 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       tree.textContent = '';
       await renderTreeNodes(data.items, tree, 0);
       if (loadSeq !== _loadSeq) return;
+      if (data.truncated) {
+        toast.info(t('explorer_truncated', 'Directory listing was truncated due to item limit'));
+      }
       const activeQuery = document.getElementById('fileSearchInput')?.value?.trim().toLowerCase();
       if (activeQuery) {
         _applyFilter(activeQuery);
@@ -421,6 +423,9 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
                 const res = await api(`/api/fs/list?dir=${encodeURIComponent(item.path)}`);
                 if (seq !== _loadSeq || childrenContainer.isConnected === false) return;
                 await renderTreeNodes(res.items, childrenContainer, depth + 1);
+                if (res.truncated) {
+                  toast.info(t('explorer_truncated', 'Directory listing was truncated due to item limit'));
+                }
                 const q = document.getElementById('fileSearchInput')?.value?.trim().toLowerCase();
                 if (q) _applyFilter(q);
               } catch (err) {
