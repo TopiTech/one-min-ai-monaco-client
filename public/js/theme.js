@@ -45,7 +45,7 @@ export function initTheme() {
   updateThemeUI();
 
   // A11Y-4: Listen to OS prefers-color-scheme changes when no saved preference
-  if (!saved && mediaQuery && !_themeMediaListenerBound) {
+  if (mediaQuery && !_themeMediaListenerBound) {
     _themeMediaListenerBound = true;
     mediaQuery.addEventListener?.('change', (e) => {
       // Only auto-switch if user has never explicitly set a theme

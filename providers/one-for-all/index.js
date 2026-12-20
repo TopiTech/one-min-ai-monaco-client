@@ -84,7 +84,11 @@ function applySystemPromptLimit(messages) {
   if (merged.length > ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS) {
     const max = ONE_FOR_ALL_MAX_SYSTEM_PROMPT_CHARS;
     const lastNewline = merged.lastIndexOf('\n', max);
-    const cut = lastNewline > max / 2 ? lastNewline : max;
+    let cut = lastNewline > max / 2 ? lastNewline : max;
+    const prevUnit = merged.charCodeAt(cut - 1);
+    if (prevUnit >= 0xd800 && prevUnit <= 0xdbff) {
+      cut = Math.max(0, cut - 1);
+    }
     head = merged.slice(0, cut);
     overflow = merged.slice(cut).replace(/^\s+/, '');
   }
@@ -215,6 +219,8 @@ const NON_SYNC_CANONICAL_KEYS = new Set([
   'output_format',
   'quality',
   'output_quality',
+  'background',
+  'output_compression',
   'negative_prompt',
   'seed',
   'steps',

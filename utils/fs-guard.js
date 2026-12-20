@@ -59,6 +59,7 @@ const WRITE_PROTECTED_PATH_GLOBS = [
   '.github/**',
   '.agent/**',
   '.freebuff/**',
+  '.vscode/**',
   'eslint.config.js',
   'tsconfig.json',
   'capacitor.config.json',
@@ -523,6 +524,7 @@ const STATIC_WRITE_PROTECTED_PREFIXES = new Set([
   'android',
   'mobile',
   '.github',
+  '.vscode',
   '.agent',
   '.freebuff',
 ]);

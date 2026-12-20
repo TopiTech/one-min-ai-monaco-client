@@ -54,17 +54,39 @@ function ensureStyleElement() {
   return styleEl;
 }
 
+function extractNestedSelectors(blockBody) {
+  const selectors = [];
+  let depth = 0;
+  let tokenStart = 0;
+  for (let i = 0; i < blockBody.length; i++) {
+    const ch = blockBody[i];
+    if (ch === '{') {
+      if (depth === 0) {
+        const sel = blockBody.slice(tokenStart, i).trim().replace(/\s+/g, ' ');
+        if (sel) selectors.push(sel);
+      }
+      depth++;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) tokenStart = i + 1;
+    }
+  }
+  return selectors;
+}
+
 function ruleKey(css) {
   // Use the selector before "{" as the dedup key; for conditional group
-  // rules (@media, @supports, @container, @layer), include the nested selector
-  // so distinct rules under the same condition do not overwrite each other.
+  // rules (@media, @supports, @container, @layer), include every nested
+  // selector so distinct blocks under the same condition do not overwrite each other.
   const idx = css.indexOf('{');
   if (idx === -1) return css;
   const header = css.slice(0, idx).trim();
   if (/^@(?:media|supports|container|layer)\b/i.test(header)) {
-    const nestedIdx = css.indexOf('{', idx + 1);
-    if (nestedIdx !== -1) {
-      return `${header} { ${css.slice(idx + 1, nestedIdx).trim()}`;
+    const lastClose = css.lastIndexOf('}');
+    const body = lastClose > idx ? css.slice(idx + 1, lastClose) : css.slice(idx + 1);
+    const selectors = extractNestedSelectors(body);
+    if (selectors.length > 0) {
+      return `${header} { ${selectors.join(' | ')}`;
     }
   }
   return header;

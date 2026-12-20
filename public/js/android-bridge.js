@@ -147,6 +147,19 @@ function parseBase64DataUrl(url) {
 }
 
 const MEDIA_FETCH_TIMEOUT_MS = 30_000;
+const MAX_BRIDGE_MEDIA_BYTES = 50 * 1024 * 1024;
+
+function estimateBase64Bytes(base64) {
+  const len = base64.length;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((len * 3) / 4) - padding);
+}
+
+function assertBridgeMediaSize(byteLength) {
+  if (byteLength > MAX_BRIDGE_MEDIA_BYTES) {
+    throw new Error('Media exceeds 50MB Android bridge limit');
+  }
+}
 
 async function fetchMediaBlob(url) {
   const dataParts = parseBase64DataUrl(url);
@@ -179,9 +192,11 @@ export async function saveMediaSmart(url, suggestedName = '') {
       let base64;
       let mimeType;
       if (directData) {
+        assertBridgeMediaSize(estimateBase64Bytes(directData.base64));
         ({ base64, mimeType } = directData);
       } else {
         const fetched = await fetchMediaBlob(url);
+        assertBridgeMediaSize(fetched.blob.size);
         mimeType = fetched.mimeType;
         base64 = await blobToBase64(fetched.blob);
       }
@@ -227,9 +242,11 @@ export async function shareMediaSmart(url, suggestedName = '') {
       let base64;
       let mimeType;
       if (directData) {
+        assertBridgeMediaSize(estimateBase64Bytes(directData.base64));
         ({ base64, mimeType } = directData);
       } else {
         const fetched = await fetchMediaBlob(url);
+        assertBridgeMediaSize(fetched.blob.size);
         mimeType = fetched.mimeType;
         base64 = await blobToBase64(fetched.blob);
       }

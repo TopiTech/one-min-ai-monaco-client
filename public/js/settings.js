@@ -176,12 +176,16 @@ export function applyProviderCapabilitiesToUi(providerId = getActiveProvider()) 
   setControlState('conversationId', caps.serverConversations);
   setControlState('attachImageBtn', caps.chatAttachments);
   setControlState('codeWebSearch', caps.webSearch);
-  if (isCreditSaving) {
-    const cws = document.getElementById('codeWebSearch');
-    if (cws) cws.disabled = true;
-  }
   setControlState('codeNumOfSite', caps.webSearch);
   setControlState('codeMaxWord', caps.webSearch);
+  if (isCreditSaving) {
+    const cws = document.getElementById('codeWebSearch');
+    const cnos = document.getElementById('codeNumOfSite');
+    const cmw = document.getElementById('codeMaxWord');
+    if (cws) cws.disabled = true;
+    if (cnos) cnos.disabled = true;
+    if (cmw) cmw.disabled = true;
+  }
 
   const numOutputsInput = document.getElementById('numOutputs');
   const maxImgs = caps.maxImagesPerRequest || 4;

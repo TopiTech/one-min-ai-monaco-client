@@ -168,7 +168,11 @@ export function createDiffDialog({ t, getThemeName }) {
         container.style.minHeight = '';
       }
 
-      if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
+      if (
+        previousActiveElement &&
+        previousActiveElement.isConnected !== false &&
+        typeof previousActiveElement.focus === 'function'
+      ) {
         previousActiveElement.focus();
       }
     };

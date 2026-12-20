@@ -91,7 +91,15 @@ function resolveUploadTmpDir() {
       throw err;
     }
   }
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'one-min-ai-uploads-'));
+  const fallbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'one-min-ai-uploads-'));
+  process.once('exit', () => {
+    try {
+      fs.rmSync(fallbackDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of process-private fallback temp directory
+    }
+  });
+  return fallbackDir;
 }
 
 export const UPLOAD_TMP_DIR = resolveUploadTmpDir();

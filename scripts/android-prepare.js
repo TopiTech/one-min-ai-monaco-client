@@ -36,7 +36,15 @@ const RUNTIME_STAMP_FILE = '.runtime-version';
 
 const COPY_FILES = ['server.js', 'package.json', 'package-lock.json'];
 const COPY_DIRS = ['config', 'providers', 'routes', 'services', 'utils', 'middlewares'];
-const FORBIDDEN_TOP_ENTRIES = new Set(['.env', '.onemin-ai', '.mimocode', 'logs']);
+const FORBIDDEN_TOP_ENTRIES = new Set([
+  '.env',
+  '.onemin-ai',
+  '.mimocode',
+  '.commandcode',
+  'logs',
+  'bff_session.token',
+  'api_keys.json',
+]);
 
 function fileContainsAllMarkers(filePath, markers) {
   const fd = fs.openSync(filePath, 'r');
@@ -319,10 +327,11 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
         continue;
       }
       if (!inNodeModules) {
+        const lowerName = entry.name.toLowerCase();
         if (
-          FORBIDDEN_TOP_ENTRIES.has(entry.name) ||
-          entry.name.startsWith('.env.') ||
-          entry.name.endsWith('.log')
+          FORBIDDEN_TOP_ENTRIES.has(lowerName) ||
+          lowerName.startsWith('.env.') ||
+          lowerName.endsWith('.log')
         ) {
           violations.push(relPath);
           continue;
@@ -331,12 +340,15 @@ export async function assertNoSecretsInStagedDir(stagedDir) {
           violations.push(relPath);
           continue;
         }
-      } else if (
-        (entry.name === '.env' || entry.name.startsWith('.env.')) &&
-        !NODE_MODULES_SAFE_ENV_DOCS.has(entry.name)
-      ) {
-        violations.push(relPath);
-        continue;
+      } else {
+        const lowerName = entry.name.toLowerCase();
+        if (
+          (lowerName === '.env' || lowerName.startsWith('.env.')) &&
+          !NODE_MODULES_SAFE_ENV_DOCS.has(lowerName)
+        ) {
+          violations.push(relPath);
+          continue;
+        }
       }
 
       // Do not follow symlinks and keep recursion depth bounded against directory cycles.

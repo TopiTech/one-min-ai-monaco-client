@@ -58,7 +58,7 @@ export const agentChatSchema = z
       )
       .max(MAX_AGENT_MESSAGES, `messages exceeds ${MAX_AGENT_MESSAGES} entries`)
       .optional(),
-    model: optionalTrimmedString(100, 'model is too long'),
+    model: optionalTrimmedString(200, 'model is too long'),
     webSearch: booleanFlagInput(false),
     numOfSite: optionalNumberInput(z.number().int().optional()),
     maxWord: optionalNumberInput(z.number().int().optional()),

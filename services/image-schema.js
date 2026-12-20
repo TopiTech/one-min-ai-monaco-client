@@ -823,13 +823,13 @@ function coerceSingleValue(descriptor, raw) {
     }
     if (OUTPUT_COUNT_KEYS.has(key) && !descriptor.integer) {
       const countNum = Number(value);
-      if (Number.isFinite(countNum) && !Number.isInteger(countNum)) {
+      if (!Number.isFinite(countNum) || !Number.isInteger(countNum)) {
         return { issue: `${key} must be an integer between 1 and ${MAX_IMAGE_OUTPUTS}` };
       }
-      if (Number.isFinite(countNum) && countNum < 1) {
+      if (countNum < 1) {
         return { issue: `${key} must be between 1 and ${MAX_IMAGE_OUTPUTS}` };
       }
-      if (Number.isFinite(countNum) && countNum > MAX_IMAGE_OUTPUTS) {
+      if (countNum > MAX_IMAGE_OUTPUTS) {
         return { issue: `${key} must be <= ${MAX_IMAGE_OUTPUTS}` };
       }
     }

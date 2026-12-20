@@ -21,10 +21,32 @@ pthread_t thread_stdout;
 pthread_t thread_stderr;
 std::atomic<bool> redirect_started{false};
 
+size_t trailing_incomplete_utf8_len(const char* data, size_t len) {
+    if (len == 0) {
+        return 0;
+    }
+    size_t max_check = len < 4 ? len : 4;
+    for (size_t back = 1; back <= max_check; ++back) {
+        unsigned char b = static_cast<unsigned char>(data[len - back]);
+        if ((b & 0xC0) == 0x80) {
+            continue;
+        }
+        size_t expected = 1;
+        if ((b & 0x80) == 0x00) expected = 1;
+        else if ((b & 0xE0) == 0xC0) expected = 2;
+        else if ((b & 0xF0) == 0xE0) expected = 3;
+        else if ((b & 0xF8) == 0xF0) expected = 4;
+        else return 0;
+        return back < expected ? back : 0;
+    }
+    return 0;
+}
+
 void drain_pipe_to_log(int read_fd, int log_priority) {
     char buf[2048];
+    size_t carry = 0;
     for (;;) {
-        ssize_t read_size = read(read_fd, buf, sizeof(buf) - 1);
+        ssize_t read_size = read(read_fd, buf + carry, sizeof(buf) - 1 - carry);
         if (read_size < 0) {
             if (errno == EINTR) {
                 continue;
@@ -32,13 +54,38 @@ void drain_pipe_to_log(int read_fd, int log_priority) {
             break;
         }
         if (read_size == 0) {
+            if (carry > 0) {
+                buf[carry] = '\0';
+                __android_log_write(log_priority, LOG_TAG, buf);
+            }
             break;
         }
-        if (buf[read_size - 1] == '\n') {
-            --read_size;
+        size_t total = carry + static_cast<size_t>(read_size);
+        size_t incomplete = trailing_incomplete_utf8_len(buf, total);
+        size_t emit_len = total - incomplete;
+        if (emit_len > 0) {
+            char saved = buf[emit_len];
+            size_t trimmed_len = emit_len;
+            if (buf[trimmed_len - 1] == '\n') {
+                --trimmed_len;
+            }
+            char saved_trim = buf[trimmed_len];
+            buf[trimmed_len] = '\0';
+            __android_log_write(log_priority, LOG_TAG, buf);
+            buf[trimmed_len] = saved_trim;
+            buf[emit_len] = saved;
+            if (incomplete > 0) {
+                std::memmove(buf, buf + emit_len, incomplete);
+            }
+            carry = incomplete;
+        } else {
+            carry = total;
+            if (carry >= sizeof(buf) - 1) {
+                buf[carry] = '\0';
+                __android_log_write(log_priority, LOG_TAG, buf);
+                carry = 0;
+            }
         }
-        buf[read_size] = '\0';
-        __android_log_write(log_priority, LOG_TAG, buf);
     }
     close(read_fd);
 }
@@ -132,7 +179,8 @@ Java_com_topitech_oneminai_MainActivity_startNodeWithArguments(
     jobjectArray arguments,
     jstring nodeProjectDir,
     jstring cacheDir,
-    jstring workspaceDir
+    jstring workspaceDir,
+    jstring bootstrapNonce
 ) {
     if (!arguments) {
         __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "arguments array must not be null");
@@ -144,6 +192,7 @@ Java_com_topitech_oneminai_MainActivity_startNodeWithArguments(
     const std::string project_dir = jstring_to_std_string(env, nodeProjectDir);
     const std::string cache_dir = jstring_to_std_string(env, cacheDir);
     const std::string workspace_dir = jstring_to_std_string(env, workspaceDir);
+    const std::string bootstrap_nonce = jstring_to_std_string(env, bootstrapNonce);
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "Failed reading directory arguments from JNI");
@@ -159,6 +208,9 @@ Java_com_topitech_oneminai_MainActivity_startNodeWithArguments(
     // Bound V8's heap: mobile Node otherwise sizes the old space from total
     // device RAM, and exceeding the Android cgroup limit kills the app.
     setenv("NODE_OPTIONS", "--max-old-space-size=512", 1);
+    if (!bootstrap_nonce.empty()) {
+        setenv("ANDROID_BFF_NONCE", bootstrap_nonce.c_str(), 1);
+    }
 
     if (!cache_dir.empty()) {
         setenv("TMPDIR", cache_dir.c_str(), 1);

@@ -543,10 +543,7 @@ router.post('/stream', async (req, res, next) => {
       if (eventName === 'result' || eventName === 'final-result') {
         return { type: 'result', block: trimmedBlock };
       }
-      if (
-        eventName === 'done' ||
-        (eventName === 'message' && dataLines.length === 1 && dataLines[0] === '[DONE]')
-      ) {
+      if (eventName === 'done' || (dataLines.length === 1 && dataLines[0] === '[DONE]')) {
         return { type: 'done', block: trimmedBlock };
       }
 
@@ -595,6 +592,11 @@ router.post('/stream', async (req, res, next) => {
           for (const doneBlock of doneBlocks) {
             res.write(doneBlock + '\n\n');
           }
+          flushRes(res);
+        } else if (resultBlocks.length === 0 && !res.writableEnded && !res.destroyed) {
+          res.write(
+            `event: error\ndata: ${JSON.stringify({ error: 'Upstream stream ended before completion', incomplete: true })}\n\n`,
+          );
           flushRes(res);
         }
       }

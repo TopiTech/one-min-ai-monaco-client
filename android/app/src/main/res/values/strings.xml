@@ -10,4 +10,9 @@
     <string name="shortcut_image_long">画像・動画スタジオを開く</string>
     <string name="shortcut_settings_short">設定</string>
     <string name="shortcut_settings_long">API キーと設定を開く</string>
+    <string name="toast_back_again_to_exit">Press back again to exit</string>
+    <string name="toast_saved">Saved: %1$s</string>
+    <string name="toast_save_failed">Save failed: %1$s</string>
+    <string name="toast_no_share_app">No app found to handle sharing</string>
+    <string name="share_chooser_title">Share</string>
 </resources>

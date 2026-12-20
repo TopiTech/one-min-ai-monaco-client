@@ -447,10 +447,31 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
    * @returns {Promise<boolean>}
    */
   async function confirmRenameOverwrite(oldPath, newPath) {
-    if (!oldPath || !newPath || oldPath === newPath) return true;
-    if (!Array.isArray(editorState.openTabs) || !editorState.openTabs.includes(newPath)) return true;
-    if (!editorManager.isDirty?.(newPath)) return true;
-    const name = newPath.replace(/\\/g, '/').split('/').pop() || newPath;
+    if (!oldPath || !newPath || !Array.isArray(editorState.openTabs)) return true;
+    const normOld = normalizePathForCompare(oldPath);
+    const normNew = normalizePathForCompare(newPath);
+    if (normOld === normNew) return true;
+
+    let collidedDest = null;
+    for (const tabPath of editorState.openTabs) {
+      if (normalizePathForCompare(tabPath) === normNew && editorManager.isDirty?.(tabPath)) {
+        collidedDest = tabPath;
+        break;
+      }
+      const updatedPath = computeRenamedPath(tabPath, oldPath, newPath);
+      if (!updatedPath) continue;
+      const normUpdated = normalizePathForCompare(updatedPath);
+      if (normalizePathForCompare(tabPath) === normUpdated) continue;
+      const existingDest = editorState.openTabs.find(
+        (candidate) => candidate !== tabPath && normalizePathForCompare(candidate) === normUpdated,
+      );
+      if (existingDest && editorManager.isDirty?.(existingDest)) {
+        collidedDest = existingDest;
+        break;
+      }
+    }
+    if (!collidedDest) return true;
+    const name = collidedDest.replace(/\\/g, '/').split('/').pop() || collidedDest;
     return toast.confirm(t('rename_overwrite_dirty_confirm', { name }), {
       confirmText: t('btn_apply'),
       cancelText: t('btn_cancel'),
@@ -468,8 +489,12 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       if (!updatedPath || updatedPath === tabPath) continue;
 
       changed = true;
-      const existingIdx = editorState.openTabs.indexOf(updatedPath);
-      if (existingIdx !== -1 && existingIdx !== i) {
+      const normUpdated = normalizePathForCompare(updatedPath);
+      const existingIdx = editorState.openTabs.findIndex(
+        (candidate, idx) => idx !== i && normalizePathForCompare(candidate) === normUpdated,
+      );
+      const destPath = existingIdx !== -1 ? editorState.openTabs[existingIdx] : updatedPath;
+      if (existingIdx !== -1) {
         editorState.openTabs.splice(i, 1);
         i--;
       } else {
@@ -479,8 +504,18 @@ export function createEditorTabManager(editorState, editorManager, dom, callback
       if (_saveChains.has(tabPath)) {
         const movedWrite = _saveChains.get(tabPath);
         _saveChains.delete(tabPath);
-        if (!_saveChains.has(updatedPath)) {
-          _saveChains.set(updatedPath, movedWrite);
+        const existingWrite = _saveChains.get(destPath);
+        if (existingWrite) {
+          const mergedWrite = Promise.allSettled([existingWrite, movedWrite]);
+          _saveChains.set(destPath, mergedWrite);
+          mergedWrite.finally(() => {
+            if (_saveChains.get(destPath) === mergedWrite) _saveChains.delete(destPath);
+          });
+        } else {
+          _saveChains.set(destPath, movedWrite);
+          movedWrite.finally(() => {
+            if (_saveChains.get(destPath) === movedWrite) _saveChains.delete(destPath);
+          });
         }
       }
 

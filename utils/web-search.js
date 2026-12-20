@@ -16,9 +16,17 @@ export function parseWebSearchParams({ webSearch = false, numOfSite, maxWord } =
   } else if (typeof webSearch === 'string') {
     const normalized = webSearch.trim().toLowerCase();
     parsedWebSearch =
-      normalized !== '' && normalized !== 'false' && normalized !== '0' && normalized !== 'no';
+      normalized !== '' &&
+      normalized !== 'false' &&
+      normalized !== '0' &&
+      normalized !== 'no' &&
+      normalized !== 'off';
+  } else if (webSearch === null || webSearch === undefined) {
+    parsedWebSearch = false;
+  } else if (typeof webSearch === 'number') {
+    parsedWebSearch = webSearch !== 0 && !Number.isNaN(webSearch);
   } else {
-    parsedWebSearch = Boolean(webSearch);
+    throw new BadRequestError('webSearch must be a boolean');
   }
 
   let parsedNumOfSite;

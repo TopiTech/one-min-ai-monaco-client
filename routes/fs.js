@@ -34,12 +34,28 @@ const BINARY_EXTENSIONS = new Set([
   '.jpeg',
   '.gif',
   '.webp',
+  '.avif',
+  '.bmp',
+  '.tiff',
+  '.tif',
   '.ico',
   '.pdf',
   '.zip',
   '.tar',
   '.gz',
   '.mp4',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.mp3',
+  '.wav',
+  '.flac',
+  '.ogg',
+  '.doc',
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.wasm',
   '.exe',
   '.dll',
   '.bin',
@@ -373,10 +389,20 @@ router.get('/read', async (req, res, next) => {
 
     let content;
     if (startLine !== undefined || endLine !== undefined) {
-      content = await readSpecificLines(realPath, startLine, endLine, {
-        maxBytes: serverConfig.maxFileReadSize,
-        signal: controller.signal,
-      });
+      try {
+        content = await readSpecificLines(realPath, startLine, endLine, {
+          maxBytes: serverConfig.maxFileReadSize,
+          signal: controller.signal,
+          fatalUtf8: true,
+        });
+      } catch (readErr) {
+        if (readErr?.code === 'INVALID_UTF8') {
+          return next(
+            new HttpError(400, 'Cannot read binary files as text in the editor.', 'INVALID_REQUEST'),
+          );
+        }
+        throw readErr;
+      }
     } else {
       const buffer = await fs.readFile(realPath);
       // The 8KB head probe cannot see a binary/Latin-1 tail; fatal-decode

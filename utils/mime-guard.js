@@ -14,6 +14,32 @@ function normalizeMimeType(declaredMimeType) {
   return String(declaredMimeType).split(';')[0].trim().toLowerCase();
 }
 
+function hasActiveSvgContent(svgText) {
+  return (
+    /<\s*(?:script|foreignobject|iframe|object|embed)\b/i.test(svgText) ||
+    /<[^>]*[\s/]on[a-z]+\s*=/i.test(svgText) ||
+    /\b(?:javascript|vbscript)\s*:/i.test(svgText) ||
+    /\bdata\s*:\s*text\/html/i.test(svgText)
+  );
+}
+
+/**
+ * Checks whether a buffer begins with a plausible MPEG audio frame sync header
+ * while rejecting `0xFF 0xFF` padding and reserved bitrate/samplerate codes.
+ * @param {Buffer} buffer
+ * @returns {boolean}
+ */
+function hasMp3FrameSync(buffer) {
+  if (buffer.length < 2) return false;
+  if (buffer[0] !== 0xff || (buffer[1] & 0xe0) !== 0xe0 || buffer[1] === 0xff) return false;
+  if (buffer.length >= 3) {
+    const bitrateIndex = (buffer[2] & 0xf0) >> 4;
+    const sampleRateIndex = (buffer[2] & 0x0c) >> 2;
+    if (bitrateIndex === 0x0f || sampleRateIndex === 0x03) return false;
+  }
+  return true;
+}
+
 /**
  * Validates that the buffer matches the expected file signature.
  * @param {Buffer} buffer The file buffer in memory.
@@ -71,6 +97,7 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
       // Reject control characters that are not whitespace (\t \n \r \f \v).
       // eslint-disable-next-line no-control-regex
       if (/[\x00-\x08\x0e-\x1f]/.test(decoded)) return false;
+      if (mime === 'image/svg+xml' && hasActiveSvgContent(decoded)) return false;
       return true;
     } catch {
       return false;
@@ -178,14 +205,10 @@ export function validateBufferMimeType(buffer, declaredMimeType) {
     return hex.startsWith('FFF1') || hex.startsWith('FFF9') || hex.startsWith('41444946');
   }
 
-  // MP3: ID3 (49 44 33) or an MPEG audio frame sync (11 set bits: FF Ex/Fx).
-  // The previous `startsWith('FFF')` test was an odd-length prefix that matched
-  // any `FF F?` byte pair (including `FF FF` padding) while rejecting the legal
-  // `FF E2`–`FF EF` sync forms.
+  // MP3: ID3 (49 44 33) or an MPEG audio frame sync (11 set bits: FF Ex/Fx, excluding FF FF padding).
   if (mime === 'audio/mpeg' || mime === 'audio/mp3') {
     if (hex.startsWith('494433')) return true;
-    if (buffer.length < 2) return false;
-    return buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+    return hasMp3FrameSync(buffer);
   }
 
   // WAV: RIFF (52 49 46 46) ... WAVE (57 41 56 45) at offset 8
@@ -247,7 +270,11 @@ export function detectBinaryContent(buffer) {
     headHex.startsWith('1A45DFA3') || // EBML (WebM/Matroska)
     headHex.startsWith('494433') || // MP3 ID3
     headHex.startsWith('FFFB') ||
-    headHex.startsWith('FFF3') || // MP3 frame sync variants
+    headHex.startsWith('FFFA') ||
+    headHex.startsWith('FFF3') ||
+    headHex.startsWith('FFF2') ||
+    headHex.startsWith('FFE3') ||
+    headHex.startsWith('FFE2') || // MP3 frame sync variants
     (headHex.startsWith('52494646') && buffer.toString('latin1', 8, 12) === 'WAVE') || // WAV
     (headHex.startsWith('4D5A') &&
       (buffer.length <= 2 ||

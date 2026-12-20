@@ -8,7 +8,6 @@ import { injectStaticStyles } from './dom-style.js';
 
 const toastContainer = document.createElement('div');
 toastContainer.id = 'toast-container';
-toastContainer.setAttribute('role', 'alert');
 document.body.appendChild(toastContainer);
 
 const TOAST_CSS = `
@@ -420,7 +419,16 @@ function toastPrompt(message, defaultValue = '', options = {}) {
     onKey = (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (!isTopDialog(dialogToken)) return;
-      if (e.key === 'Escape') {
+      if (e.key === 'Tab') {
+        const focusable = [inputEl, cancelBtn, confirmBtn];
+        const idx = focusable.indexOf(document.activeElement);
+        e.preventDefault?.();
+        if (e.shiftKey) {
+          focusable[idx <= 0 ? focusable.length - 1 : idx - 1].focus?.();
+        } else {
+          focusable[idx === -1 || idx === focusable.length - 1 ? 0 : idx + 1].focus?.();
+        }
+      } else if (e.key === 'Escape') {
         e.preventDefault?.();
         e.stopPropagation?.();
         finish(null);
@@ -506,11 +514,20 @@ function toastConfirm(message, options = {}) {
     signal?.addEventListener?.('abort', onAbort, { once: true });
     cancelBtn.focus?.();
 
-    // Escape key to cancel (only the newest dialog reacts)
+    // Escape key to cancel and Tab trap inside dialog (only the newest dialog reacts)
     onKey = (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (!isTopDialog(dialogToken)) return;
-      if (e.key === 'Escape') {
+      if (e.key === 'Tab') {
+        const focusable = [cancelBtn, confirmBtn];
+        const idx = focusable.indexOf(document.activeElement);
+        e.preventDefault?.();
+        if (e.shiftKey) {
+          focusable[idx <= 0 ? focusable.length - 1 : idx - 1].focus?.();
+        } else {
+          focusable[idx === -1 || idx === focusable.length - 1 ? 0 : idx + 1].focus?.();
+        }
+      } else if (e.key === 'Escape') {
         e.preventDefault?.();
         e.stopPropagation?.();
         finish(false);

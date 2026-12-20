@@ -271,6 +271,8 @@ function _bindRunPanel() {
       _outputVisible = !_outputVisible;
       outputPanel.classList.toggle('is-visible', _outputVisible);
       toggleOutputBtn.classList.toggle('is-active', _outputVisible);
+      toggleOutputBtn.setAttribute?.('aria-expanded', String(_outputVisible));
+      toggleOutputBtn.setAttribute?.('aria-pressed', String(_outputVisible));
       // Relayout editor after panel toggles
       setTimeout(() => _editorManager?.layout(), 150);
     };
@@ -334,7 +336,10 @@ async function _runCurrentFile() {
     // Show output panel
     _outputVisible = true;
     outputPanel?.classList.add('is-visible');
-    document.getElementById('toggleOutputBtn')?.classList.add('is-active');
+    const toggleBtn = document.getElementById('toggleOutputBtn');
+    toggleBtn?.classList.add('is-active');
+    toggleBtn?.setAttribute?.('aria-expanded', 'true');
+    toggleBtn?.setAttribute?.('aria-pressed', 'true');
     setTimeout(() => _editorManager?.layout(), 150);
 
     if (outputContent) outputContent.textContent = '';
@@ -363,7 +368,7 @@ async function _runCurrentFile() {
 
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
       if (outputContent) {
-        outputContent.textContent = res.output || res.stdout || '(出力なし)';
+        outputContent.textContent = res.output || res.stdout || t('run_no_output', '(No output)');
         if (res.stdoutTruncated) {
           outputContent.textContent += `\n... (${t('output_truncated', 'output truncated')})`;
         }

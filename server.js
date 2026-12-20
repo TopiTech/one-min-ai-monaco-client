@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
-import { serverConfig, isAndroidPlatform } from './config/server.js';
+import { serverConfig, isAndroidPlatform, shouldUseHttpsOnlyHeaders } from './config/server.js';
 import { DATA_DIR, migrateLegacyDataSync, resolveCodeRunTmpDir } from './config/paths.js';
 import logger, { initLogger, sanitizeUrlForLogging } from './utils/logger.js';
 import { validateBufferMimeType, getExtensionFromMimeType } from './utils/mime-guard.js';
@@ -40,7 +40,7 @@ import fsRoutes from './routes/fs.js';
 import agentRoutes, { flushPendingWriters, initAgentState, killAllSearchProcesses } from './routes/agent.js';
 import agentChatRoutes from './routes/agent-chat.js';
 import settingsRoutes from './routes/settings.js';
-import { getProvider, resolveProviderId } from './providers/index.js';
+import { getProvider, resolveProviderId, resolveRequestProviderRaw } from './providers/index.js';
 import { getProvidersKeyStatus, hasApiKey, registerRuntimeSecret } from './services/key-store.js';
 import { initModels, getModelSyncStatus, stopModelSync } from './config/models.js';
 
@@ -249,10 +249,7 @@ async function handleAssetUpload(req, res, next) {
       }
     }
 
-    const hasProviderValue = (v) => v !== undefined && v !== null && v !== '';
-    const providerId = resolveProviderId(
-      hasProviderValue(req.query?.provider) ? req.query.provider : req.body?.provider,
-    );
+    const providerId = resolveProviderId(resolveRequestProviderRaw(req));
 
     // Both providers expose the same uploadAsset contract; keeping the request
     // shape in the adapters avoids a second, silently diverging 1min.ai upload
@@ -414,7 +411,13 @@ export function createApp(options = {}) {
   app.use(securityHeaders);
 
   // A-6: Register health endpoint before rate-limit middleware so it's always accessible.
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', (req, res) => {
+    const androidNonce = isAndroidPlatform() ? process.env.ANDROID_BFF_NONCE : '';
+    const challenge = req?.query?.challenge;
+    if (androidNonce && typeof challenge === 'string' && /^[0-9a-f]{16,128}$/i.test(challenge)) {
+      const proof = crypto.createHmac('sha256', androidNonce).update(challenge).digest('hex');
+      res.setHeader('X-Android-Bootstrap-Proof', proof);
+    }
     const status = getModelSyncStatus('1min');
     const oneForAllStatus = getModelSyncStatus('1forall');
     const keyStatus = getProvidersKeyStatus();
@@ -561,7 +564,7 @@ export function createApp(options = {}) {
       if (requireLocalAuth) {
         const ONE_DAY_MS = 24 * 60 * 60 * 1000;
         const csrfToken = crypto.randomBytes(24).toString('hex');
-        const useSecureCookie = process.env.NODE_ENV === 'production' && !isAndroid;
+        const useSecureCookie = shouldUseHttpsOnlyHeaders(req);
         res.cookie('__bff_session', localAuthToken, {
           httpOnly: true,
           secure: useSecureCookie,
@@ -821,6 +824,15 @@ if (process.env.NODE_ENV !== 'test') {
         });
       });
 
+      server.on('error', (err) => {
+        logger.error('HTTP server failed to start', {
+          code: /** @type {NodeJS.ErrnoException} */ (err)?.code,
+          port: serverConfig.port,
+          error: err?.message || String(err),
+        });
+        process.exit(1);
+      });
+
       // Allow up to 10 minutes for slow coding/agent operations
       server.timeout = 600000;
       server.requestTimeout = 600000;
@@ -833,8 +845,9 @@ if (process.env.NODE_ENV !== 'test') {
         }
         isShuttingDown = true;
         logger.info('Shutdown signal received. Closing HTTP server...');
+        let pendingKillPromise = Promise.resolve();
         try {
-          killAllActiveProcesses();
+          pendingKillPromise = Promise.resolve(killAllActiveProcesses());
         } catch (err) {
           logger.error('Failed to kill active processes during shutdown', {
             error: err.message,
@@ -863,11 +876,13 @@ if (process.env.NODE_ENV !== 'test') {
           } else {
             logger.info('HTTP server closed. Flushing pending writers...');
           }
-          flushPendingWriters()
-            .catch((flushErr) => {
-              logger.error('Failed to flush pending writers during shutdown', {
-                error: flushErr.message,
-              });
+          Promise.allSettled([pendingKillPromise, flushPendingWriters()])
+            .then(([, flushResult]) => {
+              if (flushResult.status === 'rejected') {
+                logger.error('Failed to flush pending writers during shutdown', {
+                  error: flushResult.reason?.message || String(flushResult.reason),
+                });
+              }
             })
             .finally(() => {
               process.exit(0);

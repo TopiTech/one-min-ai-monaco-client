@@ -8,7 +8,7 @@ import {
   fetchModels,
 } from '../../config/models.js';
 import { serverConfig } from '../../config/server.js';
-import { resolveProviderId } from '../../providers/index.js';
+import { resolveProviderId, resolveRequestProviderRaw } from '../../providers/index.js';
 
 const router = express.Router();
 
@@ -29,9 +29,8 @@ router.get('/', (req, res) => {
 const _modelRefreshInFlight = new Map();
 router.post('/refresh', async (req, res, next) => {
   try {
-    const rawProvider = req.body?.provider;
-    const hasExplicitProvider = rawProvider !== undefined && rawProvider !== null && rawProvider !== '';
-    const provider = hasExplicitProvider ? resolveProviderId(rawProvider) : undefined;
+    const rawProvider = resolveRequestProviderRaw(req);
+    const provider = rawProvider !== undefined ? resolveProviderId(rawProvider) : undefined;
     const refreshKey = provider || '__all__';
     let inFlight = _modelRefreshInFlight.get(refreshKey);
     if (!inFlight) {
@@ -48,14 +47,18 @@ router.post('/refresh', async (req, res, next) => {
       await inFlight;
     }
     const activeProvider = provider || resolveProviderId(undefined);
+    const providers = getAllProvidersModels();
+    const syncOk = provider
+      ? providers[provider]?.sync?.ok !== false
+      : Object.values(providers).every((entry) => entry?.sync?.ok !== false);
     res.json({
-      ok: true,
+      ok: syncOk,
       models: {
         chatModels: getChatModels(activeProvider),
         codeModels: getCodeModels(activeProvider),
         imageModels: getImageModels(activeProvider),
         videoModels: getVideoModels(activeProvider),
-        providers: getAllProvidersModels(),
+        providers,
       },
     });
   } catch (err) {

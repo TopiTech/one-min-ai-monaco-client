@@ -1096,6 +1096,8 @@ export function createAgentRuntime({
       if (
         state.agent.sessionId &&
         state.agent.sessionWorkspaceRoot !== undefined &&
+        state.agent.sessionWorkspaceRoot !== '' &&
+        workspaceRoot !== '' &&
         state.agent.sessionWorkspaceRoot !== workspaceRoot
       ) {
         const previousId = state.agent.sessionId;

@@ -190,16 +190,31 @@ const views = document.querySelectorAll('.view');
 
 const ALLOWED_VIEWS = new Set(['chat', 'image', 'coding', 'settings']);
 
+const COMPACT_DRAWER_BREAKPOINT_PX = 1200;
+const COMPACT_DRAWER_MEDIA_QUERY = `(max-width: ${COMPACT_DRAWER_BREAKPOINT_PX}px)`;
+
 function isCompactDrawerViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= 900;
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia(COMPACT_DRAWER_MEDIA_QUERY).matches;
+  }
+  return window.innerWidth <= COMPACT_DRAWER_BREAKPOINT_PX;
+}
+
+function syncChatDrawerInert() {
+  const sideCard = $('chatSideCard');
+  if (!sideCard) return;
+  if (!isCompactDrawerViewport() || sideCard.classList.contains('is-open')) {
+    sideCard.inert = false;
+  } else {
+    sideCard.inert = true;
+  }
 }
 
 function closeChatDrawer() {
   const sideCard = $('chatSideCard');
   sideCard?.classList.remove('is-open');
-  if (sideCard && isCompactDrawerViewport()) {
-    sideCard.inert = true;
-  }
+  syncChatDrawerInert();
   $('chatDrawerBackdrop')?.classList.add('u-hidden');
   $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'false');
 }
@@ -207,23 +222,21 @@ function closeChatDrawer() {
 function openChatDrawer() {
   const sideCard = $('chatSideCard');
   sideCard?.classList.add('is-open');
-  if (sideCard) {
-    sideCard.inert = false;
-  }
+  syncChatDrawerInert();
   $('chatDrawerBackdrop')?.classList.remove('u-hidden');
   $('chatDrawerOpenBtn')?.setAttribute('aria-expanded', 'true');
 }
 
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('resize', () => {
-    const sideCard = $('chatSideCard');
-    if (!sideCard) return;
-    if (!isCompactDrawerViewport() || sideCard.classList.contains('is-open')) {
-      sideCard.inert = false;
-    } else {
-      sideCard.inert = true;
-    }
-  });
+syncChatDrawerInert();
+
+if (typeof window !== 'undefined') {
+  if (typeof window.matchMedia === 'function') {
+    const drawerMq = window.matchMedia(COMPACT_DRAWER_MEDIA_QUERY);
+    drawerMq?.addEventListener?.('change', syncChatDrawerInert);
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', syncChatDrawerInert);
+  }
 }
 
 function switchView(viewName) {
@@ -233,9 +246,13 @@ function switchView(viewName) {
   const targetNav = document.querySelector(`.nav[data-view="${viewName}"]`);
   if (!targetView || !targetNav) return;
   closeChatDrawer();
-  navBtns.forEach((x) => x.classList.remove('active'));
+  navBtns.forEach((x) => {
+    x.classList.remove('active');
+    x.removeAttribute('aria-current');
+  });
   views.forEach((x) => x.classList.remove('active'));
   targetNav.classList.add('active');
+  targetNav.setAttribute('aria-current', 'page');
   targetView.classList.add('active');
   if ($('viewTitle')) {
     $('viewTitle').textContent = getNavTitle(targetNav);
@@ -789,6 +806,7 @@ dom.uploadAsset.onclick = () => handleAssetUpload($('assetInput').files[0]);
 
 $('assetInput').onchange = (e) => {
   const file = e.target.files[0];
+  e.target.value = '';
   if (file) {
     handleAssetUpload(file);
   }
@@ -1162,10 +1180,17 @@ async function initWorkspace() {
       defaultOpt.textContent = `📁 ${config.root}`;
       rootSelector.appendChild(defaultOpt);
 
+      const normalizeRootOption = (p) => {
+        const unified = String(p || '').replace(/\\/g, '/');
+        const trimmed = unified.length > 1 ? unified.replace(/\/+$/, '') : unified;
+        return /^[a-z]:/i.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+      };
+      const defaultRootNorm = normalizeRootOption(config.root);
+
       // Add allowed roots if different from default
       if (config.allowedRoots && config.allowedRoots.length > 1) {
         for (const root of config.allowedRoots) {
-          if (root !== config.root) {
+          if (normalizeRootOption(root) !== defaultRootNorm) {
             const opt = document.createElement('option');
             opt.value = root;
             opt.textContent = `📁 ${root}`;
@@ -1182,8 +1207,12 @@ async function initWorkspace() {
       rootSelector.appendChild(browseOpt);
 
       const initialSelectedRoot = config.defaultRoot || config.root;
-      if (initialSelectedRoot && [...rootSelector.options].some((opt) => opt.value === initialSelectedRoot)) {
-        rootSelector.value = initialSelectedRoot;
+      const initialSelectedNorm = normalizeRootOption(initialSelectedRoot);
+      const matchedOpt =
+        initialSelectedRoot &&
+        [...rootSelector.options].find((opt) => normalizeRootOption(opt.value) === initialSelectedNorm);
+      if (matchedOpt) {
+        rootSelector.value = matchedOpt.value;
       }
       rootSelector.dataset.lastRoot = rootSelector.value || config.root;
     }
@@ -1191,8 +1220,14 @@ async function initWorkspace() {
     bindBrowseControls(config.root);
 
     const initialRoot = config.defaultRoot || config.root;
-    if (rootSelector && initialRoot && [...rootSelector.options].some((opt) => opt.value === initialRoot)) {
-      rootSelector.value = initialRoot;
+    if (rootSelector && initialRoot && !rootSelector.value) {
+      const normalizedTarget = String(initialRoot).replace(/\\/g, '/');
+      const targetKey = /^[a-z]:/i.test(normalizedTarget) ? normalizedTarget.toLowerCase() : normalizedTarget;
+      const matched = [...rootSelector.options].find((opt) => {
+        const val = String(opt.value || '').replace(/\\/g, '/');
+        return (/^[a-z]:/i.test(val) ? val.toLowerCase() : val) === targetKey;
+      });
+      if (matched) rootSelector.value = matched.value;
     }
 
     loadWorkspace(initialRoot);
@@ -1398,7 +1433,11 @@ function initFolderPicker() {
     modal.classList.add('is-hidden');
     hideError();
     modal.removeEventListener('keydown', trapFocus);
-    if (modal._previousFocus) {
+    if (
+      modal._previousFocus &&
+      modal._previousFocus.isConnected !== false &&
+      typeof modal._previousFocus.focus === 'function'
+    ) {
       modal._previousFocus.focus();
     }
   };

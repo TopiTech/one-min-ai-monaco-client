@@ -52,12 +52,25 @@ export function getProvider(providerId) {
 }
 
 /**
+ * Extracts the provider field from an Express request with consistent precedence
+ * (`req.body.provider` when present and non-empty, otherwise `req.query.provider`).
+ * @param {import('express').Request | undefined} req
+ * @returns {unknown}
+ */
+export function resolveRequestProviderRaw(req) {
+  const hasValue = (v) =>
+    v !== undefined && v !== null && (typeof v === 'string' ? v.trim() !== '' : v !== '');
+  if (hasValue(req?.body?.provider)) return req.body.provider;
+  if (hasValue(req?.query?.provider)) return req.query.provider;
+  return undefined;
+}
+
+/**
  * Resolves the provider from an Express request (`req.body.provider` or `req.query.provider`).
  * @param {import('express').Request} req
  */
 export function resolveProvider(req) {
-  const raw = req?.body?.provider !== undefined ? req.body.provider : req?.query?.provider;
-  return getProvider(raw);
+  return getProvider(resolveRequestProviderRaw(req));
 }
 
 /**

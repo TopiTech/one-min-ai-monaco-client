@@ -8,6 +8,7 @@
  */
 import { serverConfig } from '../../config/server.js';
 import { HttpError, invalidRequestError } from '../../utils/errors.js';
+import { sanitizePayload } from '../../utils/sanitize.js';
 import { isTrustedAssetUrl } from '../../services/asset-proxy.js';
 import { validateBufferMimeType } from '../../utils/mime-guard.js';
 import {
@@ -353,7 +354,12 @@ export async function uploadImageToLibrary(blob, { title = 'Uploaded Image', fil
   });
   const url = data?.uploaded_image_url || data?.url_file || data?.source_image_path || '';
   if (!url) {
-    throw new HttpError(502, '1forall.ai upload did not return an image URL', 'UPSTREAM_API_ERROR', data);
+    throw new HttpError(
+      502,
+      '1forall.ai upload did not return an image URL',
+      'UPSTREAM_API_ERROR',
+      sanitizePayload(data),
+    );
   }
   return url;
 }

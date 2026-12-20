@@ -47,6 +47,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
 
   // ─── Context menu ─────────────────────────────────────────
   let _ctxMenu = null;
+  let _ctxMenuTrigger = null;
 
   function _ensureContextMenu() {
     if (_ctxMenu) return _ctxMenu;
@@ -54,23 +55,52 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
     _ctxMenu.className = 'tree-context-menu u-hidden';
     _ctxMenu.setAttribute('role', 'menu');
     document.body.appendChild(_ctxMenu);
-    document.addEventListener('click', () => _hideContextMenu(), { capture: true });
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (!_ctxMenu || !_ctxMenu.contains(e.target)) _hideContextMenu();
+      },
+      { capture: true },
+    );
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') _hideContextMenu();
+      if (!_ctxMenu || _ctxMenu.classList.contains('u-hidden')) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        _hideContextMenu({ restoreFocus: true });
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const items = [..._ctxMenu.querySelectorAll('.ctx-menu-item')];
+        if (items.length === 0) return;
+        e.preventDefault();
+        const curIdx = items.indexOf(document.activeElement);
+        let nextIdx = 0;
+        if (e.key === 'ArrowDown') nextIdx = curIdx === -1 ? 0 : (curIdx + 1) % items.length;
+        else if (e.key === 'ArrowUp')
+          nextIdx = curIdx === -1 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+        else if (e.key === 'End') nextIdx = items.length - 1;
+        items[nextIdx]?.focus?.();
+      }
     });
     return _ctxMenu;
   }
 
-  function _hideContextMenu() {
+  function _hideContextMenu({ restoreFocus = false } = {}) {
     if (_ctxMenu) _ctxMenu.classList.add('u-hidden');
+    if (restoreFocus && _ctxMenuTrigger && _ctxMenuTrigger.isConnected !== false) {
+      _ctxMenuTrigger.focus?.();
+    }
+    if (restoreFocus) _ctxMenuTrigger = null;
   }
 
-  function _showContextMenu(x, y, items) {
+  function _showContextMenu(x, y, items, triggerEl = null) {
     const menu = _ensureContextMenu();
+    _ctxMenuTrigger = triggerEl;
     menu.textContent = '';
     for (const item of items) {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
       btn.className = 'ctx-menu-item' + (item.danger ? ' danger' : '');
       btn.textContent = item.label;
       btn.onclick = () => {
@@ -84,6 +114,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
       mh = items.length * 34 + 8;
     menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(y, window.innerHeight - mh - 8)) + 'px';
+    menu.querySelector('.ctx-menu-item')?.focus?.();
   }
 
   // ─── File search filter ────────────────────────────────────
@@ -387,7 +418,7 @@ export function createExplorerManager(dom, openFileCallback, lifecycleCallbacks 
         }
         menuItems.push({ label: t('ctx_rename'), action: () => renameItem(item.path) });
         menuItems.push({ label: t('ctx_delete'), danger: true, action: () => deleteItem(item.path) });
-        _showContextMenu(e.clientX, e.clientY, menuItems);
+        _showContextMenu(e.clientX, e.clientY, menuItems, node);
       });
 
       if (item.isDirectory) {

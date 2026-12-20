@@ -758,7 +758,10 @@ function repairAndParseJsonInternal(text, depth, budget) {
       }
       out += ch;
     }
-    if (inString) out += quoteChar || '"';
+    if (inString) {
+      out = out.replace(/\\+$/, (slashes) => (slashes.length % 2 === 1 ? slashes.slice(0, -1) : slashes));
+      out += quoteChar || '"';
+    }
     return out;
   }
 
@@ -815,7 +818,10 @@ function repairAndParseJsonInternal(text, depth, budget) {
         }
       }
     }
-    if (inStr) s += quoteChar;
+    if (inStr) {
+      s = s.replace(/\\+$/, (slashes) => (slashes.length % 2 === 1 ? slashes.slice(0, -1) : slashes));
+      s += quoteChar;
+    }
     s = s.replace(/,\s*$/, '');
     while (stack.length > 0) {
       s += stack.pop();
@@ -1062,15 +1068,31 @@ export function parseXMLTags(text) {
     const closeTag = `</${actualTag.toLowerCase()}>`;
     let closeIdx = findOutsideCdata(closeTag, endOfStartIdx + 1);
     if (closeIdx === -1) {
-      // Fallback: till the next <tag> or end of string
-      const nextTagMatch = lowerText
-        .substring(endOfStartIdx + 1)
-        .search(/<(?:call_tool|tool_call|parameter|finish|thought|thinking|think|artifact)/);
-      if (nextTagMatch !== -1) {
-        closeIdx = endOfStartIdx + 1 + nextTagMatch;
-      } else {
-        closeIdx = normalizedText.length;
+      // Fallback: till the next boundary-matched control <tag> outside CDATA or end of string.
+      // `<parameter>` belongs inside `<call_tool>`/`<tool_call>`, so only break on it for other tags.
+      const isToolContainer =
+        actualTag.toLowerCase() === 'call_tool' || actualTag.toLowerCase() === 'tool_call';
+      const fallbackTags = isToolContainer
+        ? ['call_tool', 'tool_call', 'finish', 'thought', 'thinking', 'think', 'artifact']
+        : ['call_tool', 'tool_call', 'parameter', 'finish', 'thought', 'thinking', 'think', 'artifact'];
+      let earliestNext = -1;
+      for (const candidate of fallbackTags) {
+        const prefixToken = `<${candidate}`;
+        let from = endOfStartIdx + 1;
+        while (from < lowerText.length) {
+          const idx = findOutsideCdata(prefixToken, from);
+          if (idx === -1) break;
+          const boundaryChar = lowerText[idx + prefixToken.length];
+          if (boundaryChar && /[\s>/]/.test(boundaryChar)) {
+            if (earliestNext === -1 || idx < earliestNext) {
+              earliestNext = idx;
+            }
+            break;
+          }
+          from = idx + prefixToken.length;
+        }
       }
+      closeIdx = earliestNext !== -1 ? earliestNext : normalizedText.length;
     }
 
     const content = normalizedText.substring(endOfStartIdx + 1, closeIdx).trim();
@@ -1289,7 +1311,7 @@ export function parseXMLTags(text) {
         name: 'write_file',
         params: {
           path: filePath,
-          content: extractTag(unwrappedText, 'artifact') || artifactMatch.content,
+          content: artifactMatch.content,
         },
       };
     }
@@ -1347,12 +1369,49 @@ export function parseXMLTags(text) {
 
     // 3. Fallback: If thought/thinking was extracted and there is non-empty remaining text outside the thinking tags, treat as finish
     if (!toolCall && !finish && thought) {
-      const outsideText = normalizedText
-        .replace(
-          /<(?:thought|thinking|think)(?:\s+[^>]*)?>[\s\S]*?(?:<\/(?:thought|thinking|think)>|$)/gi,
-          '',
-        )
-        .trim();
+      const stripThoughtBlocks = (input) => {
+        const lower = input.toLowerCase();
+        const tagNames = ['thought', 'thinking', 'think'];
+        let out = '';
+        let cursor = 0;
+        while (cursor < input.length) {
+          let nextIdx = -1;
+          let matchedTag = '';
+          for (const tag of tagNames) {
+            let from = cursor;
+            while (from < lower.length) {
+              const idx = lower.indexOf(`<${tag}`, from);
+              if (idx === -1) break;
+              const boundary = lower[idx + tag.length + 1];
+              if (boundary && /[\s>/]/.test(boundary)) {
+                if (nextIdx === -1 || idx < nextIdx) {
+                  nextIdx = idx;
+                  matchedTag = tag;
+                }
+                break;
+              }
+              from = idx + tag.length + 1;
+            }
+          }
+          if (nextIdx === -1) {
+            out += input.slice(cursor);
+            break;
+          }
+          out += input.slice(cursor, nextIdx);
+          const openEnd = lower.indexOf('>', nextIdx);
+          if (openEnd === -1) break;
+          if (input[openEnd - 1] === '/') {
+            cursor = openEnd + 1;
+            continue;
+          }
+          const closeTag = `</${matchedTag}>`;
+          const closeIdx = lower.indexOf(closeTag, openEnd + 1);
+          if (closeIdx === -1) break;
+          cursor = closeIdx + closeTag.length;
+        }
+        return out;
+      };
+      const outsideText = stripThoughtBlocks(normalizedText).trim();
       if (outsideText) {
         finish = outsideText;
       }

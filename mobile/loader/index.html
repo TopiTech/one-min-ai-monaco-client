@@ -152,9 +152,35 @@
     </main>
     <script>
       (function () {
+        var isJa = /^ja\b/i.test((navigator.language || '').toLowerCase());
+        var copy = isJa
+          ? {
+              starting: 'ローカル AI エンジンを起動しています...',
+              stages: ['Node.js BFF 初期化中', 'ローカルサーバー準備中', 'UI 接続中...'],
+              retry: '再試行',
+              reconnecting: '再接続しています...',
+              retrying: '再試行中...',
+              failedTitle: '起動に失敗しました',
+              failedMessage: 'ローカル BFF サーバーを初期化できませんでした。',
+            }
+          : {
+              starting: 'Starting local AI engine...',
+              stages: ['Initializing Node.js BFF', 'Preparing local server', 'Connecting UI...'],
+              retry: 'Retry',
+              reconnecting: 'Reconnecting...',
+              retrying: 'Retrying...',
+              failedTitle: 'Startup failed',
+              failedMessage: 'Could not initialize the local BFF server.',
+            };
+        if (!isJa) document.documentElement.lang = 'en';
+
         var stagePill = document.getElementById('stagePill');
         var retryBtn = document.getElementById('retryBtn');
-        var stages = ['Node.js BFF 初期化中', 'ローカルサーバー準備中', 'UI 接続中...'];
+        var statusMsgInit = document.getElementById('statusMessage');
+        if (statusMsgInit) statusMsgInit.textContent = copy.starting;
+        if (retryBtn) retryBtn.textContent = copy.retry;
+        var stages = copy.stages;
+        if (stagePill) stagePill.textContent = stages[0];
         var idx = 0;
         var stageTimer = null;
 
@@ -183,11 +209,11 @@
             var errorBox = document.getElementById('errorBox');
             if (spinner) spinner.style.display = 'block';
             if (title) title.textContent = '1min AI Client';
-            if (statusMessage) statusMessage.textContent = '再接続しています...';
+            if (statusMessage) statusMessage.textContent = copy.reconnecting;
             idx = 0;
             if (stagePill) {
               stagePill.style.display = 'inline-block';
-              stagePill.textContent = '再試行中...';
+              stagePill.textContent = copy.retrying;
             }
             startStageTimer();
             if (errorBox) errorBox.classList.remove('is-visible');
@@ -208,8 +234,8 @@
           var errorBox = document.getElementById('errorBox');
           if (spinner) spinner.style.display = 'none';
           if (stagePill) stagePill.style.display = 'none';
-          if (title) title.textContent = '起動に失敗しました';
-          if (statusMessage) statusMessage.textContent = 'ローカル BFF サーバーを初期化できませんでした。';
+          if (title) title.textContent = copy.failedTitle;
+          if (statusMessage) statusMessage.textContent = copy.failedMessage;
           if (errorBox) {
             errorBox.textContent = String(message || 'Unknown startup error');
             errorBox.classList.add('is-visible');

@@ -53,6 +53,11 @@ async function api(path, options = {}) {
           : { ...optionHeaders };
     const csrfToken = getCookie('__bff_csrf');
     if (csrfToken) {
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'x-local-bff-token') {
+          delete headers[key];
+        }
+      }
       headers['x-local-bff-token'] = csrfToken;
     }
 

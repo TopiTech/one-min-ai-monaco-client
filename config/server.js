@@ -154,6 +154,29 @@ export function isAndroidPlatform() {
   return String(process.env.APP_PLATFORM || '').toLowerCase() === 'android';
 }
 
+export function isTrustTlsProxy() {
+  return (
+    String(process.env.TRUST_TLS_PROXY || '')
+      .trim()
+      .toLowerCase() === 'true'
+  );
+}
+
+/**
+ * Returns true only when HTTPS-only transport defenses (Secure cookie, HSTS,
+ * upgrade-insecure-requests) should be emitted. Local plain-HTTP loopback
+ * instances (including desktop `NODE_ENV=production` and Android WebView) must
+ * not emit them unless explicitly running behind TLS or `TRUST_TLS_PROXY=true`.
+ * @param {import('express').Request | undefined} req
+ */
+export function shouldUseHttpsOnlyHeaders(req) {
+  return (
+    process.env.NODE_ENV === 'production' &&
+    !isAndroidPlatform() &&
+    (isTrustTlsProxy() || Boolean(req?.secure))
+  );
+}
+
 export const serverConfig = {
   // Platform target ('android' disables Monaco Editor and command execution)
   appPlatform: isAndroidPlatform() ? 'android' : 'default',
@@ -193,14 +216,26 @@ export const serverConfig = {
   defaultVideoModel: parseModelString(process.env.DEFAULT_VIDEO_MODEL, 'kling'),
 
   // Multi-provider settings
-  defaultProvider: parseString(process.env.DEFAULT_PROVIDER, '1min', (s) => ['1min', '1forall'].includes(s)),
-  oneMinOpenAiCompat: parseString(process.env.ONE_MIN_AI_OPENAI_COMPAT, 'auto', (s) =>
-    ['auto', 'force', 'off'].includes(s),
+  defaultProvider: parseString(
+    String(process.env.DEFAULT_PROVIDER || '')
+      .trim()
+      .toLowerCase(),
+    '1min',
+    (s) => ['1min', '1forall'].includes(s),
+  ),
+  oneMinOpenAiCompat: parseString(
+    String(process.env.ONE_MIN_AI_OPENAI_COMPAT || '')
+      .trim()
+      .toLowerCase(),
+    'auto',
+    (s) => ['auto', 'force', 'off'].includes(s),
   ),
 
   // 1forall.ai settings
   oneForAllApiBaseUrl: parseApiUrl(process.env.ONE_FOR_ALL_API_BASE_URL, 'https://api.1forall.ai'),
-  oneForAllS3Buckets: (process.env.ONE_FOR_ALL_S3_BUCKETS || 'voicegen-storage,tts-clariteia')
+  oneForAllS3Buckets: (
+    String(process.env.ONE_FOR_ALL_S3_BUCKETS ?? '').trim() || 'voicegen-storage,tts-clariteia'
+  )
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s && s.length <= 100 && /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(s)),

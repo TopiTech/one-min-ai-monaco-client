@@ -43,7 +43,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.WebViewListener;
-import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -52,15 +52,23 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -116,9 +124,49 @@ public class MainActivity extends BridgeActivity {
     private static final long MAX_SHARED_FILE_BYTES = 25L * 1024L * 1024L;
     private static final long MAX_MEDIA_BASE64_BYTES = 50L * 1024L * 1024L;
     private static final long SHARED_CACHE_TTL_MS = 15L * 60L * 1000L;
+    private static final int MAX_SANITIZED_FILENAME_BYTES = 180;
+    private static final Set<String> KNOWN_FILE_EXTENSIONS = new HashSet<>(
+        Arrays.asList(
+            "png",
+            "jpg",
+            "jpeg",
+            "webp",
+            "gif",
+            "bmp",
+            "svg",
+            "avif",
+            "tif",
+            "tiff",
+            "mp4",
+            "webm",
+            "mov",
+            "avi",
+            "mkv",
+            "mp3",
+            "wav",
+            "ogg",
+            "flac",
+            "m4a",
+            "pdf",
+            "txt",
+            "md",
+            "json",
+            "csv",
+            "xml",
+            "html",
+            "js",
+            "ts",
+            "css",
+            "zip",
+            "bin"
+        )
+    );
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final String BOOTSTRAP_NONCE = generateRandomHex(32);
 
     // node::Start() relies on process-wide V8 singletons that cannot be restarted cleanly once exited.
     private static final AtomicReference<NodeState> nodeState = new AtomicReference<>(NodeState.NOT_STARTED);
+    private static final AtomicBoolean bffNonceVerified = new AtomicBoolean(false);
     private static volatile int nodeExitCode = 0;
 
     private final AtomicBoolean webViewListenerRegistered = new AtomicBoolean(false);
@@ -151,8 +199,36 @@ public class MainActivity extends BridgeActivity {
         String[] arguments,
         String nodeProjectDir,
         String cacheDir,
-        String workspaceDir
+        String workspaceDir,
+        String bootstrapNonce
     );
+
+    private static String generateRandomHex(int numBytes) {
+        byte[] buf = new byte[numBytes];
+        SECURE_RANDOM.nextBytes(buf);
+        char[] hex = new char[buf.length * 2];
+        final char[] digits = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < buf.length; i++) {
+            int v = buf[i] & 0xFF;
+            hex[i * 2] = digits[v >>> 4];
+            hex[i * 2 + 1] = digits[v & 0x0F];
+        }
+        return new String(hex);
+    }
+
+    private static String computeHmacSha256Hex(String secret, String message) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+        char[] hex = new char[digest.length * 2];
+        final char[] digits = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < digest.length; i++) {
+            int v = digest[i] & 0xFF;
+            hex[i * 2] = digits[v >>> 4];
+            hex[i * 2 + 1] = digits[v & 0x0F];
+        }
+        return new String(hex);
+    }
 
     private static void startNodeRuntimeThread(
         final String serverJsPath,
@@ -167,7 +243,8 @@ public class MainActivity extends BridgeActivity {
                         new String[] { "node", serverJsPath },
                         nodeProjectPath,
                         cacheDirPath,
-                        workspacePath
+                        workspacePath,
+                        BOOTSTRAP_NONCE
                     );
                 } catch (Throwable t) {
                     nodeExitCode = -1;
@@ -349,7 +426,7 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         lastBackPressedAt = now;
-        Toast.makeText(this, "もう一度戻るとアプリを終了します", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, getString(R.string.toast_back_again_to_exit), Toast.LENGTH_SHORT).show();
     }
 
     private void configureWebViewDefaults() {
@@ -400,27 +477,22 @@ public class MainActivity extends BridgeActivity {
             if (contentLength > 50L * 1024L * 1024L) {
                 throw new IOException("Download exceeds 50MB limit");
             }
-            String resolvedMime = conn.getContentType();
-            if (resolvedMime == null || resolvedMime.isEmpty()) {
-                resolvedMime = mimeType != null && !mimeType.isEmpty() ? mimeType : "application/octet-stream";
-            }
-            int semi = resolvedMime.indexOf(';');
-            if (semi > 0) {
-                resolvedMime = resolvedMime.substring(0, semi).trim();
+            String resolvedMime = normalizeMimeType(conn.getContentType());
+            if ("application/octet-stream".equals(resolvedMime) && mimeType != null && !mimeType.isEmpty()) {
+                resolvedMime = normalizeMimeType(mimeType);
             }
             String fileName = URLUtil.guessFileName(urlStr, contentDisposition, resolvedMime);
-            byte[] bytes;
+            SaveResult saved;
             try (InputStream in = conn.getInputStream()) {
-                bytes = readStreamBounded(in, 50L * 1024L * 1024L);
+                saved = saveStreamToDeviceStorage(in, MAX_MEDIA_BASE64_BYTES, resolvedMime, fileName);
             }
-            SaveResult saved = saveBytesToDeviceStorage(bytes, resolvedMime, fileName);
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) {
                     return;
                 }
                 Toast.makeText(
                     MainActivity.this,
-                    "保存しました: " + saved.fileName,
+                    getString(R.string.toast_saved, saved.fileName),
                     Toast.LENGTH_SHORT
                 ).show();
             });
@@ -432,7 +504,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 Toast.makeText(
                     MainActivity.this,
-                    "保存に失敗しました: " + e.getMessage(),
+                    getString(R.string.toast_save_failed, e.getMessage()),
                     Toast.LENGTH_LONG
                 ).show();
             });
@@ -578,14 +650,33 @@ public class MainActivity extends BridgeActivity {
     private boolean isBffHealthy() {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(BFF_HEALTH_URL);
+            String challenge = generateRandomHex(16);
+            URL url = new URL(BFF_HEALTH_URL + "?challenge=" + challenge);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(1000);
             conn.setReadTimeout(1000);
             int status = conn.getResponseCode();
-            return status == HttpURLConnection.HTTP_OK;
-        } catch (IOException ignored) {
+            if (status != HttpURLConnection.HTTP_OK) {
+                return false;
+            }
+            String proofHeader = conn.getHeaderField("X-Android-Bootstrap-Proof");
+            if (proofHeader == null || proofHeader.isEmpty()) {
+                Log.w(TAG, "Rejected /api/health response missing bootstrap proof");
+                return false;
+            }
+            String expected = computeHmacSha256Hex(BOOTSTRAP_NONCE, challenge);
+            boolean matched = MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.US_ASCII),
+                proofHeader.trim().toLowerCase(Locale.US).getBytes(StandardCharsets.US_ASCII)
+            );
+            if (!matched) {
+                Log.w(TAG, "Rejected /api/health response with invalid bootstrap proof");
+                return false;
+            }
+            bffNonceVerified.set(true);
+            return true;
+        } catch (Exception ignored) {
             return false;
         } finally {
             if (conn != null) {
@@ -951,7 +1042,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private boolean isTrustedBffUrl(String url) {
-        if (url == null) {
+        if (url == null || !bffNonceVerified.get()) {
             return false;
         }
         return (
@@ -1026,9 +1117,35 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static String normalizeMimeType(String mimeType) {
+        if (mimeType == null) {
+            return "application/octet-stream";
+        }
+        String value = mimeType.trim();
+        int semi = value.indexOf(';');
+        if (semi >= 0) {
+            value = value.substring(0, semi).trim();
+        }
+        return value.isEmpty() ? "application/octet-stream" : value.toLowerCase(Locale.US);
+    }
+
     private SaveResult saveBytesToDeviceStorage(byte[] data, String mimeType, String rawFileName)
         throws IOException {
-        String resolvedMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+        return saveStreamToDeviceStorage(
+            new ByteArrayInputStream(data),
+            MAX_MEDIA_BASE64_BYTES,
+            mimeType,
+            rawFileName
+        );
+    }
+
+    private SaveResult saveStreamToDeviceStorage(
+        InputStream in,
+        long maxBytes,
+        String mimeType,
+        String rawFileName
+    ) throws IOException {
+        String resolvedMime = normalizeMimeType(mimeType);
         String safeName = ensureExtension(sanitizeFileName(rawFileName), resolvedMime);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1061,7 +1178,7 @@ public class MainActivity extends BridgeActivity {
                     if (out == null) {
                         throw new IOException("Failed to open output stream for MediaStore");
                     }
-                    out.write(data);
+                    copyStreamBounded(in, out, maxBytes);
                     out.flush();
                 }
                 values.clear();
@@ -1090,8 +1207,14 @@ public class MainActivity extends BridgeActivity {
         }
         File outFile = resolveUniqueTargetFile(targetDir, safeName);
         try (OutputStream out = new FileOutputStream(outFile)) {
-            out.write(data);
+            copyStreamBounded(in, out, maxBytes);
             out.flush();
+        } catch (IOException e) {
+            if (outFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outFile.delete();
+            }
+            throw e;
         }
         return new SaveResult(outFile.getName(), outFile.getAbsolutePath());
     }
@@ -1157,8 +1280,8 @@ public class MainActivity extends BridgeActivity {
         return decoded;
     }
 
-    private static byte[] readStreamBounded(InputStream in, long maxBytes) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    private static void copyStreamBounded(InputStream in, OutputStream out, long maxBytes)
+        throws IOException {
         byte[] buf = new byte[16 * 1024];
         long total = 0;
         int read;
@@ -1167,9 +1290,8 @@ public class MainActivity extends BridgeActivity {
             if (total > maxBytes) {
                 throw new IOException("Download exceeds maximum allowed size");
             }
-            baos.write(buf, 0, read);
+            out.write(buf, 0, read);
         }
-        return baos.toByteArray();
     }
 
     private static String sanitizeFileName(String name) {
@@ -1178,19 +1300,43 @@ public class MainActivity extends BridgeActivity {
         }
         String base = new File(name.trim()).getName();
         String sanitized = base.replaceAll("[^a-zA-Z0-9._-]", "_").replaceAll("^\\.+", "");
-        return sanitized.isEmpty() ? "1min-ai-file" : sanitized;
+        if (sanitized.isEmpty()) {
+            return "1min-ai-file";
+        }
+        if (sanitized.getBytes(StandardCharsets.UTF_8).length <= MAX_SANITIZED_FILENAME_BYTES) {
+            return sanitized;
+        }
+        int dotIdx = sanitized.lastIndexOf('.');
+        String ext = (dotIdx > 0 && dotIdx < sanitized.length() - 1 && sanitized.length() - dotIdx <= 12)
+            ? sanitized.substring(dotIdx)
+            : "";
+        String stem = ext.isEmpty() ? sanitized : sanitized.substring(0, dotIdx);
+        int maxStemBytes = Math.max(1, MAX_SANITIZED_FILENAME_BYTES - ext.getBytes(StandardCharsets.UTF_8).length);
+        if (stem.length() > maxStemBytes) {
+            stem = stem.substring(0, maxStemBytes);
+        }
+        return stem + ext;
     }
 
     private static String ensureExtension(String fileName, String mimeType) {
-        if (fileName.contains(".") && !fileName.endsWith(".")) {
-            return fileName;
+        int dotIdx = fileName.lastIndexOf('.');
+        if (dotIdx > 0 && dotIdx < fileName.length() - 1) {
+            String candidateExt = fileName.substring(dotIdx + 1).toLowerCase(Locale.US);
+            if (
+                candidateExt.matches("[a-z0-9]{1,10}") &&
+                (KNOWN_FILE_EXTENSIONS.contains(candidateExt) ||
+                    MimeTypeMap.getSingleton().hasExtension(candidateExt))
+            ) {
+                return fileName;
+            }
         }
-        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(normalizeMimeType(mimeType));
         if (ext == null || ext.isEmpty()) {
-            if ("image/png".equals(mimeType)) ext = "png";
-            else if ("image/jpeg".equals(mimeType)) ext = "jpg";
-            else if ("image/webp".equals(mimeType)) ext = "webp";
-            else if ("video/mp4".equals(mimeType)) ext = "mp4";
+            String norm = normalizeMimeType(mimeType);
+            if ("image/png".equals(norm)) ext = "png";
+            else if ("image/jpeg".equals(norm)) ext = "jpg";
+            else if ("image/webp".equals(norm)) ext = "webp";
+            else if ("video/mp4".equals(norm)) ext = "mp4";
             else ext = "bin";
         }
         return fileName + "." + ext;
@@ -1303,7 +1449,7 @@ public class MainActivity extends BridgeActivity {
                     Log.w(TAG, "No activity found to handle share chooser", e);
                     Toast.makeText(
                         MainActivity.this,
-                        "共有可能なアプリが見つかりませんでした",
+                        getString(R.string.toast_no_share_app),
                         Toast.LENGTH_SHORT
                     ).show();
                 }
@@ -1321,7 +1467,10 @@ public class MainActivity extends BridgeActivity {
                 shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
             }
             shareIntent.putExtra(Intent.EXTRA_TEXT, text);
-            launchShareChooser(shareIntent, title != null && !title.isEmpty() ? title : "共有");
+            launchShareChooser(
+                shareIntent,
+                title != null && !title.isEmpty() ? title : getString(R.string.share_chooser_title)
+            );
             return true;
         }
 
@@ -1375,11 +1524,10 @@ public class MainActivity extends BridgeActivity {
                 if (bytes.length == 0) {
                     throw new IOException("Empty media payload");
                 }
-                String resolvedMime =
-                    (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+                String resolvedMime = normalizeMimeType(mimeType);
                 String safeName = ensureExtension(sanitizeFileName(fileName), resolvedMime);
                 File shareDir = new File(getCacheDir(), "shared");
-                pruneExpiredSharedDirs(shareDir);
+                executeShareTask(() -> pruneExpiredSharedDirs(shareDir));
                 File shareRequestDir = new File(shareDir, UUID.randomUUID().toString());
                 if (!shareRequestDir.exists() && !shareRequestDir.mkdirs()) {
                     throw new IOException("Failed to create share cache directory");

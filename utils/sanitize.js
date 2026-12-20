@@ -83,9 +83,15 @@ export function sanitizePayload(payload) {
       'api-key',
       'apikey',
       'x-api-key',
+      'x-api_key',
       'x-local-bff-token',
       'csrf-token',
       'x-csrf-token',
+      '__bff_session',
+      '__bff_csrf',
+      'session',
+      'bearer',
+      'id_token',
       'key',
       'token',
       'access_token',
@@ -214,5 +220,11 @@ export function sanitizeLogText(value, maxLength = 2048) {
 
   text = redactSecrets(text);
   const limit = Number.isFinite(maxLength) && maxLength > 0 ? Math.floor(maxLength) : 2048;
-  return text.length > limit ? text.slice(0, limit) + '...[truncated]' : text;
+  if (text.length <= limit) return text;
+  let cut = limit;
+  const lastCodeUnit = text.charCodeAt(cut - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    cut = Math.max(0, cut - 1);
+  }
+  return text.slice(0, cut) + '...[truncated]';
 }

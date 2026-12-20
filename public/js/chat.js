@@ -19,7 +19,7 @@ const MAX_STORED_SESSION_MESSAGES = 60;
 const MAX_STREAM_MS = 5 * 60 * 1000;
 const UPLOAD_CONCURRENCY = 3;
 const MAX_STREAM_RETRIES = 2;
-const RETRYABLE_STREAM_STATUSES = new Set([408, 429, 502, 503, 504]);
+const RETRYABLE_STREAM_STATUSES = new Set([429]);
 const STREAM_RENDER_INTERVAL_MS = 125;
 
 function wait(ms, signal) {
@@ -1156,9 +1156,11 @@ export function createChatManager(dom, state) {
             e?.name !== 'TimeoutError' &&
             e?.code !== 'REQUEST_TIMEOUT' &&
             !e?.nonRetryable &&
+            e?.retryable !== false &&
             !fullText &&
             attempt < MAX_STREAM_RETRIES &&
-            (!e?.status || RETRYABLE_STREAM_STATUSES.has(Number(e.status)));
+            Boolean(e?.status) &&
+            RETRYABLE_STREAM_STATUSES.has(Number(e.status));
 
           if (shouldRetry) {
             continue;
@@ -1230,21 +1232,26 @@ export function createChatManager(dom, state) {
         // Persist what the user already received before appending the cancel
         // marker; the session-switch path does the same, and without this the
         // partial answer vanished on reload while the user turn remained.
-        if (fullText) {
+        const savedPartialText = fullText;
+        if (savedPartialText) {
           if (Array.isArray(state.chat.history)) {
             state.chat.history.push(
               { role: 'user', content: prompt },
-              { role: 'assistant', content: fullText },
+              { role: 'assistant', content: savedPartialText },
             );
             if (state.chat.history.length > 40) {
               state.chat.history.splice(0, state.chat.history.length - 40);
             }
           }
-          recordMessageToSession('ai', fullText, originSessionId);
+          recordMessageToSession('ai', savedPartialText, originSessionId);
           responsePersisted = true;
         }
         fullText += '\n\n*(' + t('chat_cancelled') + ')*';
         renderMarkdownSafely(aiContentDiv, fullText);
+        if (savedPartialText) {
+          enhanceCodeBlocks(aiContentDiv);
+          appendMessageActions(aiMsgDiv, () => savedPartialText);
+        }
         setStatus(t('chat_cancelled'), 'warn');
       } else {
         const message = e?.message || t('chat_unknown_error');
@@ -1253,18 +1260,21 @@ export function createChatManager(dom, state) {
           // A mid-stream failure after content arrived used to replace the
           // already-received text with the error, discarding it from the DOM
           // and from history. Keep the partial answer and append the reason.
-          renderMarkdownSafely(aiContentDiv, `${fullText}\n\n> ${t('status_error')}: ${message}`);
+          const savedPartialText = fullText;
+          renderMarkdownSafely(aiContentDiv, `${savedPartialText}\n\n> ${t('status_error')}: ${message}`);
           if (Array.isArray(state.chat.history)) {
             state.chat.history.push(
               { role: 'user', content: prompt },
-              { role: 'assistant', content: fullText },
+              { role: 'assistant', content: savedPartialText },
             );
             if (state.chat.history.length > 40) {
               state.chat.history.splice(0, state.chat.history.length - 40);
             }
           }
-          recordMessageToSession('ai', fullText, originSessionId);
+          recordMessageToSession('ai', savedPartialText, originSessionId);
           responsePersisted = true;
+          enhanceCodeBlocks(aiContentDiv);
+          appendMessageActions(aiMsgDiv, () => savedPartialText);
         } else {
           aiContentDiv.textContent = `${t('status_error')}: ${message}`;
         }

@@ -162,6 +162,8 @@ export function maskApiKey(key) {
 
 let isLoadingStoredKeys = false;
 
+const MAX_KEY_FILE_BYTES = 1024 * 1024; // 1MB hard cap for api_keys.json
+
 function loadStoredKeysSync({ throwOnReadError = false } = {}) {
   if (memoryKeysCache !== null) {
     return memoryKeysCache;
@@ -181,7 +183,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
       stat = fs.lstatSync(filePath);
     } catch (statErr) {
       if (statErr?.code === 'ENOENT') {
-        memoryKeysCache = {};
+        memoryKeysCache = Object.create(null);
         storedKeysUnavailable = false;
         return memoryKeysCache;
       }
@@ -189,6 +191,9 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
     }
     if (stat.isSymbolicLink()) {
       throw new Error('Target API key file is a symbolic link, reading blocked');
+    }
+    if (stat.size > MAX_KEY_FILE_BYTES) {
+      throw new Error(`Target API key file exceeds ${MAX_KEY_FILE_BYTES} bytes limit`);
     }
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
@@ -201,7 +206,7 @@ function loadStoredKeysSync({ throwOnReadError = false } = {}) {
       if (!preservedAs) {
         throw new Error('Stored API keys file has an unexpected shape and could not be preserved');
       }
-      memoryKeysCache = {};
+      memoryKeysCache = Object.create(null);
       storedKeysUnavailable = false;
       logger.warn('Stored API keys file had an unexpected shape; preserved a copy and started empty', {
         preservedAs,
@@ -296,7 +301,7 @@ async function persistStoredKeys(keysObj) {
       if (statErr.code !== 'ENOENT') throw statErr;
     }
     await fsp.rename(tmpFile, filePath);
-    memoryKeysCache = { ...keysObj };
+    memoryKeysCache = Object.assign(Object.create(null), keysObj);
   } catch (err) {
     await fsp.unlink(tmpFile).catch(() => {});
     throw err;

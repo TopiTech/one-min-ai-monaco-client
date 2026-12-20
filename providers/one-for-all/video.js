@@ -386,7 +386,7 @@ export async function buildOneForAllVideoBody({
       ? resolveOneForAllMediaUrl(sourceVideoPath, 'sourceVideoPath')
       : undefined;
 
-    const effectiveAudio = audio !== undefined ? audio : generateAudio;
+    const effectiveAudio = generateAudio !== undefined && generateAudio !== null ? generateAudio : audio;
     const combinedAdditionalFields = {};
     if (duration !== undefined && duration !== null && duration !== '') {
       combinedAdditionalFields.duration = duration;
@@ -460,7 +460,7 @@ export async function buildOneForAllVideoBody({
   );
 
   const effectiveAudioBool =
-    generateAudio !== undefined ? generateAudio : typeof audio === 'boolean' ? audio : undefined;
+    typeof generateAudio === 'boolean' ? generateAudio : typeof audio === 'boolean' ? audio : undefined;
   if (effectiveAudioBool !== undefined) {
     const key = pickDescriptorKey(byKey, AUDIO_TOGGLE_TARGETS, (d) => d.type === 'boolean');
     assignIfAbsent(assembled, key, effectiveAudioBool);

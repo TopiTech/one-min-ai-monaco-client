@@ -213,6 +213,8 @@ export function createEditorManager(state) {
             _lastAutocompleteAt = now;
 
             const activeProvider = getActiveProvider();
+            const useWebSearch =
+              activeProvider === '1min' && (document.getElementById('codeWebSearch')?.checked || false);
             const abortController = new AbortController();
             const cancelSub =
               typeof token.onCancellationRequested === 'function'
@@ -231,10 +233,13 @@ export function createEditorManager(state) {
                   fileName: state.activeFilePath ? state.activeFilePath.split(/[\\/]/).pop() : 'untitled',
                   language: model.getLanguageId(),
                   model: document.getElementById('codeModel')?.value,
-                  webSearch:
-                    activeProvider === '1min' && (document.getElementById('codeWebSearch')?.checked || false),
-                  numOfSite: readIntInRange(document.getElementById('codeNumOfSite'), 1, 10),
-                  maxWord: readIntInRange(document.getElementById('codeMaxWord'), 100, 10000),
+                  webSearch: useWebSearch,
+                  ...(useWebSearch
+                    ? {
+                        numOfSite: readIntInRange(document.getElementById('codeNumOfSite'), 1, 10),
+                        maxWord: readIntInRange(document.getElementById('codeMaxWord'), 100, 10000),
+                      }
+                    : {}),
                 }),
                 signal: abortController.signal,
                 manageStatus: false,

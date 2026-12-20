@@ -148,7 +148,7 @@ export function createAgentTimeline(dom) {
 
   let _approvalStepSeq = 0;
 
-  function addApprovalStep(command, cwd, approvalToken, onApprove, onReject) {
+  function addApprovalStep(command, cwd, _approvalToken, onApprove, onReject) {
     const log = dom.agentActivityLog;
     if (!log) return;
     const placeholder = log.querySelector('.timeline-placeholder');

@@ -2,7 +2,7 @@ import helmet from 'helmet';
 import crypto from 'crypto';
 import logger from '../utils/logger.js';
 import { sendJsonError } from '../utils/errors.js';
-import { isAndroidPlatform } from '../config/server.js';
+import { isAndroidPlatform, isTrustTlsProxy, shouldUseHttpsOnlyHeaders } from '../config/server.js';
 
 const customOrigins = (process.env.ALLOWED_CORS_ORIGINS || '')
   .split(',')
@@ -95,10 +95,11 @@ export function generateNonce(req, res, next) {
 // CSP configuration middleware
 // SEC: script-src uses nonce-based policy. When a nonce is present,
 // 'unsafe-inline' is ignored by browsers, blocking inline scripts without the nonce.
-// style-src requires 'unsafe-inline' for Monaco's CSSOM insertRule operations.
-// style-src-attr uses nonce for inline style attribute protection.
+// style-src and style-src-attr require 'unsafe-inline' for Monaco's CSSOM insertRule
+// and inline element.style assignments (enforced by tests/csp-style-src.test.js).
 export function configureCSP() {
-  const isAndroid = isAndroidPlatform();
+  const enableUpgradeInsecure =
+    process.env.NODE_ENV === 'production' && !isAndroidPlatform() && isTrustTlsProxy();
   return helmet({
     contentSecurityPolicy: {
       directives: {
@@ -106,9 +107,10 @@ export function configureCSP() {
         'script-src': ["'self'", (_req, /** @type {any} */ res) => `'nonce-${res.locals.nonce}'`, 'blob:'],
         'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         'style-src-attr': ["'unsafe-inline'"],
-        // Android WebView loads the local BFF over plain HTTP loopback (127.0.0.1);
+        // Local plain-HTTP loopback (desktop or Android WebView) must not force HTTPS
+        // unless running in production behind an explicit TLS proxy (TRUST_TLS_PROXY=true).
         // null deletes helmet's default upgrade-insecure-requests directive.
-        'upgrade-insecure-requests': isAndroid ? null : [],
+        'upgrade-insecure-requests': enableUpgradeInsecure ? [] : null,
         'img-src': ["'self'", 'data:', 'https:', 'blob:'],
         'connect-src': ["'self'"],
         'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
@@ -171,9 +173,9 @@ export function securityHeaders(req, res, next) {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
 
-  // Apply Strict-Transport-Security (HSTS) only in non-development/test environments
-  // to avoid breaking local HTTP environments (including Android local BFF loopback).
-  if (process.env.NODE_ENV === 'production' && !isAndroidPlatform()) {
+  // Apply Strict-Transport-Security (HSTS) only in production when TLS is enabled
+  // to avoid breaking plain-HTTP loopback environments (desktop or Android WebView).
+  if (shouldUseHttpsOnlyHeaders(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   next();

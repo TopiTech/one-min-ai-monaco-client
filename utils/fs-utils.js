@@ -270,7 +270,7 @@ const DEFAULT_MAX_LINE_READ_BYTES = 10 * 1024 * 1024;
  * @param {string} filePath Absolute path of the file to read.
  * @param {number} startLine 1-based index of the first line to read.
  * @param {number | string} [endLine] 1-based index of the last line to read.
- * @param {{ maxBytes?: number, signal?: AbortSignal }} [options]
+ * @param {{ maxBytes?: number, signal?: AbortSignal, fatalUtf8?: boolean }} [options]
  * @returns {Promise<string>} The requested lines joined by newlines.
  */
 export async function readSpecificLines(filePath, startLine = 1, endLine, options = {}) {
@@ -286,7 +286,8 @@ export async function readSpecificLines(filePath, startLine = 1, endLine, option
     return '';
   }
 
-  const { signal } = options;
+  const { signal, fatalUtf8 = false } = options;
+  const utf8FatalDecoder = fatalUtf8 ? new TextDecoder('utf-8', { fatal: true }) : null;
   const maxBytes =
     Number.isFinite(options.maxBytes) && options.maxBytes > 0
       ? Math.floor(options.maxBytes)
@@ -351,7 +352,20 @@ export async function readSpecificLines(filePath, startLine = 1, endLine, option
         finish(limitError());
         return true;
       }
-      resultLines.push(line.toString('utf8'));
+      // Validate UTF-8 strictly when requested (e.g. editor reads) so binary/Latin-1
+      // bytes in ranged reads are refused instead of decoded lossily.
+      if (utf8FatalDecoder) {
+        try {
+          resultLines.push(utf8FatalDecoder.decode(line));
+        } catch {
+          const invalidErr = new Error('File contains invalid UTF-8 bytes');
+          /** @type {any} */ (invalidErr).code = 'INVALID_UTF8';
+          finish(invalidErr);
+          return true;
+        }
+      } else {
+        resultLines.push(line.toString('utf8'));
+      }
       if (normalizedEnd !== undefined && currentLine >= normalizedEnd) {
         finish(null, resultLines.join('\n'));
         return true;
@@ -390,6 +404,16 @@ export async function readSpecificLines(filePath, startLine = 1, endLine, option
         const line = carry.subarray(0, newlineIndex);
         carry = carry.subarray(newlineIndex + 1);
         if (consumeRawLine(line)) return;
+      }
+      // Also drain lone CR-delimited lines before checking carry size so legacy
+      // Mac CR-only files larger than maxBytes do not fail prematurely. Keep the
+      // last segment intact (and wait if a CR sits right at the chunk boundary
+      // in case the next chunk begins with LF for CRLF).
+      let crIndex;
+      while ((crIndex = carry.indexOf(0x0d)) !== -1 && crIndex < carry.length - 1) {
+        const line = carry.subarray(0, crIndex);
+        carry = carry.subarray(crIndex + 1);
+        if (consumeLine(line)) return;
       }
       if (carry.length > maxBytes) {
         finish(limitError());

@@ -34,17 +34,29 @@ export function trackActiveProcess(child) {
 /**
  * Force terminate all active spawned processes.
  * Used during server shutdown to prevent zombie processes.
+ * @returns {Promise<void>}
  */
 export function killAllActiveProcesses() {
-  if (activeProcesses.size === 0) return;
+  if (activeProcesses.size === 0) return Promise.resolve();
+  /** @type {Promise<void>[]} */
+  const pending = [];
   for (const child of activeProcesses) {
     try {
-      killProcessTree(child, true);
+      const killer = killProcessTree(child, true, { unref: false });
+      if (killer) {
+        pending.push(
+          new Promise((resolve) => {
+            killer.once('close', () => resolve());
+            killer.once('error', () => resolve());
+          }),
+        );
+      }
     } catch {
       // Best-effort cleanup
     }
   }
   activeProcesses.clear();
+  return pending.length > 0 ? Promise.all(pending).then(() => undefined) : Promise.resolve();
 }
 
 /**
@@ -113,11 +125,12 @@ const DANGEROUS_PATTERNS = [
   /powershell\s+-enc/i,
   /wmic\s+/i,
   // Sensitive file access
-  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*\.env(?:[.\w-]*)?(?:\s|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*(?:\*\.env|\.env(?:[.\w-]*)?)(?:\s|$)/i,
   /ssh-add\s+-L/i,
   /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*(?:^|[~./\\])\.(?:ssh|aws|kube)(?:[/\\]|$)/i,
-  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*api_keys\.json(?:\s|$)/i,
-  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+(?:.*[\s/\\])?\.onemin-ai(?:[/\\\s]|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*(?:api_keys\.json|bff_session\.token)(?:\s|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+(?:.*[\s/\\])?\.(?:onemin-ai|mimocode|commandcode)(?:[/\\\s]|$)/i,
+  /(?:^|\s)(?:cat|grep|type|Get-Content|gc|more|less|head|tail|string|awk|sed)\s+.*\.git[/\\]config(?:\s|$)/i,
   // Network exploration
   /nmap\s+/i,
   /netstat\s+/i,
@@ -232,12 +245,16 @@ function isExitCommand(commandName) {
 }
 
 function executeExitCommand(commandParts) {
-  const exitCode = Number.parseInt(commandParts[1] || '0', 10);
+  const parsed = Number.parseInt(commandParts[1] || '0', 10);
+  const exitCode = Number.isNaN(parsed) ? 1 : ((parsed % 256) + 256) % 256;
   return {
-    exitCode: Number.isNaN(exitCode) ? 1 : exitCode,
+    exitCode,
     stdout: '',
     stderr: '',
     timedOut: false,
+    aborted: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
   };
 }
 
@@ -696,12 +713,15 @@ function hasDangerousInterpreterInvocation(tokens) {
       }
       if (arg.startsWith('-')) {
         const head = arg.split('=')[0];
+        const lowerHead = head.toLowerCase();
         if (
           head === '-c' ||
           /^-c.+/.test(head) ||
           head === '-x' ||
+          /^-x.+/.test(head) ||
+          (subcommand === 'rebase' && /^-[^-]*x/.test(head)) ||
           (subcommand === 'clone' && /^-[^-]*u/.test(head)) ||
-          /^--(?:config|config-env|upload-pack|receive-pack|exec-path|exec)$/i.test(head)
+          /^--(?:config|config-env|upload-pack|receive-pack|exec-path|exec|extcmd|tool)$/i.test(head)
         ) {
           return `git config/exec flag: ${arg}`;
         }
@@ -713,18 +733,22 @@ function hasDangerousInterpreterInvocation(tokens) {
         // the configured pager; `git log -p` *after* the subcommand means
         // "show patch" and stays allowed.
         if (
-          head === '--open-files-in-pager' ||
+          lowerHead === '--open-files-in-pager' ||
           arg === '-O' ||
           /^-[^-]*O.+/.test(arg) ||
-          head === '--paginate' ||
-          (!subcommand && arg === '-p')
+          lowerHead === '--paginate' ||
+          (!subcommand && /^-[^-]*p/.test(head))
         ) {
           return `git pager flag: ${arg}`;
         }
-        // `git log|diff|show --output=<path>` turns an allowlisted read-only
-        // inspection command into an arbitrary file create/truncate sink
-        // outside the fs-guard write path.
-        if (head === '--output') {
+        // `git log|diff|show --output=<path>` and `archive|format-patch -o <path>`
+        // turn allowlisted inspection commands into arbitrary file create/truncate
+        // sinks outside the fs-guard write path.
+        if (
+          lowerHead === '--output' ||
+          ((subcommand === 'archive' || subcommand === 'format-patch') &&
+            (head === '-o' || /^-o.+/.test(head) || /^-[^-]*o/.test(head)))
+        ) {
           return `git output file flag: ${arg}`;
         }
         if (
@@ -737,7 +761,12 @@ function hasDangerousInterpreterInvocation(tokens) {
       }
       if (!subcommand) {
         subcommand = arg.toLowerCase();
-        if (subcommand === 'config' || subcommand === 'filter-branch') {
+        if (
+          subcommand === 'config' ||
+          subcommand === 'filter-branch' ||
+          subcommand === 'difftool' ||
+          subcommand === 'mergetool'
+        ) {
           return `git ${subcommand} subcommand`;
         }
       } else if (!subcommandArg) {
@@ -755,7 +784,23 @@ function hasDangerousInterpreterInvocation(tokens) {
 
   if (exeBase === 'npm') {
     const args = tokens.slice(1);
-    const blockedNpmSubcommands = new Set(['exec', 'x', 'config', 'c', 'set', 'init', 'create', 'explore']);
+    const blockedNpmSubcommands = new Set([
+      'exec',
+      'x',
+      'config',
+      'c',
+      'set',
+      'init',
+      'create',
+      'explore',
+      'pkg',
+    ]);
+    const isUnsafeNpmPrefix = (value) => {
+      const v = String(value || '').trim();
+      if (!v) return true;
+      if (/^(?:[a-zA-Z]:|[/\\~])/.test(v)) return true;
+      return v.split(/[/\\]+/).includes('..');
+    };
     const valueTakingNpmFlags = new Set([
       '--prefix',
       '-c',
@@ -782,14 +827,20 @@ function hasDangerousInterpreterInvocation(tokens) {
     ]);
     let subcommand = null;
     let skipNextValue = false;
+    let checkNextPrefix = false;
     for (const arg of args) {
       if (skipNextValue) {
+        if (checkNextPrefix && isUnsafeNpmPrefix(arg)) {
+          return `npm unsafe prefix flag: --prefix ${arg}`;
+        }
+        checkNextPrefix = false;
         skipNextValue = false;
         continue;
       }
       if (arg === '--') break;
       if (arg.startsWith('-')) {
-        const head = arg.toLowerCase().split('=')[0];
+        const eqIdx = arg.indexOf('=');
+        const head = (eqIdx === -1 ? arg : arg.slice(0, eqIdx)).toLowerCase();
         if (
           head === '--script-shell' ||
           head === '--shell' ||
@@ -798,7 +849,18 @@ function hasDangerousInterpreterInvocation(tokens) {
         ) {
           return `npm shell override flag: ${arg}`;
         }
-        if (!arg.includes('=') && valueTakingNpmFlags.has(head)) {
+        if (head === '--prefix') {
+          if (eqIdx !== -1) {
+            if (isUnsafeNpmPrefix(arg.slice(eqIdx + 1))) {
+              return `npm unsafe prefix flag: ${arg}`;
+            }
+          } else {
+            skipNextValue = true;
+            checkNextPrefix = true;
+          }
+          continue;
+        }
+        if (eqIdx === -1 && valueTakingNpmFlags.has(head)) {
           skipNextValue = true;
         }
         continue;
@@ -896,7 +958,7 @@ export function checkCommandSafety(command) {
   // with '-') are skipped so values like `--grep=.env` in a commit-message
   // search are not mistaken for paths.
   const SENSITIVE_PATH_TOKEN =
-    /(?:^|[/\\:])(?:\.env(?:[.\w-]*)?|\.ssh|\.aws|\.kube|\.onemin-ai)(?:[/\\]|$)|(?:^|[/\\:])(?:api_keys\.json|credentials\.json|secrets\.json|id_rsa(?:\.pub)?|\.npmrc)$|(?:^|[/\\])[^/\\]+\.(?:pem|key)$/i;
+    /(?:^|[/\\:*])(?:\.env(?:[.\w-]*)?|\.ssh|\.aws|\.kube|\.onemin-ai|\.mimocode|\.commandcode)(?:[/\\]|$)|(?:^|[/\\:])\.git[/\\](?:config$|hooks(?:[/\\]|$))|(?:^|[/\\:])(?:api_keys\.json|bff_session\.token|credentials\.json|secrets\.json|id_rsa(?:\.pub)?|\.npmrc)$|(?:^|[/\\])[^/\\]+\.(?:pem|key)$/i;
   const NON_PATH_VALUE_FLAGS = new Map([
     ['git', new Set(['--grep', '--grep-reflog', '--author', '--committer'])],
     ['jest', new Set(['--testnamepattern'])],
@@ -1018,11 +1080,13 @@ export async function executeCommand(command, options = {}) {
  * Kill a running process tree.
  * @param {import('child_process').ChildProcess} childProcess The process to kill.
  * @param {boolean} force Whether to force kill (SIGKILL).
+ * @param {{ unref?: boolean }} [options]
+ * @returns {import('child_process').ChildProcess | undefined}
  */
-export function killProcessTree(childProcess, force = false) {
-  if (!childProcess || childProcess.exitCode !== null) return;
+export function killProcessTree(childProcess, force = false, { unref = true } = {}) {
+  if (!childProcess || childProcess.exitCode !== null) return undefined;
   const pid = childProcess.pid;
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
   try {
     if (platform() === 'win32') {
       // SEC-KILL-1: Handle taskkill errors to detect zombie processes.
@@ -1063,7 +1127,10 @@ export function killProcessTree(childProcess, force = false) {
           }
         },
       );
-      tkProc.unref?.();
+      if (unref) {
+        tkProc.unref?.();
+      }
+      return tkProc;
     } else {
       const signal = force ? 'SIGKILL' : 'SIGTERM';
       try {

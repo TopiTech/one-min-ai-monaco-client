@@ -100,7 +100,7 @@ router.post('/keys', async (req, res, next) => {
     }
     const { provider, apiKey, verify } = parsed.data;
     const normalizedKey = validateApiKeyInput(apiKey);
-    const genAtStart = bumpProviderMutationGen(provider);
+    const genAtStart = providerMutationGen.get(provider) || 0;
 
     let verification = { verified: false, skipped: !verify };
     if (verify) {
@@ -123,16 +123,19 @@ router.post('/keys', async (req, res, next) => {
     }
 
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return;
-    if (providerMutationGen.get(provider) !== genAtStart) {
+    if ((providerMutationGen.get(provider) || 0) !== genAtStart) {
       return next(
         new HttpError(409, 'API key change was superseded by a newer update or deletion.', 'CONFLICT'),
       );
     }
 
+    // Advance the mutation generation only once verification succeeds so a
+    // failing concurrent request never causes a valid request to fail with 409.
+    const genForPersist = bumpProviderMutationGen(provider);
     const status = await setApiKey(provider, normalizedKey);
     logger.info('API key updated via settings UI', { provider, verified: verification.verified });
 
-    if (providerMutationGen.get(provider) !== genAtStart) {
+    if (providerMutationGen.get(provider) !== genForPersist) {
       if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) {
         return next(
           new HttpError(409, 'API key change was superseded by a newer update or deletion.', 'CONFLICT'),

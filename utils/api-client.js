@@ -17,8 +17,9 @@ function requireApiKey() {
   const apiKey = getApiKey('1min');
   if (!apiKey) {
     throw new HttpError(
-      500,
+      400,
       'ONE_MIN_AI_API_KEY is not configured. Copy .env.example to .env and set your key.',
+      'PROVIDER_NOT_CONFIGURED',
     );
   }
   return apiKey;
@@ -140,6 +141,7 @@ function parseSseResponseText(text, options = {}) {
         logger.error(`[${context}] Failed to parse SSE JSON chunk. Raw chunk: ${sanitizeLogText(dataStr)}`, {
           error: err.message,
         });
+        return null;
       }
       chunks.push(joined);
       return null;

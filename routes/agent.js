@@ -598,18 +598,6 @@ function pushBoundedHistory(session, entry) {
   }
 }
 
-async function addHistoryEntry(session, entry) {
-  const boundedEntry = buildBoundedHistoryEntry(entry);
-  const appended = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
-    if (sessions.get(session.id) !== session) return false;
-    pushBoundedHistory(session, boundedEntry);
-    return true;
-  });
-  if (appended) {
-    await saveSessions();
-  }
-}
-
 async function recordCommandHistoryAndRelease(session, entry, expectedRunningToken = null) {
   const boundedEntry = buildBoundedHistoryEntry(entry);
   const persisted = await sessionLock.acquire(getSessionLockKey(session.id), async () => {
@@ -744,7 +732,8 @@ async function cleanupTmpFiles(now) {
       if (file.endsWith('.tmp')) {
         const filePath = path.join(DATA_DIR, file);
         try {
-          const stat = await fs.stat(filePath);
+          const stat = await fs.lstat(filePath);
+          if (stat.isSymbolicLink()) continue;
           if (now - stat.mtimeMs > maxAgeMs) {
             await fs.unlink(filePath).catch(() => {});
           }
@@ -1265,6 +1254,8 @@ router.post('/sessions/:id/approve', async (req, res, next) => {
       // Re-verify safety before execution
       const safety = checkCommandSafety(pending.command);
       if (!safety.safe) {
+        pendingCommands.delete(approvalToken);
+        savePendingCommands();
         return {
           errorStatus: 400,
           body: { error: `Command blocked: ${safety.reason}`, safety },
@@ -1562,15 +1553,19 @@ router.post('/sessions/:id/files', async (req, res, next) => {
       await fs.mkdir(dir, { recursive: true });
       await atomicWriteTextFile(targetRealPath, content);
 
-      await addHistoryEntry(session, {
-        type: 'write',
-        path: targetRealPath,
-        timestamp: new Date().toISOString(),
-      });
+      pushBoundedHistory(
+        session,
+        buildBoundedHistoryEntry({
+          type: 'write',
+          path: targetRealPath,
+          timestamp: new Date().toISOString(),
+        }),
+      );
       return targetRealPath;
     });
 
     if (realPath === null) return;
+    await saveSessions();
     res.json({
       ok: true,
       path: realPath,
@@ -1648,6 +1643,22 @@ async function searchWithRg(dir, query, maxResults, signal) {
       '!node_modules',
       '--glob',
       '!.venv',
+      '--glob',
+      '!.onemin-ai',
+      '--glob',
+      '!.mimocode',
+      '--glob',
+      '!.commandcode',
+      '--glob',
+      '!.env',
+      '--glob',
+      '!.env.*',
+      '--glob',
+      '!.ssh',
+      '--glob',
+      '!.aws',
+      '--glob',
+      '!.kube',
       '--',
       query,
       dir,
@@ -1767,7 +1778,12 @@ async function searchWithRg(dir, query, maxResults, signal) {
     child.on('close', (code) => {
       cleanupProcessTracking();
       // code 1 means "no matches" in ripgrep, which is a successful result unless timed out.
-      if ((!stopped && timedOut) || aborted || (code !== 0 && code !== 1 && !stopped)) {
+      // code 2 means partial errors (e.g. an unreadable file); preserve valid matches if any.
+      const hasPartialErrors = code === 2 && results.length > 0 && !timedOut && !aborted;
+      if (hasPartialErrors) {
+        logger.warn('ripgrep finished with partial read errors (exit code 2); returning collected matches');
+      }
+      if ((!stopped && timedOut) || aborted || (code !== 0 && code !== 1 && !hasPartialErrors && !stopped)) {
         sawError = true;
       }
       if (sawError) {
@@ -2746,14 +2762,22 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
           searchIndent = searchLines[0].match(/^\s*/)[0];
         }
 
-        // Adjust replacement lines to match the file's indentation level
+        // Adjust replacement lines to match the file's indentation level.
+        // When searchIndent is empty and fileIndent is non-empty, treat the block
+        // as already-indented only if EVERY non-empty replacement line starts
+        // with fileIndent; otherwise prepend fileIndent to all non-empty lines
+        // so nested lines keep their relative indentation.
+        const allNonEmptyHaveFileIndent =
+          !searchIndent &&
+          fileIndent &&
+          replaceLines.every((line) => line.trim() === '' || line.startsWith(fileIndent));
         const adjustedReplaceLines = replaceLines.map((line) => {
           if (line.trim() === '') return '';
           if (searchIndent && line.startsWith(searchIndent)) {
             return fileIndent + line.slice(searchIndent.length);
           }
           if (!searchIndent && fileIndent) {
-            return line.startsWith(fileIndent) ? line : fileIndent + line;
+            return allNonEmptyHaveFileIndent ? line : fileIndent + line;
           }
           return line;
         });
@@ -2815,11 +2839,14 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         }
         await atomicWriteTextFile(realPath, newContent);
 
-        await addHistoryEntry(session, {
-          type: 'diff',
-          path: realPath,
-          timestamp: new Date().toISOString(),
-        });
+        pushBoundedHistory(
+          session,
+          buildBoundedHistoryEntry({
+            type: 'diff',
+            path: realPath,
+            timestamp: new Date().toISOString(),
+          }),
+        );
       }
 
       return {
@@ -2836,6 +2863,10 @@ router.post('/sessions/:id/diff', async (req, res, next) => {
         },
       };
     });
+
+    if (!dryRun && responsePayload.status === 200) {
+      await saveSessions();
+    }
 
     if (!res.writableEnded && !res.destroyed) {
       const body = { ...responsePayload.body };
@@ -2925,11 +2956,14 @@ router.delete('/sessions/:id', async (req, res, next) => {
         }
       }
 
-      await saveSessions();
-      savePendingCommands();
       logger.info('Session deleted', { sessionId });
       return { status: 200, body: { ok: true, message: `Session ${sessionId} deleted` } };
     });
+
+    if (result.status === 200) {
+      await saveSessions();
+      savePendingCommands();
+    }
 
     res.status(result.status).json(result.body);
   } catch (err) {

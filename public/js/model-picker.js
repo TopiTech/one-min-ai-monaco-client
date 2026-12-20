@@ -625,7 +625,12 @@ function renderPickerList(models, search = '', tag = 'all') {
         tagsDiv.className = 'model-picker-item-tags';
         for (const tagName of m.tags) {
           const tSpan = document.createElement('span');
-          tSpan.className = `model-tag tag-${tagName}`;
+          const tagSlug =
+            String(tagName || '')
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'tag';
+          tSpan.className = `model-tag tag-${tagSlug}`;
           tSpan.textContent = tagName;
           tagsDiv.appendChild(tSpan);
         }
@@ -881,7 +886,11 @@ export function closeModelPicker(options = {}) {
   _modelsCache = [];
   if (_activePickerBtn) {
     _activePickerBtn.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && typeof _activePickerBtn.focus === 'function') {
+    if (
+      restoreFocus &&
+      _activePickerBtn.isConnected !== false &&
+      typeof _activePickerBtn.focus === 'function'
+    ) {
       _activePickerBtn.focus();
     }
   }

@@ -9,7 +9,12 @@ import { assertCapability, getProvider, resolveProviderId } from '../../provider
 import fsPkg from 'fs/promises';
 import pathPkg from 'path';
 import cryptoPkg from 'crypto';
-import { validatePath, assertNotProtectedPath, PROJECT_ROOT } from '../../utils/fs-guard.js';
+import {
+  validatePath,
+  assertNotProtectedPath,
+  assertNotWriteProtectedPath,
+  PROJECT_ROOT,
+} from '../../utils/fs-guard.js';
 import { getSafeEnv } from '../../utils/env-guard.js';
 import { serverConfig } from '../../config/server.js';
 import { resolveCodeRunTmpDir } from '../../config/paths.js';
@@ -125,7 +130,8 @@ function sanitizeForPrompt(value, maxLen = 256) {
 function stripCodeFences(text) {
   if (!text.includes('```')) return text;
   const match = text.match(/```[^\r\n`]*\r?\n([\s\S]*?)```/);
-  return match ? match[1] : text.replace(/```/g, '');
+  if (match) return match[1];
+  return text.replace(/^\s*```[^\r\n`]*\r?\n?/, '').replace(/\r?\n?```\s*$/, '');
 }
 
 router.post('/generate', async (req, res, next) => {
@@ -374,14 +380,35 @@ router.post('/run', async (req, res, next) => {
           }
           throw statErr;
         }
+        assertNotWriteProtectedPath(resolvedFilePath);
       }
     }
     const ext = (
       extension || (resolvedFilePath ? pathPkg.extname(resolvedFilePath).replace('.', '') : '')
     ).toLowerCase();
 
-    const isPython = ext === 'py' || language === 'python';
-    const isJavascript = ext === 'js' || ext === 'mjs' || ext === 'cjs' || language === 'javascript';
+    const isPythonExt = ext === 'py';
+    const isJavascriptExt = ext === 'js' || ext === 'mjs' || ext === 'cjs';
+    if (ext && language === 'python' && !isPythonExt) {
+      return next(
+        new HttpError(
+          400,
+          `Extension ".${ext.slice(0, 16)}" does not match language "python".`,
+          'INVALID_REQUEST',
+        ),
+      );
+    }
+    if (ext && language === 'javascript' && !isJavascriptExt) {
+      return next(
+        new HttpError(
+          400,
+          `Extension ".${ext.slice(0, 16)}" does not match language "javascript".`,
+          'INVALID_REQUEST',
+        ),
+      );
+    }
+    const isPython = isPythonExt || language === 'python';
+    const isJavascript = isJavascriptExt || language === 'javascript';
     let runner = null;
     if (isPython) {
       runner = process.platform === 'win32' ? 'python' : 'python3';

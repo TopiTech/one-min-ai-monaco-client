@@ -170,7 +170,10 @@ const imageEditorSchema = z.object({
 const imageFeatureSchema = z
   .object({
     ...imageEnvelope,
-    feature: z.enum(IMAGE_FEATURE_TYPES),
+    feature: z.preprocess(
+      (val) => (typeof val === 'string' ? val.trim().toUpperCase() : val),
+      z.enum(IMAGE_FEATURE_TYPES),
+    ),
     imageUrl: optionalReferenceSchema,
     maskUrl: optionalReferenceSchema,
   })
@@ -199,7 +202,10 @@ function canonicalParams(data, extra = {}) {
     output_format: data.output_format,
     output_compression: data.output_compression,
     negative_prompt: data.negative_prompt,
-    referenceImages: data.referenceImages ?? data.reference_images,
+    referenceImages:
+      Array.isArray(data.referenceImages) && data.referenceImages.length > 0
+        ? data.referenceImages
+        : (data.reference_images ?? data.referenceImages),
     seed: data.seed,
     steps: data.steps,
     guidance: data.guidance,
